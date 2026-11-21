@@ -64,6 +64,9 @@
 #  elif defined(CONFIG_RPMSG_UART_CONSOLE)
 #    undef  USE_SERIALDRIVER
 #    undef  USE_EARLYSERIALINIT
+#  elif defined(CONFIG_RPMSG_UART_RAW_CONSOLE)
+#    undef  USE_SERIALDRIVER
+#    undef  USE_EARLYSERIALINIT
 #  else
 #    define USE_SERIALDRIVER 1
 #    define USE_EARLYSERIALINIT 1
@@ -93,22 +96,12 @@
 #define STACK_COLOR    0xdeaddead
 #define HEAP_COLOR     'h'
 
-/* AArch64 the stack-pointer must be 128-bit aligned */
-
-#define STACK_ALIGNMENT     16
-
-/* Stack alignment macros */
-
-#define STACK_ALIGN_MASK    (STACK_ALIGNMENT - 1)
-#define STACK_ALIGN_DOWN(a) ((a) & ~STACK_ALIGN_MASK)
-#define STACK_ALIGN_UP(a)   (((a) + STACK_ALIGN_MASK) & ~STACK_ALIGN_MASK)
-
 #ifdef CONFIG_SMP
 /* The size of interrupt and idle stack.  This is the configured
  * value aligned the 8-bytes as required by the ARM EABI.
  */
 
-#  define SMP_STACK_SIZE    STACK_ALIGN_UP(CONFIG_IDLETHREAD_STACKSIZE)
+#  define SMP_STACK_SIZE    STACKFRAME_ALIGN_UP(CONFIG_IDLETHREAD_STACKSIZE)
 #  define SMP_STACK_WORDS   (SMP_STACK_SIZE >> 2)
 #endif
 
@@ -135,11 +128,8 @@ typedef void (*up_vector_t)(void);
 
 #ifndef __ASSEMBLY__
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 #define INIT_STACK_DEFINE(sym, size) \
@@ -151,15 +141,15 @@ extern "C"
      aligned_data(STACK_ALIGNMENT) sym[n][size]
 
 #define INIT_STACK_DEFINE_EXTERN(sym, size) \
-    EXTERN char sym[size]
+    extern char sym[size]
 
 #define INIT_STACK_ARRAY_DEFINE_EXTERN(sym, n, size) \
-    EXTERN char sym[n][size]
+    extern char sym[n][size]
 
 #define STACK_PTR_TO_FRAME(type, ptr) \
-    (type *)STACK_ALIGN_DOWN((uintptr_t)(ptr) - sizeof(type))
+    (type *)STACKFRAME_ALIGN_DOWN((uintptr_t)(ptr) - sizeof(type))
 
-#define INTSTACK_SIZE        (CONFIG_ARCH_INTERRUPTSTACK & ~STACK_ALIGN_MASK)
+#define INTSTACK_SIZE        (CONFIG_ARCH_INTERRUPTSTACK & ~STACKFRAME_ALIGN_MASK)
 
 #ifdef CONFIG_SMP
 
@@ -168,7 +158,7 @@ INIT_STACK_ARRAY_DEFINE_EXTERN(g_cpu_idlestackalloc, CONFIG_SMP_NCPUS,
 INIT_STACK_ARRAY_DEFINE_EXTERN(g_interrupt_stacks, CONFIG_SMP_NCPUS,
                           INTSTACK_SIZE);
 
-#ifdef CONFIG_ARM64_DECODEFIQ
+#ifdef CONFIG_ARCH_HIPRI_INTERRUPT
 INIT_STACK_ARRAY_DEFINE_EXTERN(g_interrupt_fiq_stacks, CONFIG_SMP_NCPUS,
                           INTSTACK_SIZE);
 #endif
@@ -178,7 +168,7 @@ INIT_STACK_ARRAY_DEFINE_EXTERN(g_interrupt_fiq_stacks, CONFIG_SMP_NCPUS,
 INIT_STACK_DEFINE_EXTERN(g_idle_stack, CONFIG_IDLETHREAD_STACKSIZE);
 INIT_STACK_DEFINE_EXTERN(g_interrupt_stack, INTSTACK_SIZE);
 
-#ifdef CONFIG_ARM64_DECODEFIQ
+#ifdef CONFIG_ARCH_HIPRI_INTERRUPT
 INIT_STACK_DEFINE_EXTERN(g_interrupt_fiq_stack, INTSTACK_SIZE);
 #endif
 
@@ -193,8 +183,8 @@ INIT_STACK_DEFINE_EXTERN(g_interrupt_fiq_stack, INTSTACK_SIZE);
 /* Address of the saved user stack pointer */
 
 #if CONFIG_ARCH_INTERRUPTSTACK > 3
-EXTERN uint8_t g_intstackalloc[]; /* Allocated stack base */
-EXTERN uint8_t g_intstacktop[];   /* Initial top of interrupt stack */
+extern uint8_t g_intstackalloc[]; /* Allocated stack base */
+extern uint8_t g_intstacktop[];   /* Initial top of interrupt stack */
 #else
 #  error CONFIG_ARCH_INTERRUPTSTACK must be defined (4096 at least) at arm64
 #endif
@@ -230,20 +220,20 @@ EXTERN uint8_t g_intstacktop[];   /* Initial top of interrupt stack */
  * please check dramboot.ld at specified platform for more detail
  */
 
-EXTERN uint8_t _stext[];            /* Start of .text */
-EXTERN uint8_t _etext[];            /* End of .text */
-EXTERN uint8_t _sztext[];           /* Size of .text */
-EXTERN uint8_t _srodata[];          /* Start of .rodata */
-EXTERN uint8_t _erodata[];          /* End+1 of .rodata */
-EXTERN uint8_t _szrodata[];         /* Size of .rodata */
-EXTERN const uint8_t _eronly[];     /* End+1 of read only section (.text + .rodata) */
-EXTERN uint8_t _sdata[];            /* Start of .data */
-EXTERN uint8_t _edata[];            /* End+1 of .data */
-EXTERN uint8_t _sbss[];             /* Start of .bss */
-EXTERN uint8_t _ebss[];             /* End+1 of .bss */
-EXTERN uint8_t _szdata[];           /* Size of data(.data + .bss) */
-EXTERN uint8_t _e_initstack[];      /* End+1 of .initstack */
-EXTERN uint8_t g_idle_topstack[];   /* End+1 of heap */
+extern uint8_t _stext[];            /* Start of .text */
+extern uint8_t _etext[];            /* End of .text */
+extern uint8_t _sztext[];           /* Size of .text */
+extern uint8_t _srodata[];          /* Start of .rodata */
+extern uint8_t _erodata[];          /* End+1 of .rodata */
+extern uint8_t _szrodata[];         /* Size of .rodata */
+extern const uint8_t _eronly[];     /* End+1 of read only section (.text + .rodata) */
+extern uint8_t _sdata[];            /* Start of .data */
+extern uint8_t _edata[];            /* End+1 of .data */
+extern uint8_t _sbss[];             /* Start of .bss */
+extern uint8_t _ebss[];             /* End+1 of .bss */
+extern uint8_t _szdata[];           /* Size of data(.data + .bss) */
+extern uint8_t _e_initstack[];      /* End+1 of .initstack */
+extern uint8_t g_idle_topstack[];   /* End+1 of heap */
 
 #  define _START_TEXT  _stext
 #  define _END_TEXT    _etext
@@ -262,7 +252,9 @@ EXTERN uint8_t g_idle_topstack[];   /* End+1 of heap */
  ****************************************************************************/
 
 void arm64_new_task(struct tcb_s *tak_new);
-void arm64_jump_to_user(uint64_t entry, uint64_t x0, uint64_t x1,
+
+void arm64_jump_to_user(uint64_t entry, uint64_t x0,
+                        uint64_t x1, uint64_t x2,
                         uint64_t sp_el0, uint64_t *regs) noreturn_function;
 
 /* Low level initialization provided by chip logic */
@@ -397,7 +389,6 @@ void arm64_stack_color(void *stackbase, size_t nbytes);
 void arm64_enable_dbgmonitor(void);
 #endif
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

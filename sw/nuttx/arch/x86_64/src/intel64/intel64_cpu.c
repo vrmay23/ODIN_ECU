@@ -244,7 +244,7 @@ void x86_64_cpu_init(void)
           g_cpu_priv[i].loapic_id = lapic->apic_id;
           g_cpu_priv[i].id        = i;
           g_cpu_priv[i].ready     = false;
-#ifdef CONFIG_LIB_SYSCALL
+#ifdef CONFIG_ARCH_HAVE_SYSCALL
           g_cpu_priv[i].ustack    = NULL;
           g_cpu_priv[i].uvbase    = (uint64_t *)CONFIG_ARCH_TEXT_VBASE;
 #endif
@@ -383,7 +383,7 @@ void x86_64_cpu_priv_set(uint8_t cpu)
 
   write_gsbase((uintptr_t)&g_cpu_priv[cpu]);
 
-#ifdef CONFIG_LIB_SYSCALL
+#ifdef CONFIG_ARCH_HAVE_SYSCALL
   /* Configure SYSCALL instruction entry point */
 
   write_msr(MSR_LSTAR, (uintptr_t)x86_64_syscall_entry);
@@ -409,10 +409,16 @@ void x86_64_cpu_priv_set(uint8_t cpu)
    *       than for kernel segments). Then this instruction needs to
    *       set CS segment for SYSRET at (USERDATA_SEL - 8) to work
    *       correctly.
+   *
+   *       The base must also carry the user RPL.  Intel CPUs force the
+   *       RPL of SS to 3, AMD CPUs load SS as computed: with RPL 0 the
+   *       next interrupt from user mode saves that SS, and the iretq
+   *       back to user mode fails with #GP.
    */
 
   write_msr(MSR_STAR, MSR_STAR_CSSYSCALL(X86_GDT_CODE_SEL) |
-            MSR_STAR_CSSYSRET(X86_GDT_USERDATA_SEL - 8));
+            MSR_STAR_CSSYSRET((X86_GDT_USERDATA_SEL - 8) |
+                              X86_GDT_RPL_USER));
 
   /* Mask applied to RFLAGS when making a syscall */
 

@@ -31,6 +31,7 @@
 
 #include <mqueue.h>
 #include <pthread.h>
+#include <stdbool.h>
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -40,12 +41,25 @@
  * Public Type Declarations
  ****************************************************************************/
 
+struct nxplayer_s;
+
 struct nxplayer_dec_ops_s
 {
   int format;
-  CODE int (*pre_parse)(int fd, FAR uint32_t *samplerate,
-                        FAR uint8_t *chans, FAR uint8_t *bps);
-  CODE int (*fill_data)(int fd, FAR struct ap_buffer_s *apb);
+  CODE int (*pre_parse)(FAR struct nxplayer_s *pplayer, int fd,
+                        FAR uint32_t *samplerate,
+                        FAR uint8_t *chans, FAR uint8_t *bps,
+                        FAR int *subfmt);
+  CODE int (*fill_data)(FAR struct nxplayer_s *pplayer, int fd,
+                        FAR struct ap_buffer_s *apb);
+};
+
+struct nxplayer_tone_s
+{
+  uint32_t cur_samps;    /* The number of samples currently */
+  uint32_t total_samps;  /* Total number of samples */
+  uint32_t sample_rate;  /* Sampling rate */
+  uint32_t pitch_freq;   /* Pitch frequency */
 };
 
 /* This structure describes the internal state of the NxPlayer */
@@ -83,6 +97,15 @@ struct nxplayer_s
 #endif
 
   FAR const struct nxplayer_dec_ops_s *ops;
+  struct nxplayer_tone_s tone;
+  uint32_t        wav_data_remaining;
+  uint64_t        wav_file_remaining;
+  uint64_t        wav_header_size;
+  uint8_t         wav_block_align;
+  int             wav_error;
+  bool            wav_playback;
+  bool            wav_passthrough;
+  bool            wav_fallback_ready;
 };
 
 typedef int (*nxplayer_func)(FAR struct nxplayer_s *pplayer, char *pargs);
@@ -92,11 +115,8 @@ typedef int (*nxplayer_func)(FAR struct nxplayer_s *pplayer, char *pargs);
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -215,10 +235,14 @@ int nxplayer_playfile(FAR struct nxplayer_s *pplayer,
  * Input Parameters:
  *   pplayer   - Pointer to the context to initialize
  *   filename  - Pointer to pathname of the file to play
- *   nchannels  channel num
- *   bpsampe    bit width
- *   samprate   sample rate
- *   chmap      channel map
+ *   filefmt   - Format of audio in filename if known, AUDIO_FMT_UNDEF
+ *               to let nxplayer_playraw() determine automatically.
+ *   subfmt    - Sub-Format of audio in filename if known, AUDIO_FMT_UNDEF
+ *               to let nxplayer_playraw() determine automatically.
+ *   nchannels - channel num
+ *   bpsampe   - bit width
+ *   samprate  - sample rate
+ *   chmap     - channel map
  *
  * Returned Value:
  *   OK if file found, device found, and playback started.
@@ -226,8 +250,32 @@ int nxplayer_playfile(FAR struct nxplayer_s *pplayer,
  ****************************************************************************/
 
 int nxplayer_playraw(FAR struct nxplayer_s *pplayer,
-                     FAR const char *filename, uint8_t nchannels,
-                     uint8_t bpsamp, uint32_t samprate, uint8_t chmap);
+                     FAR const char *filename,
+                     int filefmt, int subfmt, uint8_t nchannels,
+                     uint8_t bpsamp, uint32_t samprate, uint32_t chmap);
+
+/****************************************************************************
+ * Name: nxplayer_playtone
+ *
+ *   Plays the generated tone data using the Audio system.
+ *   If a preferred device has been set, that device will be used for
+ *   the playback, otherwise the first suitable device found in
+ *   the /dev/audio directory will be used.
+ *
+ * Input Parameters:
+ *   pplayer   - Pointer to the context to initialize
+ *   samprate  - sample rate
+ *   pitchfreq - pitch frequency‌
+ *   duration  - duration of the generated tone
+ *
+ *
+ * Returned Value:
+ *   OK if device found, and playback started.
+ *
+ ****************************************************************************/
+
+int nxplayer_playtone(FAR struct nxplayer_s *pplayer, uint32_t samprate,
+                      uint32_t pitchfreq, uint32_t duration);
 
 /****************************************************************************
  * Name: nxplayer_stop
@@ -505,8 +553,10 @@ int nxplayer_systemreset(FAR struct nxplayer_s *pplayer);
  *
  ****************************************************************************/
 
-int nxplayer_parse_mp3(int fd, FAR uint32_t *samplerate,
-                       FAR uint8_t *chans, FAR uint8_t *bps);
+int nxplayer_parse_mp3(FAR struct nxplayer_s *pplayer, int fd,
+                       FAR uint32_t *samplerate,
+                       FAR uint8_t *chans, FAR uint8_t *bps,
+                       FAR int *subfmt);
 
 /****************************************************************************
  * Name: nxplayer_parse_sbc
@@ -522,8 +572,10 @@ int nxplayer_parse_mp3(int fd, FAR uint32_t *samplerate,
  *
  ****************************************************************************/
 
-int nxplayer_parse_sbc(int fd, FAR uint32_t *samplerate,
-                       FAR uint8_t *chans, FAR uint8_t *bps);
+int nxplayer_parse_sbc(FAR struct nxplayer_s *pplayer, int fd,
+                       FAR uint32_t *samplerate,
+                       FAR uint8_t *chans, FAR uint8_t *bps,
+                       FAR int *subfmt);
 
 /****************************************************************************
  * Name: nxplayer_fill_mp3
@@ -553,9 +605,16 @@ int nxplayer_fill_mp3(int fd, FAR struct ap_buffer_s *apb);
  *
  ****************************************************************************/
 
-int nxplayer_fill_common(int fd, FAR struct ap_buffer_s *apb);
+int nxplayer_fill_common(FAR struct nxplayer_s *pplayer, int fd,
+                         FAR struct ap_buffer_s *apb);
 
-#undef EXTERN
+#if defined(CONFIG_AUDIO_FORMAT_PCM) && \
+    defined(CONFIG_NXPLAYER_FMT_FROM_EXT)
+extern const struct nxplayer_dec_ops_s g_wav_dec_ops;
+
+bool nxplayer_is_wav_file(FAR const char *pfilename);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

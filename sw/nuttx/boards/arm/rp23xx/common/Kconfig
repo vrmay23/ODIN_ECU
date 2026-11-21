@@ -14,6 +14,68 @@ config RP23XX_UF2_BINARY
 		Create nuttx.uf2 binary format used on RP23XX based arch.
 
 #####################################################################
+#  Infineon CYW43439 Wi-Fi Configuration
+#####################################################################
+
+config RP23XX_HAVE_CYW43439
+	bool
+	default n
+	---help---
+		Selected by boards that carry an Infineon CYW43439 Wi-Fi chip on the
+		gSPI pins used by the Raspberry Pi Pico 2 W (GPIO 23, 24, 25 and 29),
+		with the board LED on the chip's GPIO 0.
+
+if RP23XX_HAVE_CYW43439
+
+# On these boards the only LED hangs off a GPIO of the CYW43439, so setting it
+# means a transaction on the gSPI bus.  board_autoled_on() is called from
+# interrupt handlers and from assertion handling, where that is not
+# permissible, so these boards support the CONFIG_USERLED interface only.
+# Override the generic "default y" so that a fresh configuration does not
+# select something these boards cannot implement.
+
+config ARCH_LEDS
+	default n
+
+menuconfig RP23XX_INFINEON_CYW43439
+	bool "Has Infineon cyw43439 WiFi chip"
+	depends on IEEE80211_INFINEON_CYW43439
+	default y
+
+endif # RP23XX_HAVE_CYW43439
+
+if RP23XX_INFINEON_CYW43439
+
+config CYW43439_FIRMWARE_BIN_PATH
+	string "Path to Infineon 43439 firmware file"
+	default "${PICO_SDK_PATH}/lib/cyw43-driver/firmware/43439A0-7.95.49.00.combined"
+	---help---
+		This should be a path to a file containing both the cyw43439 firmware and
+		the CLM blob.  The firmware should be padded to a 256 byte boundary and
+		then the CLM blob should be appended.
+
+		If this file is updated, check the CYW43439_FIRMWARE_LEN below to make sure
+		it reflects the un-padded length of the firmware part.
+
+		pico-sdk 2.x no longer ships this blob as a binary, only as the C header
+		lib/cyw43-driver/firmware/w43439A0_7_95_49_00_combined.h.  If that is all
+		you have, convert the byte array in that header back to a binary and point
+		this option at the result.
+
+config CYW43439_FIRMWARE_LEN
+	int "Infineon 43439 firmware length (bytes)"
+	default 224190
+	---help---
+		This is the length of just the base firmware in the firmware file specified
+		by the "Path to Infineon 43439 firmware file" configuration option.
+
+		This length does not include the length of any padding nor the length of
+		the appended clm_blob. If a clm_blob is present in the firmware file, this
+		length will be less than the length of the whole file.
+
+endif
+
+#####################################################################
 #  PSRAM Configuration
 #####################################################################
 
@@ -272,7 +334,7 @@ config RP23XX_PWM0A_GPIO
 		either 0 or 16, any other value disables the output.
 		Refer to board documentation to see which pins are available.
 
-if PWM_MULTICHAN && PWM_NCHANNELS > 1
+if PWM_NCHANNELS > 1
 
 config RP23XX_PWM0B_GPIO
 	int "GPIO pin for PWM0 channel 2 (1, 17 or -1:no assign)"
@@ -283,7 +345,7 @@ config RP23XX_PWM0B_GPIO
 		either 1 or 17, any other value disables the output.
 		Refer to board documentation to see which pins are available.
 
-endif # PWM_MULTICHAN && PWM_NCHANNELS > 1
+endif # PWM_NCHANNELS > 1
 
 endif # RP23XX_PWM0
 
@@ -300,7 +362,7 @@ config RP23XX_PWM1A_GPIO
 		either 2 or 18, any other value disables the output.
 		Refer to board documentation to see which pins are available.
 
-if PWM_MULTICHAN && PWM_NCHANNELS > 1
+if PWM_NCHANNELS > 1
 
 config RP23XX_PWM1B_GPIO
 	int "GPIO pin for PWM1 channel 2 (3, 19 or -1:no assign)"
@@ -311,7 +373,7 @@ config RP23XX_PWM1B_GPIO
 		either 3 or 19, any other value disables the output.
 		Refer to board documentation to see which pins are available.
 
-endif # PWM_MULTICHAN && PWM_NCHANNELS > 1
+endif # PWM_NCHANNELS > 1
 
 endif # RP23XX_PWM1
 
@@ -328,7 +390,7 @@ config RP23XX_PWM2A_GPIO
 		either 4 or 20, any other value disables the output.
 		Refer to board documentation to see which pins are available.
 
-if PWM_MULTICHAN && PWM_NCHANNELS > 1
+if PWM_NCHANNELS > 1
 
 config RP23XX_PWM2B_GPIO
 	int "GPIO pin for PWM2 channel 2 (5, 21 or -1:no assign)"
@@ -339,7 +401,7 @@ config RP23XX_PWM2B_GPIO
 		either 5 or 21, any other value disables the output.
 		Refer to board documentation to see which pins are available.
 
-endif # PWM_MULTICHAN && PWM_NCHANNELS > 1
+endif # PWM_NCHANNELS > 1
 
 endif # RP23XX_PWM2
 
@@ -356,7 +418,7 @@ config RP23XX_PWM3A_GPIO
 		either 6 or 22, any other value disables the output.
 		Refer to board documentation to see which pins are available.
 
-if PWM_MULTICHAN && PWM_NCHANNELS > 1
+if PWM_NCHANNELS > 1
 
 config RP23XX_PWM3B_GPIO
 	int "GPIO pin for PWM3 channel 2 (7, 23 or -1:no assign)"
@@ -367,7 +429,7 @@ config RP23XX_PWM3B_GPIO
 		either 7 or 23, any other value disables the output.
 		Refer to board documentation to see which pins are available.
 
-endif # PWM_MULTICHAN && PWM_NCHANNELS > 1
+endif # PWM_NCHANNELS > 1
 
 endif # RP23XX_PWM3
 
@@ -384,7 +446,7 @@ config RP23XX_PWM4A_GPIO
 		either 8 or 24, any other value disables the output.
 		Refer to board documentation to see which pins are available.
 
-if PWM_MULTICHAN && PWM_NCHANNELS > 1
+if PWM_NCHANNELS > 1
 
 config RP23XX_PWM4B_GPIO
 	int "GPIO pin for PWM4 channel 2 (9, 25 or -1:no assign)"
@@ -395,7 +457,7 @@ config RP23XX_PWM4B_GPIO
 		either 9 or 25, any other value disables the output.
 		Refer to board documentation to see which pins are available.
 
-endif # PWM_MULTICHAN && PWM_NCHANNELS > 1
+endif # PWM_NCHANNELS > 1
 
 endif # RP23XX_PWM4
 
@@ -412,7 +474,7 @@ config RP23XX_PWM5A_GPIO
 		either 10 or 26, any other value disables the output.
 		Refer to board documentation to see which pins are available.
 
-if PWM_MULTICHAN && PWM_NCHANNELS > 1
+if PWM_NCHANNELS > 1
 
 config RP23XX_PWM5B_GPIO
 	int "GPIO pin for PWM5 channel 2 (11, 27 or -1:no assign)"
@@ -423,7 +485,7 @@ config RP23XX_PWM5B_GPIO
 		either 11 or 27, any other value disables the output.
 		Refer to board documentation to see which pins are available.
 
-endif # PWM_MULTICHAN && PWM_NCHANNELS > 1
+endif # PWM_NCHANNELS > 1
 
 endif # RP23XX_PWM5
 
@@ -440,7 +502,7 @@ config RP23XX_PWM6A_GPIO
 		either 12 or 28, any other value disables the output.
 		Refer to board documentation to see which pins are available.
 
-if PWM_MULTICHAN && PWM_NCHANNELS > 1
+if PWM_NCHANNELS > 1
 
 config RP23XX_PWM6B_GPIO
 	int "GPIO pin for PWM6 channel 2 (13, 29 or -1:no assign)"
@@ -451,7 +513,7 @@ config RP23XX_PWM6B_GPIO
 		either 13 or 29, any other value disables the output.
 		Refer to board documentation to see which pins are available.
 
-endif # PWM_MULTICHAN && PWM_NCHANNELS > 1
+endif # PWM_NCHANNELS > 1
 
 endif # RP23XX_PWM6
 
@@ -468,7 +530,7 @@ config RP23XX_PWM7A_GPIO
 		either 14, any other value disables the output.
 		Refer to board documentation to see if pin 14 is available.
 
-if PWM_MULTICHAN && PWM_NCHANNELS > 1
+if PWM_NCHANNELS > 1
 
 config RP23XX_PWM7B_GPIO
 	int "GPIO pin for PWM7 channel 2 (15 or -1:no assign)"
@@ -479,7 +541,7 @@ config RP23XX_PWM7B_GPIO
 		either 15, any other value disables the output.
 		Refer to board documentation to see if pin 15 is available.
 
-endif # PWM_MULTICHAN && PWM_NCHANNELS > 1
+endif # PWM_NCHANNELS > 1
 
 endif # RP23XX_PWM7
 

@@ -33,7 +33,7 @@
 #include <nuttx/sched.h>
 #include <arch/irq.h>
 #include <init/init.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include "arm_internal.h"
 #include "sctlr.h"
@@ -90,6 +90,10 @@ void arm_cpu_boot(int cpu)
   up_irqinitialize();
 
   arm_timer_secondary_init(0);
+
+#ifdef CONFIG_ARCH_PERF_EVENTS
+  arm_perf_secondary_init();
+#endif
 
   /* The next thing that we expect to happen is for logic running on CPU0
    * to call up_cpu_start() which generate an SGI and a context switch to

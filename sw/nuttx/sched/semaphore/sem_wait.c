@@ -34,6 +34,7 @@
 #include <nuttx/irq.h>
 #include <nuttx/arch.h>
 #include <nuttx/mm/kmap.h>
+#include <nuttx/signal.h>
 
 #include "sched/sched.h"
 #include "semaphore/semaphore.h"
@@ -71,9 +72,15 @@
 
 int nxsem_wait_slow(FAR sem_t *sem)
 {
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
+  sigset_t pendingset;
+#endif
   FAR struct tcb_s *rtcb = this_task();
+#ifdef CONFIG_MM_KMAP
+  FAR sem_t *usem;
+#endif
   irqstate_t flags;
-  int ret;
+  int ret = OK;
   bool unlocked;
   FAR struct tcb_s *htcb = NULL;
   bool mutex = NXSEM_IS_MUTEX(sem);
@@ -87,6 +94,30 @@ int nxsem_wait_slow(FAR sem_t *sem)
 
   /* Make sure we were supplied with a valid semaphore. */
 
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
+  /* A signal can arrive before sem_wait transitions the task to
+   * TSTATE_WAIT_SEM. In that window, the wait cannot yet be aborted by
+   * sem_wait_irq(). If sem_wait then blocks without re-checking unmasked
+   * pending signals, it can sleep indefinitely and miss the interrupt.
+   *
+   * Not for a mutex or an uninterruptible semaphore: the kernel retries
+   * them until it gets the semaphore (mm_lock(), for example).  During a
+   * system call an unmasked signal stays pending until the call returns,
+   * so the check would make every retry fail at once.
+   */
+
+  if (!mutex && (rtcb->flags & TCB_FLAG_UNINTERRUPTIBLE) == 0)
+    {
+      pendingset = nxsig_pendingset(rtcb);
+      nxsig_nandset(&pendingset, &pendingset, &rtcb->sigprocmask);
+      if (!sigisemptyset(&pendingset))
+        {
+          leave_critical_section(flags);
+          return -EINTR;
+        }
+    }
+#endif
+
   /* Check if the lock is available */
 
   if (mutex)
@@ -97,7 +128,16 @@ int nxsem_wait_slow(FAR sem_t *sem)
        * this is all that is needed if we block
        */
 
-      mholder = atomic_fetch_or(NXSEM_MHOLDER(sem), NXSEM_MBLOCKING_BIT);
+      mholder = atomic_or(NXSEM_MHOLDER(sem), NXSEM_MBLOCKING_BIT);
+
+      /* Avoid mutex recursion, which is not allowed.  The comparison uses
+       * the lock side's encoding so that ids of either sign compare the
+       * way they were stored.
+       */
+
+      DEBUGASSERT((mholder & (~NXSEM_MBLOCKING_BIT)) !=
+                  NXSEM_MAKE_MHOLDER(nxsched_gettid()));
+
       if (NXSEM_MACQUIRED(mholder))
         {
           /* htcb gets NULL if
@@ -114,13 +154,14 @@ int nxsem_wait_slow(FAR sem_t *sem)
     }
   else
     {
-      unlocked = atomic_fetch_sub(NXSEM_COUNT(sem), 1) > 0;
+      unlocked = atomic_sub(NXSEM_COUNT(sem), 1) > 0;
     }
 
   if (unlocked)
     {
       /* It is, let the task take the semaphore. */
 
+#ifdef CONFIG_PRIORITY_PROTECT
       ret = nxsem_protect_wait(sem);
       if (ret < 0)
         {
@@ -130,12 +171,13 @@ int nxsem_wait_slow(FAR sem_t *sem)
             }
           else
             {
-              atomic_fetch_add(NXSEM_COUNT(sem), 1);
+              atomic_add(NXSEM_COUNT(sem), 1);
             }
 
           leave_critical_section(flags);
           return ret;
         }
+#endif
 
       /* For mutexes, we only add the holder to the tasks list at the
        * time when a task blocks on the mutex, for priority restoration
@@ -164,6 +206,7 @@ int nxsem_wait_slow(FAR sem_t *sem)
       DEBUGASSERT(rtcb->waitobj == NULL);
 
 #ifdef CONFIG_MM_KMAP
+      usem = sem;
       sem = kmm_map_user(rtcb, sem, sizeof(*sem));
 #endif
 
@@ -259,7 +302,10 @@ int nxsem_wait_slow(FAR sem_t *sem)
       ret = rtcb->errcode != OK ? -rtcb->errcode : OK;
 
 #ifdef CONFIG_MM_KMAP
+      /* Use the address of the caller after the unmap */
+
       kmm_unmap(sem);
+      sem = usem;
 #endif
 
 #ifdef CONFIG_PRIORITY_INHERITANCE
@@ -281,37 +327,5 @@ int nxsem_wait_slow(FAR sem_t *sem)
     }
 
   leave_critical_section(flags);
-  return ret;
-}
-
-/****************************************************************************
- * Name: nxsem_wait_uninterruptible
- *
- * Description:
- *   This function is wrapped version of nxsem_wait(), which is
- *   uninterruptible and convenient for use.
- *
- * Parameters:
- *   sem - Semaphore descriptor.
- *
- * Return Value:
- *   Zero(OK)  - On success
- *   EINVAL    - Invalid attempt to get the semaphore
- *   ECANCELED - May be returned if the thread is canceled while waiting.
- *
- ****************************************************************************/
-
-int nxsem_wait_uninterruptible(FAR sem_t *sem)
-{
-  int ret;
-
-  do
-    {
-      /* Take the semaphore (perhaps waiting) */
-
-      ret = nxsem_wait(sem);
-    }
-  while (ret == -EINTR);
-
   return ret;
 }

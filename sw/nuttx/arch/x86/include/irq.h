@@ -55,6 +55,13 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
+/* The initial stack point is aligned at word (4 byte) boundaries. If
+ * necessary frame_size must be rounded up to the next boundary to retain
+ * this alignment.
+ */
+
+#define STACKFRAME_ALIGN 4
+
 /****************************************************************************
  * Public Types
  ****************************************************************************/
@@ -65,11 +72,8 @@
 
 #ifndef __ASSEMBLY__
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -81,7 +85,7 @@ extern "C"
  * structure.  It is non-NULL only during interrupt processing.
  */
 
-EXTERN volatile uint32_t *g_current_regs;
+extern volatile uint32_t *g_current_regs;
 #endif
 
 /****************************************************************************
@@ -127,7 +131,6 @@ static inline_function void up_set_current_regs(uint32_t *regs)
 #define up_getusrsp(regs) \
     ((uintptr_t)((uint32_t *)(regs))[REG_ESP])
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

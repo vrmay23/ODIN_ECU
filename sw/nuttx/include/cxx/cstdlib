@@ -29,6 +29,7 @@
 
 #include <nuttx/config.h>
 #include <stdlib.h>
+#include <nuttx/std_abs.h>
 
 //***************************************************************************
 // Namespace
@@ -72,10 +73,8 @@ namespace std
   using ::atol;
   using ::strtol;
   using ::strtoul;
-#ifdef CONFIG_HAVE_LONG_LONG
   using ::strtoll;
   using ::strtoull;
-#endif
   using ::strtof;
 #ifdef CONFIG_HAVE_DOUBLE
   using ::strtod;
@@ -99,7 +98,9 @@ namespace std
   using ::free;
   using ::realloc;
   using ::memalign;
+#ifndef NUTTX_NO_EXTENSIONS
   using ::zalloc;
+#endif
   using ::calloc;
 
 #ifdef CONFIG_PSEUDOTERM
@@ -114,15 +115,11 @@ namespace std
 
   using ::abs;
   using ::labs;
-#ifdef CONFIG_HAVE_LONG_LONG
   using ::llabs;
-#endif
 
   using ::div;
   using ::ldiv;
-#ifdef CONFIG_HAVE_LONG_LONG
   using ::lldiv;
-#endif
 
   // Temporary files
 

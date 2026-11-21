@@ -37,7 +37,7 @@
 #include <fcntl.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -221,7 +221,7 @@ static int userfs_open(FAR struct file *filep, FAR const char *relpath,
   /* Check the path length */
 
   DEBUGASSERT(relpath != NULL);
-  pathlen = strlen(relpath);
+  pathlen = strlen(relpath) + 1;
   if (pathlen > priv->mxwrite)
     {
       return -E2BIG;
@@ -242,10 +242,10 @@ static int userfs_open(FAR struct file *filep, FAR const char *relpath,
   req->oflags = oflags;
   req->mode   = mode;
 
-  strlcpy(req->relpath, relpath, priv->mxwrite);
+  memcpy(req->relpath, relpath, pathlen);
 
   nsent = psock_sendto(&priv->psock, priv->iobuffer,
-                       SIZEOF_USERFS_OPEN_REQUEST_S(pathlen + 1), 0,
+                       SIZEOF_USERFS_OPEN_REQUEST_S(pathlen), 0,
                        (FAR struct sockaddr *)&priv->server,
                        sizeof(struct sockaddr_in));
   if (nsent < 0)
@@ -469,6 +469,10 @@ static ssize_t userfs_read(FAR struct file *filep, char *buffer,
 
   memcpy(buffer, resp->rddata, resp->nread);
   nread = resp->nread;
+  if (nread > 0)
+    {
+      filep->f_pos += nread;
+    }
 
   nxmutex_unlock(&priv->lock);
 
@@ -561,6 +565,10 @@ static ssize_t userfs_write(FAR struct file *filep, FAR const char *buffer,
     }
 
   nwritten = resp->nwritten;
+  if (nwritten > 0)
+    {
+      filep->f_pos += nwritten;
+    }
 
   nxmutex_unlock(&priv->lock);
 
@@ -643,6 +651,10 @@ static off_t userfs_seek(FAR struct file *filep, off_t offset, int whence)
     }
 
   off_ret = resp->ret;
+  if (off_ret >= 0)
+    {
+      filep->f_pos = off_ret;
+    }
 
   nxmutex_unlock(&priv->lock);
 
@@ -1130,7 +1142,7 @@ static int userfs_truncate(FAR struct file *filep, off_t length)
     }
 
   resp = (FAR struct userfs_truncate_response_s *)priv->iobuffer;
-  if (resp->resp != USERFS_RESP_FSTAT)
+  if (resp->resp != USERFS_RESP_TRUNCATE)
     {
       ferr("ERROR: Incorrect response: %u\n", resp->resp);
       nxmutex_unlock(&priv->lock);
@@ -1175,7 +1187,7 @@ static int userfs_opendir(FAR struct inode *mountpt, FAR const char *relpath,
   /* Check the path length */
 
   DEBUGASSERT(relpath != NULL);
-  pathlen = strlen(relpath);
+  pathlen = strlen(relpath) + 1;
   if (pathlen > priv->mxwrite)
     {
       return -E2BIG;
@@ -1194,10 +1206,10 @@ static int userfs_opendir(FAR struct inode *mountpt, FAR const char *relpath,
   req      = (FAR struct userfs_opendir_request_s *)priv->iobuffer;
   req->req = USERFS_REQ_OPENDIR;
 
-  strlcpy(req->relpath, relpath, priv->mxwrite);
+  memcpy(req->relpath, relpath, pathlen);
 
   nsent = psock_sendto(&priv->psock, priv->iobuffer,
-                       SIZEOF_USERFS_OPENDIR_REQUEST_S(pathlen + 1), 0,
+                       SIZEOF_USERFS_OPENDIR_REQUEST_S(pathlen), 0,
                        (FAR struct sockaddr *)&priv->server,
                        sizeof(struct sockaddr_in));
   if (nsent < 0)
@@ -1795,7 +1807,7 @@ static int userfs_unlink(FAR struct inode *mountpt,
   /* Check the path length */
 
   DEBUGASSERT(relpath != NULL);
-  pathlen     = strlen(relpath);
+  pathlen = strlen(relpath) + 1;
   if (pathlen > priv->mxwrite)
     {
       return -E2BIG;
@@ -1814,10 +1826,10 @@ static int userfs_unlink(FAR struct inode *mountpt,
   req      = (FAR struct userfs_unlink_request_s *)priv->iobuffer;
   req->req = USERFS_REQ_UNLINK;
 
-  strlcpy(req->relpath, relpath, priv->mxwrite);
+  memcpy(req->relpath, relpath, pathlen);
 
   nsent = psock_sendto(&priv->psock, priv->iobuffer,
-                       SIZEOF_USERFS_UNLINK_REQUEST_S(pathlen + 1), 0,
+                       SIZEOF_USERFS_UNLINK_REQUEST_S(pathlen), 0,
                        (FAR struct sockaddr *)&priv->server,
                        sizeof(struct sockaddr_in));
   if (nsent < 0)
@@ -1887,7 +1899,7 @@ static int userfs_mkdir(FAR struct inode *mountpt,
   /* Check the path length */
 
   DEBUGASSERT(relpath != NULL);
-  pathlen = strlen(relpath);
+  pathlen = strlen(relpath) + 1;
   if (pathlen > priv->mxwrite)
     {
       return -E2BIG;
@@ -1907,10 +1919,10 @@ static int userfs_mkdir(FAR struct inode *mountpt,
   req->req  = USERFS_REQ_MKDIR;
   req->mode = mode;
 
-  strlcpy(req->relpath, relpath, priv->mxwrite);
+  memcpy(req->relpath, relpath, pathlen);
 
   nsent = psock_sendto(&priv->psock, priv->iobuffer,
-                       SIZEOF_USERFS_MKDIR_REQUEST_S(pathlen + 1), 0,
+                       SIZEOF_USERFS_MKDIR_REQUEST_S(pathlen), 0,
                        (FAR struct sockaddr *)&priv->server,
                        sizeof(struct sockaddr_in));
   if (nsent < 0)
@@ -1980,7 +1992,7 @@ static int userfs_rmdir(FAR struct inode *mountpt,
   /* Check the path length */
 
   DEBUGASSERT(relpath != NULL);
-  pathlen = strlen(relpath);
+  pathlen = strlen(relpath) + 1;
   if (pathlen > priv->mxwrite)
     {
       return -E2BIG;
@@ -1999,10 +2011,10 @@ static int userfs_rmdir(FAR struct inode *mountpt,
   req      = (FAR struct userfs_rmdir_request_s *)priv->iobuffer;
   req->req = USERFS_REQ_RMDIR;
 
-  strlcpy(req->relpath, relpath, priv->mxwrite);
+  memcpy(req->relpath, relpath, pathlen);
 
   nsent = psock_sendto(&priv->psock, priv->iobuffer,
-                       SIZEOF_USERFS_RMDIR_REQUEST_S(pathlen + 1), 0,
+                       SIZEOF_USERFS_RMDIR_REQUEST_S(pathlen), 0,
                        (FAR struct sockaddr *)&priv->server,
                        sizeof(struct sockaddr_in));
   if (nsent < 0)
@@ -2061,6 +2073,7 @@ static int userfs_rename(FAR struct inode *mountpt,
   FAR struct userfs_state_s *priv;
   FAR struct userfs_rename_request_s *req;
   FAR struct userfs_rename_response_s *resp;
+  struct stat buf;
   int oldpathlen;
   int newpathlen;
   ssize_t nsent;
@@ -2070,6 +2083,15 @@ static int userfs_rename(FAR struct inode *mountpt,
   DEBUGASSERT(mountpt != NULL &&
               mountpt->i_private != NULL);
   priv = mountpt->i_private;
+
+  /* The server may not replace an existing newrelpath.  EEXIST makes the
+   * VFS remove it first.
+   */
+
+  if (userfs_stat(mountpt, newrelpath, &buf) >= 0)
+    {
+      return -EEXIST;
+    }
 
   /* Check the path lengths */
 
@@ -2096,8 +2118,8 @@ static int userfs_rename(FAR struct inode *mountpt,
   req->req       = USERFS_REQ_RENAME;
   req->newoffset = oldpathlen;
 
-  strlcpy(req->oldrelpath, oldrelpath, oldpathlen);
-  strlcpy(&req->oldrelpath[oldpathlen], newrelpath, newpathlen);
+  memcpy(req->oldrelpath, oldrelpath, oldpathlen);
+  memcpy(&req->oldrelpath[oldpathlen], newrelpath, newpathlen);
 
   nsent = psock_sendto(&priv->psock, priv->iobuffer,
                       SIZEOF_USERFS_RENAME_REQUEST_S(oldpathlen, newpathlen),
@@ -2170,7 +2192,7 @@ static int userfs_stat(FAR struct inode *mountpt, FAR const char *relpath,
   /* Check the path length */
 
   DEBUGASSERT(relpath != NULL);
-  pathlen = strlen(relpath);
+  pathlen = strlen(relpath) + 1;
   if (pathlen > priv->mxwrite)
     {
       return -E2BIG;
@@ -2189,10 +2211,10 @@ static int userfs_stat(FAR struct inode *mountpt, FAR const char *relpath,
   req      = (FAR struct userfs_stat_request_s *)priv->iobuffer;
   req->req = USERFS_REQ_STAT;
 
-  strlcpy(req->relpath, relpath, priv->mxwrite);
+  memcpy(req->relpath, relpath, pathlen);
 
   nsent = psock_sendto(&priv->psock, priv->iobuffer,
-                       SIZEOF_USERFS_STAT_REQUEST_S(pathlen + 1), 0,
+                       SIZEOF_USERFS_STAT_REQUEST_S(pathlen), 0,
                        (FAR struct sockaddr *)&priv->server,
                        sizeof(struct sockaddr_in));
   if (nsent < 0)
@@ -2266,7 +2288,7 @@ static int userfs_chstat(FAR struct inode *mountpt, FAR const char *relpath,
   /* Check the path length */
 
   DEBUGASSERT(relpath != NULL);
-  pathlen = strlen(relpath);
+  pathlen = strlen(relpath) + 1;
   if (pathlen > priv->mxwrite)
     {
       return -E2BIG;
@@ -2287,10 +2309,10 @@ static int userfs_chstat(FAR struct inode *mountpt, FAR const char *relpath,
   req->buf   = *buf;
   req->flags = flags;
 
-  strlcpy(req->relpath, relpath, priv->mxwrite);
+  memcpy(req->relpath, relpath, pathlen);
 
   nsent = psock_sendto(&priv->psock, priv->iobuffer,
-                       SIZEOF_USERFS_CHSTAT_REQUEST_S(pathlen + 1), 0,
+                       SIZEOF_USERFS_CHSTAT_REQUEST_S(pathlen), 0,
                        (FAR struct sockaddr *)&priv->server,
                        sizeof(struct sockaddr_in));
   if (nsent < 0)
@@ -2320,7 +2342,7 @@ static int userfs_chstat(FAR struct inode *mountpt, FAR const char *relpath,
     }
 
   resp = (FAR struct userfs_chstat_response_s *)priv->iobuffer;
-  if (resp->resp != USERFS_RESP_STAT)
+  if (resp->resp != USERFS_RESP_CHSTAT)
     {
       ferr("ERROR: Incorrect response: %u\n", resp->resp);
       nxmutex_unlock(&priv->lock);

@@ -107,7 +107,7 @@ int sem_trywait(FAR sem_t *sem)
 
 int nxsem_trywait(FAR sem_t *sem)
 {
-  bool fastpath = true;
+  bool fastpath = NXSEM_FASTPATH;
   bool mutex;
 
   DEBUGASSERT(sem != NULL);
@@ -152,7 +152,7 @@ int nxsem_trywait(FAR sem_t *sem)
               return -EAGAIN;
             }
 
-          new = _SCHED_GETTID();
+          new = NXSEM_MAKE_MHOLDER(_SCHED_GETTID());
         }
       else
         {

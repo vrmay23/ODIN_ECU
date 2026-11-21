@@ -34,7 +34,7 @@
 #include <string.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/kmalloc.h>
@@ -278,6 +278,10 @@ struct nrf53_usbdev_s
   bool                    dmanow;        /* DMA transfer pending */
   uint16_t                dmaepinwait;   /* EP IN waiting for DMA */
   uint16_t                dmaepoutwait;  /* EP OUT waitning for DMA */
+  uint16_t                epinflight;    /* EP IN packet armed, awaiting
+                                          * host read (EPDATASTATUS) */
+  uint16_t                epoutpending;  /* EP OUT packet held in endpoint
+                                          * buffer, no read request yet */
 
   /* E0 SETUP data buffering.
    *
@@ -714,241 +718,245 @@ nrf53_ep0out_stdrequest(struct nrf53_usbdev_s *priv,
 
   switch (ctrlreq->req)
     {
-    case USB_REQ_GETSTATUS:
-      {
-        /* type:  device-to-host; recipient = device, interface, endpoint
-         * value: 0
-         * index: zero interface endpoint
-         * len:   2; data = status
-         */
+      case USB_REQ_GETSTATUS:
+        {
+          /* type:  device-to-host; recipient = device, interface, endpoint
+           * value: 0
+           * index: zero interface endpoint
+           * len:   2; data = status
+           */
 
-        usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_GETSTATUS), 0);
-        if (!priv->addressed || ctrlreq->len != 2 ||
-            USB_REQ_ISOUT(ctrlreq->type) || ctrlreq->value != 0)
-          {
-            priv->stalled = true;
-          }
-        else
-          {
-            switch (ctrlreq->type & USB_REQ_RECIPIENT_MASK)
-              {
-              case USB_REQ_RECIPIENT_ENDPOINT:
+          usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_GETSTATUS), 0);
+          if (!priv->addressed || ctrlreq->len != 2 ||
+              USB_REQ_ISOUT(ctrlreq->type) || ctrlreq->value != 0)
+            {
+              priv->stalled = true;
+            }
+          else
+            {
+              switch (ctrlreq->type & USB_REQ_RECIPIENT_MASK)
                 {
-                  usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_EPGETSTATUS), 0);
-                  privep = nrf53_ep_findbyaddr(priv, ctrlreq->index);
-                  if (!privep)
-                    {
-                      usbtrace(
-                        TRACE_DEVERROR(NRF53_TRACEERR_BADEPGETSTATUS), 0);
-                      priv->stalled = true;
-                    }
-                  break;
-                }
-
-              case USB_REQ_RECIPIENT_DEVICE:
-              case USB_REQ_RECIPIENT_INTERFACE:
-                {
-                  if (ctrlreq->index == 0)
+                  case USB_REQ_RECIPIENT_ENDPOINT:
                     {
                       usbtrace(TRACE_INTDECODE(
-                                 NRF53_TRACEINTID_DEVGETSTATUS), 0);
+                                 NRF53_TRACEINTID_EPGETSTATUS), 0);
+                      privep = nrf53_ep_findbyaddr(priv, ctrlreq->index);
+                      if (!privep)
+                        {
+                          usbtrace(TRACE_DEVERROR(
+                                     NRF53_TRACEERR_BADEPGETSTATUS), 0);
+                          priv->stalled = true;
+                        }
+                      break;
                     }
-                  else
+
+                  case USB_REQ_RECIPIENT_DEVICE:
+                  case USB_REQ_RECIPIENT_INTERFACE:
+                    {
+                      if (ctrlreq->index == 0)
+                        {
+                          usbtrace(TRACE_INTDECODE(
+                                     NRF53_TRACEINTID_DEVGETSTATUS), 0);
+                        }
+                      else
+                        {
+                          usbtrace(TRACE_DEVERROR(
+                                   NRF53_TRACEERR_BADDEVGETSTATUS), 0);
+                          priv->stalled = true;
+                        }
+                      break;
+                    }
+
+                  default:
                     {
                       usbtrace(TRACE_DEVERROR(
-                               NRF53_TRACEERR_BADDEVGETSTATUS), 0);
+                                 NRF53_TRACEERR_BADGETSTATUS), 0);
                       priv->stalled = true;
+                      break;
                     }
-                  break;
                 }
+            }
+          break;
+        }
 
-              default:
+      case USB_REQ_CLEARFEATURE:
+        {
+          /* type:  host-to-device; recipient = device, interface or endpoint
+           * value: feature selector
+           * index: zero interface endpoint;
+           * len:   zero, data = none
+           */
+
+          usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_CLEARFEATURE), 0);
+          if (priv->addressed != 0 && ctrlreq->len == 0)
+            {
+              recipient = ctrlreq->type & USB_REQ_RECIPIENT_MASK;
+              if (recipient == USB_REQ_RECIPIENT_ENDPOINT &&
+                  ctrlreq->value == USB_FEATURE_ENDPOINTHALT &&
+                  (privep = nrf53_ep_findbyaddr(
+                     priv, ctrlreq->index)) != NULL)
                 {
-                  usbtrace(TRACE_DEVERROR(NRF53_TRACEERR_BADGETSTATUS), 0);
-                  priv->stalled = true;
-                  break;
+                  nrf53_ep_clrstall(privep);
                 }
-              }
-          }
-        break;
-      }
+              else if (recipient == USB_REQ_RECIPIENT_DEVICE &&
+                       ctrlreq->value == USB_FEATURE_REMOTEWAKEUP)
+                {
+                  priv->wakeup = false;
+                }
+              else
+                {
+                  nrf53_req_dispatch(priv, &priv->ctrlreq);
+                }
+            }
+          else
+            {
+              usbtrace(TRACE_DEVERROR(NRF53_TRACEERR_BADCLEARFEATURE), 0);
+              priv->stalled = true;
+            }
+          break;
+        }
 
-    case USB_REQ_CLEARFEATURE:
-      {
-        /* type:  host-to-device; recipient = device, interface or endpoint
-         * value: feature selector
-         * index: zero interface endpoint;
-         * len:   zero, data = none
+      case USB_REQ_SETFEATURE:
+        {
+          /* type:  host-to-device; recipient = device, interface, endpoint
+           * value: feature selector
+           * index: zero interface endpoint;
+           * len:   0; data = none
+           */
+
+          usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_SETFEATURE), 0);
+          if (priv->addressed != 0 && ctrlreq->len == 0)
+            {
+              recipient = ctrlreq->type & USB_REQ_RECIPIENT_MASK;
+              if (recipient == USB_REQ_RECIPIENT_ENDPOINT &&
+                  ctrlreq->value == USB_FEATURE_ENDPOINTHALT &&
+                  (privep = nrf53_ep_findbyaddr(
+                     priv, ctrlreq->index)) != NULL)
+                {
+                  nrf53_ep_setstall(privep);
+                }
+              else if (recipient == USB_REQ_RECIPIENT_DEVICE &&
+                       ctrlreq->value == USB_FEATURE_REMOTEWAKEUP)
+                {
+                  priv->wakeup = true;
+                }
+              else if (recipient == USB_REQ_RECIPIENT_DEVICE &&
+                       ctrlreq->value == USB_FEATURE_TESTMODE &&
+                       ((ctrlreq->index & 0xff) == 0))
+                {
+                  usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_TESTMODE), 0);
+                }
+              else
+                {
+                  usbtrace(TRACE_DEVERROR(NRF53_TRACEERR_BADSETFEATURE), 0);
+                  priv->stalled = true;
+                }
+            }
+          else
+            {
+              usbtrace(TRACE_DEVERROR(NRF53_TRACEERR_BADSETFEATURE), 0);
+              priv->stalled = true;
+            }
+          break;
+        }
+
+      case USB_REQ_SETADDRESS:
+        {
+          /* type:  host-to-device; recipient = device
+           * value: device address
+           * index: 0
+           * len:   0; data = none
+           */
+
+          usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_SETADDRESS),
+                    ctrlreq->value);
+          nrf53_setaddress(priv, (uint16_t)priv->ctrlreq.value[0]);
+
+          /* NOTE: The USBD peripheral handles the SetAddress
+           * transfer by itself.
+           *
+           * REVISTI: Documentation states that we shall not handle this
+           *          command in the software at all, but if we don't
+           *          send EP0STATUS response then enumeration fails.
+           */
+
+          break;
+        }
+
+      case USB_REQ_GETDESCRIPTOR:
+        /* type:  device-to-host; recipient = device
+         * value: descriptor type and index
+         * index: 0 or language ID;
+         * len:   descriptor len; data = descriptor
          */
 
-        usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_CLEARFEATURE), 0);
-        if (priv->addressed != 0 && ctrlreq->len == 0)
-          {
-            recipient = ctrlreq->type & USB_REQ_RECIPIENT_MASK;
-            if (recipient == USB_REQ_RECIPIENT_ENDPOINT &&
-                ctrlreq->value == USB_FEATURE_ENDPOINTHALT &&
-                (privep = nrf53_ep_findbyaddr(priv, ctrlreq->index)) != NULL)
-              {
-                nrf53_ep_clrstall(privep);
-              }
-            else if (recipient == USB_REQ_RECIPIENT_DEVICE &&
-                     ctrlreq->value == USB_FEATURE_REMOTEWAKEUP)
-              {
-                priv->wakeup = false;
-              }
-            else
-              {
-                nrf53_req_dispatch(priv, &priv->ctrlreq);
-              }
-          }
-        else
-          {
-            usbtrace(TRACE_DEVERROR(NRF53_TRACEERR_BADCLEARFEATURE), 0);
-            priv->stalled = true;
-          }
-        break;
-      }
-
-    case USB_REQ_SETFEATURE:
-      {
-        /* type:  host-to-device; recipient = device, interface, endpoint
-         * value: feature selector
-         * index: zero interface endpoint;
-         * len:   0; data = none
-         */
-
-        usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_SETFEATURE), 0);
-        if (priv->addressed != 0 && ctrlreq->len == 0)
-          {
-            recipient = ctrlreq->type & USB_REQ_RECIPIENT_MASK;
-            if (recipient == USB_REQ_RECIPIENT_ENDPOINT &&
-                ctrlreq->value == USB_FEATURE_ENDPOINTHALT &&
-                (privep = nrf53_ep_findbyaddr(priv, ctrlreq->index)) != NULL)
-              {
-                nrf53_ep_setstall(privep);
-              }
-            else if (recipient == USB_REQ_RECIPIENT_DEVICE &&
-                     ctrlreq->value == USB_FEATURE_REMOTEWAKEUP)
-              {
-                priv->wakeup = true;
-              }
-            else if (recipient == USB_REQ_RECIPIENT_DEVICE &&
-                     ctrlreq->value == USB_FEATURE_TESTMODE &&
-                     ((ctrlreq->index & 0xff) == 0))
-              {
-                usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_TESTMODE), 0);
-              }
-            else
-              {
-                usbtrace(TRACE_DEVERROR(NRF53_TRACEERR_BADSETFEATURE), 0);
-                priv->stalled = true;
-              }
-          }
-        else
-          {
-            usbtrace(TRACE_DEVERROR(NRF53_TRACEERR_BADSETFEATURE), 0);
-            priv->stalled = true;
-          }
-        break;
-      }
-
-    case USB_REQ_SETADDRESS:
-      {
+      case USB_REQ_SETDESCRIPTOR:
         /* type:  host-to-device; recipient = device
-         * value: device address
-         * index: 0
+         * value: descriptor type and index
+         * index: 0 or language ID;
+         * len:   descriptor len; data = descriptor
+         */
+
+        {
+          usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_GETSETDESC),
+                   priv->ctrlreq.req);
+          nrf53_req_dispatch(priv, &priv->ctrlreq);
+          break;
+        }
+
+      case USB_REQ_GETCONFIGURATION:
+        /* type:  device-to-host; recipient = device
+         * value: 0;
+         * index: 0;
+         * len:   1; data = configuration value
+         */
+
+      case USB_REQ_SETCONFIGURATION:
+        /* type:  host-to-device; recipient = device
+         * value: configuration value
+         * index: 0;
          * len:   0; data = none
          */
 
-        usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_SETADDRESS),
-                  ctrlreq->value);
-        nrf53_setaddress(priv, (uint16_t)priv->ctrlreq.value[0]);
-
-        /* NOTE: The USBD peripheral handles the SetAddress
-         * transfer by itself.
-         *
-         * REVISTI: Documentation states that we shall not handle this
-         *          command in the software at all, but if we don't
-         *          send EP0STATUS response then enumeration fails.
+      case USB_REQ_GETINTERFACE:
+        /* type:  device-to-host; recipient = interface
+         * value: 0
+         * index: interface;
+         * len:   1; data = alt interface
          */
 
+      case USB_REQ_SETINTERFACE:
+        /* type:  host-to-device; recipient = interface
+         * value: alternate setting
+         * index: interface;
+         * len:   0; data = none
+         */
+
+        {
+          usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_GETSETIFCONFIG),
+                   priv->ctrlreq.req);
+          nrf53_req_dispatch(priv, &priv->ctrlreq);
+          break;
+        }
+
+      case USB_REQ_SYNCHFRAME:
+        /* type:  device-to-host; recipient = endpoint
+         * value: 0
+         * index: endpoint;
+         * len:   2; data = frame number
+         */
+
+        {
+          usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_SYNCHFRAME), 0);
+          break;
+        }
+
+      default:
+        {
+          usbtrace(TRACE_DEVERROR(NRF53_TRACEERR_INVALIDCTRLREQ), 0);
+          priv->stalled = true;
+        }
         break;
-      }
-
-    case USB_REQ_GETDESCRIPTOR:
-      /* type:  device-to-host; recipient = device
-       * value: descriptor type and index
-       * index: 0 or language ID;
-       * len:   descriptor len; data = descriptor
-       */
-
-    case USB_REQ_SETDESCRIPTOR:
-      /* type:  host-to-device; recipient = device
-       * value: descriptor type and index
-       * index: 0 or language ID;
-       * len:   descriptor len; data = descriptor
-       */
-
-      {
-        usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_GETSETDESC),
-                 priv->ctrlreq.req);
-        nrf53_req_dispatch(priv, &priv->ctrlreq);
-        break;
-      }
-
-    case USB_REQ_GETCONFIGURATION:
-      /* type:  device-to-host; recipient = device
-       * value: 0;
-       * index: 0;
-       * len:   1; data = configuration value
-       */
-
-    case USB_REQ_SETCONFIGURATION:
-      /* type:  host-to-device; recipient = device
-       * value: configuration value
-       * index: 0;
-       * len:   0; data = none
-       */
-
-    case USB_REQ_GETINTERFACE:
-      /* type:  device-to-host; recipient = interface
-       * value: 0
-       * index: interface;
-       * len:   1; data = alt interface
-       */
-
-    case USB_REQ_SETINTERFACE:
-      /* type:  host-to-device; recipient = interface
-       * value: alternate setting
-       * index: interface;
-       * len:   0; data = none
-       */
-
-      {
-        usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_GETSETIFCONFIG),
-                 priv->ctrlreq.req);
-        nrf53_req_dispatch(priv, &priv->ctrlreq);
-        break;
-      }
-
-    case USB_REQ_SYNCHFRAME:
-      /* type:  device-to-host; recipient = endpoint
-       * value: 0
-       * index: endpoint;
-       * len:   2; data = frame number
-       */
-
-      {
-        usbtrace(TRACE_INTDECODE(NRF53_TRACEINTID_SYNCHFRAME), 0);
-        break;
-      }
-
-    default:
-      {
-        usbtrace(TRACE_DEVERROR(NRF53_TRACEERR_INVALIDCTRLREQ), 0);
-        priv->stalled = true;
-      }
-      break;
     }
 }
 
@@ -1054,6 +1062,22 @@ static void nrf53_epin_transfer(struct nrf53_ep_s *privep, uint8_t *buf,
 
   while (nrf53_getreg(NRF53_USBD_EVENTS_ENDEPIN(privep->epphy)) == 0 &&
          nrf53_getreg(NRF53_USBD_EVENTS_USBRESET) == 0);
+
+  /* For data endpoints the EasyDMA transfer into the endpoint buffer is now
+   * complete (busy-wait above), so errata 199 no longer applies. Clear the
+   * ENDEPIN event and release the DMA lock right away so that transfers on
+   * other endpoints can start without waiting for a separate ENDEPIN
+   * interrupt round-trip. Re-arming of this endpoint is prevented
+   * separately by priv->epinflight until the host reads the packet. EP0 is
+   * left to the normal interrupt flow (its control state machine depends on
+   * the ENDEPIN interrupt).
+   */
+
+  if (privep->epphy != EP0)
+    {
+      nrf53_putreg(0, NRF53_USBD_EVENTS_ENDEPIN(privep->epphy));
+      nrf53_startdma_ack(priv);
+    }
 }
 
 /****************************************************************************
@@ -1146,6 +1170,18 @@ static void nrf53_epin_request(struct nrf53_usbdev_s *priv,
       return;
     }
 
+  /* If a packet is already armed on this data endpoint and is still waiting
+   * to be read by the host, do not overwrite the endpoint buffer. The next
+   * packet is sent from nrf53_epdatainterrupt() once the host has read this
+   * one (EPDATASTATUS).
+   */
+
+  if (privep->epphy != EP0 &&
+      (priv->epinflight & (1 << privep->epphy)) != 0)
+    {
+      return;
+    }
+
   /* Check the request from the head of the endpoint request queue */
 
   privreq = nrf53_rqpeek(privep);
@@ -1188,6 +1224,16 @@ static void nrf53_epin_request(struct nrf53_usbdev_s *priv,
       buf = privreq->req.buf + privreq->req.xfrd;
       nrf53_epin_transfer(privep, buf, nbytes);
 
+      /* Mark the endpoint as having a packet awaiting host read. This must
+       * be set before nrf53_req_complete() below, which may re-enter this
+       * function through the class driver's completion callback.
+       */
+
+      if (privep->epphy != EP0)
+        {
+          priv->epinflight |= (1 << privep->epphy);
+        }
+
       /* Update for the next time through the loop */
 
       privreq->req.xfrd += nbytes;
@@ -1198,9 +1244,16 @@ static void nrf53_epin_request(struct nrf53_usbdev_s *priv,
 
       nrf53_epin_transfer(privep, NULL, 0);
 
-      /* ACK zero-length DMA transfer right away */
+      if (privep->epphy != EP0)
+        {
+          priv->epinflight |= (1 << privep->epphy);
+        }
+      else
+        {
+          /* ACK zero-length DMA transfer right away */
 
-      nrf53_startdma_ack(priv);
+          nrf53_startdma_ack(priv);
+        }
     }
 
   /* Has all the request data been sent? */
@@ -1417,8 +1470,14 @@ static void nrf53_epout_handle(struct nrf53_usbdev_s *priv,
       privreq = nrf53_rqpeek(privep);
       if (!privreq)
         {
+          /* The packet is already ACKed and held in the endpoint buffer.
+           * The host will not retransmit it, so keep it pending until the
+           * class driver submits a read request.
+           */
+
           usbtrace(TRACE_DEVERROR(NRF53_TRACEERR_EPOUTQEMPTY),
                    privep->epphy);
+          priv->epoutpending |= (1 << privep->epphy);
           return;
         }
 
@@ -1609,6 +1668,14 @@ static void nrf53_usbreset(struct nrf53_usbdev_s *priv)
 
   priv->epavail[0] = NRF53_EP_AVAILABLE;
   priv->epavail[1] = NRF53_EP_AVAILABLE;
+
+  /* Reset DMA and endpoint in-flight state */
+
+  priv->dmanow      = false;
+  priv->dmaepinwait = 0;
+  priv->dmaepoutwait = 0;
+  priv->epinflight  = 0;
+  priv->epoutpending = 0;
 
   /* Disable all end points */
 
@@ -1893,6 +1960,12 @@ static void nrf53_epdatainterrupt(struct nrf53_usbdev_s *priv)
 
       if (datastatus & USBD_EPDATASTATUS_EPIN(epno))
         {
+          /* The host has read the armed packet, so the endpoint buffer can
+           * be refilled with the next packet.
+           */
+
+          priv->epinflight &= ~(1 << epno);
+
           privep = &priv->epin[epno];
           nrf53_epin_request(priv, privep);
         }
@@ -2173,6 +2246,10 @@ static int nrf53_epout_configure(struct nrf53_ep_s *privep, uint8_t eptype,
   /* Allocate buffer for EPOUT */
 
   privep->rxbuff = kmm_malloc(maxpacket);
+  if (privep->rxbuff == NULL)
+    {
+      return -ENOMEM;
+    }
 
   /* Enable the interrupt for this endpoint */
 
@@ -2572,9 +2649,20 @@ static int nrf53_ep_submit(struct usbdev_ep_s *ep, struct usbdev_req_s *req)
             {
               usbtrace(TRACE_OUTREQQUEUED(privep->epphy), privreq->req.len);
 
-              /* Allow OUT traffic on this endpoint */
+              if (privep->epphy != EP0 &&
+                  (priv->epoutpending & (1 << privep->epphy)) != 0)
+                {
+                  /* Consume the packet held in the endpoint buffer */
 
-              nrf53_epout_allow(privep);
+                  priv->epoutpending &= ~(1 << privep->epphy);
+                  nrf53_epout_handle(priv, privep);
+                }
+              else
+                {
+                  /* Allow OUT traffic on this endpoint */
+
+                  nrf53_epout_allow(privep);
+                }
             }
         }
     }

@@ -30,7 +30,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/sched.h>
 
@@ -87,6 +87,12 @@ int prctl(int option, ...)
               pid = va_arg(ap, int);
             }
 
+          if (option == PR_SET_NAME_EXT && !nxsched_may_control(pid))
+            {
+              errcode = EPERM;
+              goto errout;
+            }
+
           /* Get the TCB associated with the PID (handling the special case
            * of pid==0 meaning "this thread")
            */
@@ -137,8 +143,7 @@ int prctl(int option, ...)
                * necessary.
                */
 
-              strlcpy(name, tcb->name, sizeof(tcb->name));
-              name[CONFIG_TASK_NAME_SIZE - 1] = '\0';
+              strlcpy(name, tcb->name, CONFIG_TASK_NAME_SIZE);
             }
         }
         break;
@@ -148,20 +153,64 @@ int prctl(int option, ...)
         goto errout;
 #endif
 
+      case PR_SET_DUMPABLE:
+      case PR_GET_DUMPABLE:
+#ifdef CONFIG_SCHED_USER_IDENTITY
+        {
+          FAR struct tcb_s *tcb = this_task();
+
+          if (tcb == NULL || tcb->group == NULL)
+            {
+              errcode = ESRCH;
+              goto errout;
+            }
+
+          if (option == PR_GET_DUMPABLE)
+            {
+              va_end(ap);
+              return (tcb->group->tg_flags & GROUP_FLAG_DUMPABLE) != 0;
+            }
+
+          if (va_arg(ap, int) != 0)
+            {
+              if (tcb->group->tg_euid != 0)
+                {
+                  errcode = EPERM;
+                  goto errout;
+                }
+
+              tcb->group->tg_flags |= GROUP_FLAG_DUMPABLE;
+            }
+          else
+            {
+              tcb->group->tg_flags &= ~GROUP_FLAG_DUMPABLE;
+            }
+        }
+        break;
+#else
+        serr("ERROR: Option not enabled: %d\n", option);
+        errcode = ENOSYS;
+        goto errout;
+#endif
+
+#ifdef CONFIG_SCHED_CAPABILITIES
+      case PR_CAPS_DROP:
+        this_task()->group->tg_caps &= ~va_arg(ap, int);
+        break;
+
+      case PR_CAPS_GET:
+        va_end(ap);
+        return this_task()->group->tg_caps;
+#endif
+
       default:
         serr("ERROR: Unrecognized option: %d\n", option);
         errcode = EINVAL;
         goto errout;
     }
 
-  /* Not reachable unless CONFIG_TASK_NAME_SIZE is > 0.  NOTE: This might
-   * change if additional commands are supported.
-   */
-
-#if CONFIG_TASK_NAME_SIZE > 0
   va_end(ap);
   return OK;
-#endif
 
 errout:
   va_end(ap);

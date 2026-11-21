@@ -5,9 +5,20 @@
 
 comment "File system configuration"
 
+config FS_PROFILER
+	bool "VFS Performance Profiler"
+	default n
+	---help---
+		Enable nanosecond/microsecond-level profiling for the Virtual File
+		System (VFS) operations (open, close, read, write). The profile stats
+		can be read via /proc/fs/profile if PROCFS is enabled.
+
 config DISABLE_MOUNTPOINT
 	bool "Disable support for mount points"
 	default n
+
+config FS_UIO
+	bool
 
 config FS_LARGEFILE
 	bool "Large File Support"
@@ -45,7 +56,7 @@ config FS_AUTOMOUNTER_DEBUG
 config FS_AUTOMOUNTER_DRIVER
 	bool "Auto-mounter driver"
 	default n
-	depends on FS_AUTOMOUNTER
+	depends on FS_AUTOMOUNTER && !DISABLE_ALL_SIGNALS
 	---help---
 		Enabling this option will lead to registering of a character driver
 		on FS_AUTOMOUNTER_VFS_PATH + mount point path for auto-mounter.
@@ -78,6 +89,15 @@ config DISABLE_PSEUDOFS_OPERATIONS
 		However, in practical embedded system, they are seldom needed and
 		you can save a little FLASH space by disabling the capability.
 
+config DISABLE_DIRECTORY_OPERATIONS
+	bool "Disable directory operations"
+	default DEFAULT_SMALL
+	---help---
+		Disable opening directories: opendir() and open() with O_DIRECTORY
+		fail with ENOSYS, so readdir(), seekdir() and friends are not
+		available either.  Useful for small systems that never list a
+		directory; the directory file layer is not built at all.
+
 config PSEUDOFS_ATTRIBUTES
 	bool "Pseudo-filesystem attributes"
 	default n
@@ -86,7 +106,53 @@ config PSEUDOFS_ATTRIBUTES
 		Enable support for attributes(e.g. mode, uid, gid and time)
 		in the pseudo file system.
 
-config PSEUDOFS_SOFTLINKS
+config FS_PIN
+	bool
+	default n
+	---help---
+		Selected by a file system that can pin a file's blocks in place and
+		hand out their media address, so that a module's read-only segment
+		can be executed where it already lies instead of being copied.
+
+		The pin is held for as long as the module is loaded and given back
+		when it is unloaded.
+
+config FS_CHROOT
+	bool "chroot() filesystem jail"
+	default n
+	---help---
+		Enable POSIX chroot().  Each task group may pin a directory as its
+		root; absolute path lookup starts there so the group cannot see
+		files outside that tree.  This is a filesystem jail, not a
+		container (open file descriptors that already point outside the
+		tree remain usable).  Nested chroot() is relative to the current
+		root.  When SCHED_USER_IDENTITY is enabled, chroot() requires
+		effective UID 0.
+
+config FS_PERMISSION
+	bool "Enable UNIX Filesystem Permission Support"
+	default n
+	depends on !DISABLE_PSEUDOFS_OPERATIONS
+	depends on SCHED_USER_IDENTITY
+	depends on PSEUDOFS_ATTRIBUTES
+
+	---help---
+		Enable filesystem ownership and permission metadata
+		support for pseudoFS inodes, and the POSIX permission
+		checks at run time: the VFS, tmpfs, littlefs (with
+		FS_LITTLEFS_ATTR_UPDATE), named semaphores, message
+		queues and shared memory objects fail with EACCES when
+		the mode bits do not allow the access.  See
+		Documentation/os/filesystem/file_permission.rst.
+
+		Requires SCHED_USER_IDENTITY and
+		PSEUDOFS_ATTRIBUTES for task credential tracking
+		and inode ownership/mode metadata support.
+
+	comment "UNIX filesystem permission support requires SCHED_USER_IDENTITY=y, PSEUDOFS_ATTRIBUTES=y and DISABLE_PSEUDOFS_OPERATIONS=n"
+		depends on !SCHED_USER_IDENTITY || !PSEUDOFS_ATTRIBUTES || DISABLE_PSEUDOFS_OPERATIONS
+
+config FS_LINKS
 	bool "Pseudo-filesystem soft links"
 	default n
 	depends on !DISABLE_PSEUDOFS_OPERATIONS
@@ -152,4 +218,5 @@ source "fs/hostfs/Kconfig"
 source "fs/rpmsgfs/Kconfig"
 source "fs/zipfs/Kconfig"
 source "fs/mnemofs/Kconfig"
+source "fs/xipfs/Kconfig"
 source "fs/v9fs/Kconfig"

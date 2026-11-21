@@ -32,11 +32,27 @@
 
 #include <nuttx/power/pm.h>
 #include <nuttx/spinlock.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <nuttx/arch.h>
+#include <sys/param.h>
 
 #include "riscv_internal.h"
 #include "esp_pm.h"
+
+#ifdef CONFIG_ESPRESSIF_HR_TIMER
+#include "esp_hr_timer.h"
+#endif
+
+#ifdef CONFIG_SCHED_TICKLESS
+#include "esp_tickless.h"
+#endif
+
+#include "esp_private/pm_impl.h"
+#if defined(CONFIG_ESPRESSIF_AUTO_SLEEP) || defined(CONFIG_ESPRESSIF_DFS)
+#include "platform/os.h"
+#endif
+
+#include "esp_sleep.h"
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -87,6 +103,9 @@ static spinlock_t g_esp_idle_lock = SP_UNLOCKED;
 static void up_idlepm(void)
 {
   irqstate_t flags;
+#  ifdef CONFIG_ESPRESSIF_AUTO_SLEEP
+  esp_os_application_sleep();
+#  else
   static enum pm_state_e oldstate = PM_NORMAL;
   enum pm_state_e newstate;
   int ret;
@@ -100,6 +119,10 @@ static void up_idlepm(void)
       /* Keep working in normal stage */
 
       pm_changestate(PM_IDLE_DOMAIN, PM_NORMAL);
+
+      /* Release the stay above: it only forces this one state change. */
+
+      pm_relax(PM_IDLE_DOMAIN, PM_NORMAL);
       newstate = PM_NORMAL;
     }
 
@@ -139,46 +162,47 @@ static void up_idlepm(void)
 
       switch (newstate)
         {
-        case PM_NORMAL:
-          break;
+          case PM_NORMAL:
+            break;
 
-        case PM_IDLE:
-          break;
+          case PM_IDLE:
+            break;
 
-        case PM_STANDBY:
-          {
-            /* Enter Force-sleep mode */
+          case PM_STANDBY:
+            {
+              /* Enter Force-sleep mode */
 
-            esp_pmstandby(CONFIG_PM_ALARM_SEC * 1000000 +
-                          CONFIG_PM_ALARM_NSEC / 1000);
-          }
-          break;
+              esp_pmstandby(CONFIG_PM_ALARM_SEC * 1000000 +
+                            CONFIG_PM_ALARM_NSEC / 1000);
+            }
+            break;
 
-        case PM_SLEEP:
-          {
-            /* Enter Deep-sleep mode */
+          case PM_SLEEP:
+            {
+              /* Enter Deep-sleep mode */
 
-            esp_pmsleep(CONFIG_PM_SLEEP_WAKEUP_SEC * 1000000 +
-                        CONFIG_PM_SLEEP_WAKEUP_NSEC / 1000);
-          }
-          break;
+              esp_pmsleep(CONFIG_PM_SLEEP_WAKEUP_SEC * 1000000 +
+                          CONFIG_PM_SLEEP_WAKEUP_NSEC / 1000);
+            }
+            break;
 
-        default:
-          break;
+          default:
+            break;
         }
     }
   else
     {
-#  ifdef CONFIG_WATCHDOG
+#    ifdef CONFIG_WATCHDOG
       /* Announce the power management state change to feed watchdog */
 
       pm_changestate(PM_IDLE_DOMAIN, PM_NORMAL);
-#  endif
+#    endif
     }
+#  endif /* CONFIG_ESPRESSIF_AUTO_SLEEP */
 }
 #else
 #  define up_idlepm()
-#endif
+#endif /* CONFIG_PM */
 
 /****************************************************************************
  * Public Functions
@@ -216,7 +240,8 @@ void up_idle(void)
    * sleep in a reduced power mode until an interrupt occurs to save power
    */
 
-  asm("WFI");
+  esp_pm_impl_idle_hook();
+  esp_pm_impl_waiti();
 
   /* Perform IDLE mode power management */
 

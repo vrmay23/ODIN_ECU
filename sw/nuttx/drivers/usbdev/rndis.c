@@ -30,7 +30,7 @@
  ****************************************************************************/
 
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <string.h>
@@ -50,6 +50,7 @@
 #include <nuttx/usb/usbdev.h>
 #include <nuttx/usb/usbdev_trace.h>
 #include <nuttx/usb/rndis.h>
+#include <nuttx/mutex.h>
 #include <nuttx/wqueue.h>
 
 #ifdef CONFIG_BOARD_USBDEV_SERIALSTR
@@ -117,6 +118,11 @@ static_assert((CONFIG_NET_LL_GUARDSIZE % 4) == 2,
 #define RNDIS_MAXSTRLEN         (RNDIS_MXDESCLEN-2)
 #define RNDIS_CTRLREQ_LEN       (256)
 #define RNDIS_RESP_QUEUE_WORDS  (64)
+
+/* NDIS maximum frame size excludes the Ethernet header. */
+
+#define RNDIS_MAX_FRAME_SIZE    (CONFIG_NET_ETH_PKTSIZE - ETH_HDRLEN)
+#define RNDIS_MAX_TOTAL_SIZE    CONFIG_NET_ETH_PKTSIZE
 
 #define RNDIS_BUFFER_SIZE       CONFIG_NET_ETH_PKTSIZE
 #define RNDIS_BUFFER_COUNT      4
@@ -520,7 +526,7 @@ static const struct rndis_oid_value_s g_rndis_oid_values[] =
     sizeof(g_rndis_supported_oids), 0,
     g_rndis_supported_oids
   },
-  {RNDIS_OID_GEN_MAXIMUM_FRAME_SIZE,    4, CONFIG_NET_ETH_PKTSIZE,  NULL},
+  {RNDIS_OID_GEN_MAXIMUM_FRAME_SIZE,    4, RNDIS_MAX_FRAME_SIZE,    NULL},
 #if defined(CONFIG_USBDEV_DUALSPEED) || defined(CONFIG_USBDEV_SUPERSPEED)
   {RNDIS_OID_GEN_LINK_SPEED,            4, 100000,              NULL},
 #else
@@ -531,7 +537,7 @@ static const struct rndis_oid_value_s g_rndis_oid_values[] =
   {RNDIS_OID_GEN_VENDOR_ID,             4, 0x00ffffff,          NULL},
   {RNDIS_OID_GEN_VENDOR_DESCRIPTION,    6, 0,                   "RNDIS"},
   {RNDIS_OID_GEN_CURRENT_PACKET_FILTER, 4, 0,                   NULL},
-  {RNDIS_OID_GEN_MAXIMUM_TOTAL_SIZE,    4, 2048,                NULL},
+  {RNDIS_OID_GEN_MAXIMUM_TOTAL_SIZE,    4, RNDIS_MAX_TOTAL_SIZE,    NULL},
   {RNDIS_OID_GEN_XMIT_OK,               4, 0,                   NULL},
   {RNDIS_OID_GEN_RCV_OK,                4, 0,                   NULL},
   {RNDIS_OID_802_3_PERMANENT_ADDRESS,   6, 0,                   NULL},
@@ -1164,6 +1170,7 @@ static int rndis_transmit(FAR struct rndis_dev_s *priv)
 
 static int rndis_ifup(FAR struct net_driver_s *dev)
 {
+  netdev_carrier_on(dev);
   return OK;
 }
 
@@ -1177,6 +1184,7 @@ static int rndis_ifup(FAR struct net_driver_s *dev)
 
 static int rndis_ifdown(FAR struct net_driver_s *dev)
 {
+  netdev_carrier_off(dev);
   return OK;
 }
 
@@ -1719,20 +1727,20 @@ static void rndis_rdcomplete(FAR struct usbdev_ep_s *ep,
 
   switch (req->result)
     {
-    case 0: /* Normal completion */
-      ret = rndis_recvpacket(priv, req->buf, req->xfrd);
-      DEBUGASSERT(ret != -ENOMEM);
-      break;
+      case 0: /* Normal completion */
+        ret = rndis_recvpacket(priv, req->buf, req->xfrd);
+        DEBUGASSERT(ret != -ENOMEM);
+        break;
 
-    case -ESHUTDOWN: /* Disconnection */
-      usbtrace(TRACE_CLSERROR(USBSER_TRACEERR_RDSHUTDOWN), 0);
-      leave_critical_section(flags);
-      return;
+      case -ESHUTDOWN: /* Disconnection */
+        usbtrace(TRACE_CLSERROR(USBSER_TRACEERR_RDSHUTDOWN), 0);
+        leave_critical_section(flags);
+        return;
 
-    default: /* Some other error occurred */
-      usbtrace(TRACE_CLSERROR(USBSER_TRACEERR_RDUNEXPECTED),
-               (uint16_t)-req->result);
-      break;
+      default: /* Some other error occurred */
+        usbtrace(TRACE_CLSERROR(USBSER_TRACEERR_RDUNEXPECTED),
+                 (uint16_t)-req->result);
+        break;
     };
 
   if (ret == OK)
@@ -1785,17 +1793,17 @@ static void rndis_wrcomplete(FAR struct usbdev_ep_s *ep,
 
   switch (req->result)
     {
-    case OK: /* Normal completion */
-      priv->rndis_host_rx_count++;
-      break;
+      case OK: /* Normal completion */
+        priv->rndis_host_rx_count++;
+        break;
 
-    case -ESHUTDOWN: /* Disconnection */
-      break;
+      case -ESHUTDOWN: /* Disconnection */
+        break;
 
-    default: /* Some other error occurred */
-      usbtrace(TRACE_CLSERROR(USBSER_TRACEERR_WRUNEXPECTED),
-               (uint16_t)-req->result);
-      break;
+      default: /* Some other error occurred */
+        usbtrace(TRACE_CLSERROR(USBSER_TRACEERR_WRUNEXPECTED),
+                 (uint16_t)-req->result);
+        break;
     }
 
   leave_critical_section(flags);
@@ -1845,6 +1853,7 @@ static void usbclass_ep0incomplete(FAR struct usbdev_ep_s *ep,
         priv->response_queue_words -= len_words;
         memcpy(priv->response_queue, priv->response_queue + len_words,
                priv->response_queue_words * sizeof(uint32_t));
+        rndis_send_encapsulated_response(priv, 0);
       }
     }
 }
@@ -2481,147 +2490,164 @@ static int usbclass_setup(FAR struct usbdevclass_driver_s *driver,
 
   switch (ctrl->type & USB_REQ_TYPE_MASK)
     {
-     /***********************************************************************
-      * Standard Requests
-      ***********************************************************************/
+      /**********************************************************************
+       * Standard Requests
+       **********************************************************************/
 
-    case USB_REQ_TYPE_STANDARD:
-      {
-        switch (ctrl->req)
-          {
-          case USB_REQ_GETDESCRIPTOR:
+      case USB_REQ_TYPE_STANDARD:
+        {
+          switch (ctrl->req)
             {
-              /* The value field specifies the descriptor type in the MS byte
-               * and the descriptor index in the LS byte (order is little
-               * endian)
-               */
-
-              switch (ctrl->value[1])
+              case USB_REQ_GETDESCRIPTOR:
                 {
+                  /* The value field specifies the descriptor type in the MS
+                   * byte and the descriptor index in the LS byte (order is
+                   * little endian)
+                   */
+
+                  switch (ctrl->value[1])
+                    {
 #ifndef CONFIG_RNDIS_COMPOSITE
-                case USB_DESC_TYPE_DEVICE:
-                  {
-                    ret = usbdev_copy_devdesc(ctrlreq->buf,
-                                              &g_devdesc,
-                                              dev->speed);
-                  }
-                  break;
+                      case USB_DESC_TYPE_DEVICE:
+                        {
+                          ret = usbdev_copy_devdesc(ctrlreq->buf,
+                                                    &g_devdesc,
+                                                    dev->speed);
+                        }
+                        break;
 #endif
 
-                /* If the serial device is used in as part of a composite
-                 * device, then the configuration descriptor is provided by
-                 * logic in the composite device implementation.
-                 */
+                      /* If the serial device is used in as part of a
+                       * composite device, then the configuration descriptor
+                       * is provided by logic in the composite device
+                       * implementation.
+                       */
 
 #ifndef CONFIG_RNDIS_COMPOSITE
 #  ifdef CONFIG_USBDEV_DUALSPEED
-                case USB_DESC_TYPE_OTHERSPEEDCONFIG:
+                      case USB_DESC_TYPE_OTHERSPEEDCONFIG:
 #  endif /* CONFIG_USBDEV_DUALSPEED */
-                case USB_DESC_TYPE_CONFIG:
-                  {
-                    ret = usbclass_mkcfgdesc(ctrlreq->buf, &priv->devinfo,
-                                             dev->speed, ctrl->value[1]);
-                  }
-                  break;
+                      case USB_DESC_TYPE_CONFIG:
+                        {
+                          ret = usbclass_mkcfgdesc(ctrlreq->buf,
+                                                   &priv->devinfo,
+                                                   dev->speed,
+                                                   ctrl->value[1]);
+                        }
+                        break;
 #endif
 
 #ifndef CONFIG_RNDIS_COMPOSITE
-                case USB_DESC_TYPE_STRING:
-                  {
-                    /* index == language code. */
+                      case USB_DESC_TYPE_STRING:
+                        {
+                          /* index == language code. */
 
-                    ret = usbclass_mkstrdesc(ctrl->value[0],
+                          ret = usbclass_mkstrdesc(ctrl->value[0],
                                   (FAR struct usb_strdesc_s *)ctrlreq->buf);
-                  }
-                  break;
+                        }
+                        break;
 #endif
 
-                default:
-                  {
-                    usbtrace(TRACE_CLSERROR(USBSER_TRACEERR_GETUNKNOWNDESC),
-                             value);
-                  }
-                  break;
+                      default:
+                        {
+                          usbtrace(TRACE_CLSERROR(
+                                     USBSER_TRACEERR_GETUNKNOWNDESC),
+                                   value);
+                        }
+                        break;
+                    }
                 }
-            }
-            break;
+                break;
 
-          case USB_REQ_SETCONFIGURATION:
-            {
-              if (ctrl->type == 0)
+              case USB_REQ_SETCONFIGURATION:
                 {
-                  ret = usbclass_setconfig(priv, value);
+                  if (ctrl->type == 0)
+                    {
+                      ret = usbclass_setconfig(priv, value);
+                    }
                 }
-            }
-            break;
+                break;
 
-          /* If the serial device is used in as part of a composite device,
-           * then the overall composite class configuration is managed by
-           * logic in the composite device implementation.
-           */
+              /* If the serial device is used in as part of a composite
+               * device, then the overall composite class configuration is
+               * managed by logic in the composite device implementation.
+               */
 
 #ifndef CONFIG_RNDIS_COMPOSITE
-          case USB_REQ_GETCONFIGURATION:
-            {
-              if (ctrl->type == USB_DIR_IN)
+              case USB_REQ_GETCONFIGURATION:
                 {
-                  *(FAR uint8_t *)ctrlreq->buf = priv->config;
-                  ret = 1;
+                  if (ctrl->type == USB_DIR_IN)
+                    {
+                      *(FAR uint8_t *)ctrlreq->buf = priv->config;
+                      ret = 1;
+                    }
                 }
-            }
-            break;
+                break;
 #endif
 
-          default:
-            usbtrace(TRACE_CLSERROR(USBSER_TRACEERR_UNSUPPORTEDSTDREQ),
-                     ctrl->req);
-            break;
-          }
-      }
-      break;
+              default:
+                usbtrace(TRACE_CLSERROR(USBSER_TRACEERR_UNSUPPORTEDSTDREQ),
+                         ctrl->req);
+                break;
+            }
+        }
+        break;
 
-    /* Class requests */
+      /* Class requests */
 
-    case USB_REQ_TYPE_CLASS:
-      {
-        if ((ctrl->type & USB_REQ_RECIPIENT_MASK) ==
-            USB_REQ_RECIPIENT_INTERFACE)
-          {
-            if (ctrl->req == RNDIS_SEND_ENCAPSULATED_COMMAND)
-              {
-                ret = rndis_handle_control_message(priv, dataout, outlen);
-              }
-            else if (ctrl->req == RNDIS_GET_ENCAPSULATED_RESPONSE)
-              {
-                if (priv->response_queue_words == 0)
-                  {
-                    /* No reply available is indicated with a single
-                     * 0x00 byte.
-                     */
+      case USB_REQ_TYPE_CLASS:
+        {
+          if ((ctrl->type & USB_REQ_RECIPIENT_MASK) ==
+              USB_REQ_RECIPIENT_INTERFACE)
+            {
+              if (ctrl->req == RNDIS_SEND_ENCAPSULATED_COMMAND)
+                {
+                  ret = rndis_handle_control_message(priv, dataout, outlen);
+                }
+              else if (ctrl->req == RNDIS_GET_ENCAPSULATED_RESPONSE)
+                {
+                  if (priv->response_queue_words == 0)
+                    {
+                      /* No reply available is indicated with a single
+                       * 0x00 byte.
+                       */
 
-                    ret = 1;
-                    ctrlreq->buf[0] = 0;
-                  }
-                else
-                  {
-                    /* Retrieve a single reply from the response queue to
-                     * control request buffer.
-                     */
+                      ret = 1;
+                      ctrlreq->buf[0] = 0;
+                    }
+                  else
+                    {
+                      /* Reply info as many as possible, if host read less
+                       * than cached, just send one msg to avoid msg
+                       * truncation
+                       */
 
-                    FAR struct rndis_response_header *hdr =
-                      (struct rndis_response_header *)priv->response_queue;
-                    memcpy(ctrlreq->buf, hdr, hdr->msglen);
-                    ctrlreq->priv = priv;
-                    ret = hdr->msglen;
-                  }
-              }
-          }
-      }
-      break;
+                      FAR struct rndis_response_header *hdr =
+                        (struct rndis_response_header *)priv->response_queue;
+                      ret = priv->response_queue_words * sizeof(uint32_t);
+                      if (ret > len)
+                        {
+                          if (hdr->msglen > len)
+                            {
+                              ret = -EMSGSIZE;
+                              break;
+                            }
 
-    default:
-      usbtrace(TRACE_CLSERROR(USBSER_TRACEERR_UNSUPPORTEDTYPE), ctrl->type);
-      break;
+                          ret = hdr->msglen;
+                        }
+
+                      memcpy(ctrlreq->buf, hdr, ret);
+                      ctrlreq->priv = priv;
+                    }
+                }
+            }
+        }
+        break;
+
+      default:
+        usbtrace(TRACE_CLSERROR(USBSER_TRACEERR_UNSUPPORTEDTYPE),
+                 ctrl->type);
+        break;
     }
 
   /* Respond to the setup command if data was returned.  On an error return
@@ -2748,6 +2774,22 @@ static void usbclass_resetconfig(FAR struct rndis_dev_s *priv)
 }
 
 /****************************************************************************
+ * Name: rndis_carrier_on_work
+ *
+ * Description:
+ *   Schedule to work queue because netdev_carrier_on API can't be used in
+ *   interrupt context
+ *
+ ****************************************************************************/
+
+static void rndis_carrier_on_work(FAR void *arg)
+{
+  FAR struct rndis_dev_s *priv = arg;
+
+  netdev_carrier_on(&priv->netdev);
+}
+
+/****************************************************************************
  * Name: usbclass_setconfig
  *
  * Description:
@@ -2855,10 +2897,16 @@ static int usbclass_setconfig(FAR struct rndis_dev_s *priv, uint8_t config)
   /* We are successfully configured */
 
   priv->config = config;
-  if (priv->netdev.d_ifup(&priv->netdev) == OK)
-    {
-      priv->netdev.d_flags |= IFF_UP;
-    }
+
+  priv->netdev.d_flags |= IFF_UP;
+
+  /* Schedule to work queue because netdev_carrier_on API can't be used in
+   * interrupt context. Since the current network card is not yet RUNNING,
+   * it will not be selected to trigger rndis_txavail, so pollwork can be
+   * reused.
+   */
+
+  work_queue(LPWORK, &priv->pollwork, rndis_carrier_on_work, priv, 0);
 
   return OK;
 

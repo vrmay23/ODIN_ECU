@@ -26,14 +26,10 @@
 
 #include <nuttx/config.h>
 
-#ifdef CONFIG_SMP
-#  include <nuttx/irq.h>
-#endif
-
 #include <assert.h>
 #include <sys/types.h>
 #include <stdint.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/signal.h>
 #include <nuttx/serial/serial.h>
@@ -57,14 +53,19 @@
 void uart_xmitchars(FAR uart_dev_t *dev)
 {
   uint16_t nbytes = 0;
+  sbuf_size_t head;
+  irqstate_t flags = uart_spinlock(dev, true);
 
-#ifdef CONFIG_SMP
-  irqstate_t flags = enter_critical_section();
-#endif
+  /* Send while we still have data in the TX buffer & room in the fifo.
+   *
+   * uart_putxmitchar() advances xmit.head from thread context without
+   * holding the critical section, so on SMP it can move (and wrap) while
+   * we are in here.  Sample it once per iteration: a stale value only
+   * makes us send less now, whereas reading it twice can turn the batch
+   * length negative and send from far beyond the buffer.
+   */
 
-  /* Send while we still have data in the TX buffer & room in the fifo */
-
-  while (dev->xmit.head != dev->xmit.tail && uart_txready(dev))
+  while ((head = dev->xmit.head) != dev->xmit.tail && uart_txready(dev))
     {
       /* Send the next byte */
 
@@ -72,9 +73,9 @@ void uart_xmitchars(FAR uart_dev_t *dev)
         {
           ssize_t sent;
 
-          if (dev->xmit.tail < dev->xmit.head)
+          if (dev->xmit.tail < head)
             {
-              sent = dev->xmit.head - dev->xmit.tail;
+              sent = head - dev->xmit.tail;
             }
           else
             {
@@ -127,9 +128,7 @@ void uart_xmitchars(FAR uart_dev_t *dev)
       uart_datasent(dev);
     }
 
-#ifdef CONFIG_SMP
-  leave_critical_section(flags);
-#endif
+  uart_spinunlock(dev, true, flags);
 }
 
 /****************************************************************************
@@ -156,7 +155,7 @@ void uart_recvchars(FAR uart_dev_t *dev)
     defined(CONFIG_TTY_FORCE_PANIC) || defined(CONFIG_TTY_LAUNCH)
   int signo = 0;
 #endif
-  uint16_t nbytes = 0;
+  size_t nbytes = 0;
 
   /* Loop putting characters into the receive buffer until there are no
    * further characters to available.
@@ -164,9 +163,21 @@ void uart_recvchars(FAR uart_dev_t *dev)
 
   while (uart_rxavailable(dev))
     {
+      /* uart_read() advances recv.tail from thread context without holding
+       * the critical section, so on SMP it can move (and wrap) while we are
+       * in here.  Sample it once per iteration and derive the free space
+       * from that snapshot: a stale value only makes us store less now,
+       * whereas reading it twice can turn the batch length negative.
+       */
+
       int nexthead = rxbuf->head + 1 < rxbuf->size ? rxbuf->head + 1 : 0;
-      bool is_full = (nexthead == rxbuf->tail);
-      FAR char *pbuf;
+      sbuf_size_t tail = rxbuf->tail;
+      bool is_full = (nexthead == tail);
+      FAR char *pbuf = NULL;
+#if defined(CONFIG_TTY_SIGINT) || defined(CONFIG_TTY_SIGTSTP) || \
+    defined(CONFIG_TTY_FORCE_PANIC) || defined(CONFIG_TTY_LAUNCH)
+      int sig = 0;
+#endif
       char ch;
 
 #ifdef CONFIG_SERIAL_IFLOWCONTROL_WATERMARKS
@@ -174,13 +185,13 @@ void uart_recvchars(FAR uart_dev_t *dev)
 
       /* How many bytes are buffered */
 
-      if (rxbuf->head >= rxbuf->tail)
+      if (rxbuf->head >= tail)
         {
-          nbuffered = rxbuf->head - rxbuf->tail;
+          nbuffered = rxbuf->head - tail;
         }
       else
         {
-          nbuffered = rxbuf->size - rxbuf->tail + rxbuf->head;
+          nbuffered = rxbuf->size - tail + rxbuf->head;
         }
 
       /* Is the level now above the watermark level that we need to report? */
@@ -217,44 +228,72 @@ void uart_recvchars(FAR uart_dev_t *dev)
 
       /* Get this next character from the hardware */
 
-      if (!is_full && dev->ops->recvbuf)
+      if (dev->ops->recvbuf)
         {
           ssize_t ret;
 
-          if (rxbuf->tail > rxbuf->head)
+          if (!is_full)
             {
-              nbytes = rxbuf->tail - rxbuf->head - 1;
-            }
-          else if (rxbuf->tail)
-            {
-              nbytes = rxbuf->size - rxbuf->head;
+              if (tail > rxbuf->head)
+                {
+                  nbytes = tail - rxbuf->head - 1;
+                }
+              else if (tail)
+                {
+                  nbytes = rxbuf->size - rxbuf->head;
+                }
+              else
+                {
+                  nbytes = rxbuf->size - rxbuf->head - 1;
+                }
+
+              pbuf = &rxbuf->buffer[rxbuf->head];
+              ret = uart_recvbuf(dev, pbuf, nbytes);
+              if (ret <= 0)
+                {
+                  continue;
+                }
+
+              nbytes = ret;
+#if defined(CONFIG_TTY_SIGINT) || defined(CONFIG_TTY_SIGTSTP) || \
+    defined(CONFIG_TTY_FORCE_PANIC) || defined(CONFIG_TTY_LAUNCH)
+              sig = uart_check_special(dev, pbuf, &nbytes);
+#endif
+              rxbuf->head += nbytes;
+              if (rxbuf->head >= rxbuf->size)
+                {
+                  rxbuf->head = 0;
+                }
             }
           else
             {
-              nbytes = rxbuf->size - rxbuf->head - 1;
-            }
+              pbuf = &ch;
+              nbytes = 1;
 
-          pbuf = &rxbuf->buffer[rxbuf->head];
-          ret = uart_recvbuf(dev, pbuf, nbytes);
-          if (ret <= 0)
-            {
-              continue;
-            }
+              ret = uart_recvbuf(dev, pbuf, nbytes);
+              if (ret <= 0)
+                {
+                  continue;
+                }
 
-          nbytes = ret;
-          rxbuf->head += nbytes;
-          if (rxbuf->head >= rxbuf->size)
-            {
-              rxbuf->head = 0;
+#if defined(CONFIG_TTY_SIGINT) || defined(CONFIG_TTY_SIGTSTP) || \
+    defined(CONFIG_TTY_FORCE_PANIC) || defined(CONFIG_TTY_LAUNCH)
+              sig = uart_check_special(dev, pbuf, &nbytes);
+#endif
             }
         }
-      else
+      else if(dev->ops->receive)
         {
           unsigned int status;
 
           ch = uart_receive(dev, &status);
           pbuf = &ch;
           nbytes = 1;
+
+#if defined(CONFIG_TTY_SIGINT) || defined(CONFIG_TTY_SIGTSTP) || \
+    defined(CONFIG_TTY_FORCE_PANIC) || defined(CONFIG_TTY_LAUNCH)
+          sig = uart_check_special(dev, pbuf, &nbytes);
+#endif
 
           /* If the RX buffer becomes full, then the serial data is
            * discarded. This is necessary because on most serial hardware,
@@ -265,7 +304,7 @@ void uart_recvchars(FAR uart_dev_t *dev)
            * (unless it has some large internal buffering).
            */
 
-          if (!is_full)
+          if (!is_full && nbytes > 0)
             {
               /* Add the character to the buffer */
 
@@ -279,7 +318,12 @@ void uart_recvchars(FAR uart_dev_t *dev)
 
 #if defined(CONFIG_TTY_SIGINT) || defined(CONFIG_TTY_SIGTSTP) || \
     defined(CONFIG_TTY_FORCE_PANIC) || defined(CONFIG_TTY_LAUNCH)
-      signo = uart_check_special(dev, pbuf, nbytes);
+      /* Keep the first signal: a later character must not clear it */
+
+      if (signo == 0)
+        {
+          signo = sig;
+        }
 #endif
     }
 
@@ -311,7 +355,7 @@ void uart_recvchars(FAR uart_dev_t *dev)
 
   if (signo != 0)
     {
-      nxsig_tgkill(-1, dev->pid, signo);
+      nxsig_kill(dev->pid, signo);
     }
 #endif
 }

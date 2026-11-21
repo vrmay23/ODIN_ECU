@@ -33,12 +33,13 @@
 #include <stdio.h>
 #include <unistd.h>
 #include <poll.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <time.h>
 #include <fcntl.h>
 
 #include <nuttx/kmalloc.h>
 #include <nuttx/mutex.h>
+#include <nuttx/poll.h>
 #include <nuttx/semaphore.h>
 #include <nuttx/signal.h>
 #include <nuttx/wqueue.h>
@@ -130,11 +131,11 @@
 
 /* Default LORA bandwidth */
 
-#define SX127X_LRM_BW_DEFAULT         LORA_BANDWIDTH_7P8KHZ
+#define SX127X_LRM_BW_DEFAULT         CONFIG_LPWAN_SX127X_LORA_BW_DEFAULT
 
 /* Default SF for LORA */
 
-#define SX127X_LRM_SF_DEFAULT         (7)
+#define SX127X_LRM_SF_DEFAULT         CONFIG_LPWAN_SX127X_LORA_SF_DEFAULT
 
 /* FSK/OOK RX/TX FIFO size (two separate FIFOs) */
 
@@ -332,7 +333,7 @@ struct sx127x_dev_s
 
   uint8_t nopens;                 /* Number of times the device has been opened */
   mutex_t dev_lock;               /* Ensures exclusive access to this structure */
-  FAR struct pollfd *pfd;         /* Polled file descr  (or NULL if any) */
+  FAR struct pollfd_s *pfd;       /* Polled file descr  (or NULL if any) */
 };
 
 /****************************************************************************
@@ -472,7 +473,7 @@ static ssize_t sx127x_read(FAR struct file *filep, FAR char *buffer,
 static ssize_t sx127x_write(FAR struct file *filep, FAR const char *buffer,
                             size_t buflen);
 static int sx127x_ioctl(FAR struct file *filep, int cmd, unsigned long arg);
-static int sx127x_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int sx127x_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                        bool setup);
 
 /****************************************************************************
@@ -1024,6 +1025,7 @@ static int sx127x_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case WLIOC_SETRADIOFREQ:
         {
           FAR uint32_t *ptr = (FAR uint32_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
 
           sx127x_frequency_set(dev, *ptr);
@@ -1037,6 +1039,7 @@ static int sx127x_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case WLIOC_GETRADIOFREQ:
         {
           FAR int8_t *ptr = (FAR int8_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
 
           *ptr = sx127x_frequency_get(dev);
@@ -1048,6 +1051,7 @@ static int sx127x_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case WLIOC_SETTXPOWER:
         {
           FAR int8_t *ptr = (FAR int8_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
 
           sx127x_power_set(dev, *ptr);
@@ -1059,6 +1063,7 @@ static int sx127x_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case WLIOC_GETTXPOWER:
         {
           FAR int8_t *ptr = (FAR int8_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
 
           *ptr = sx127x_power_get(dev);
@@ -1070,6 +1075,7 @@ static int sx127x_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SX127XIOC_RSSIGET:
         {
           FAR int16_t *ptr = (FAR int16_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
 
           *ptr = sx127x_rssi_get(dev);
@@ -1081,6 +1087,7 @@ static int sx127x_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SX127XIOC_MODULATIONSET:
         {
           FAR uint8_t *ptr = (FAR uint8_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
 
           ret = sx127x_modulation_set(dev, *ptr);
@@ -1092,6 +1099,7 @@ static int sx127x_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SX127XIOC_MODULATIONGET:
         {
           FAR uint8_t *ptr = (FAR uint8_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
 
           *ptr = sx127x_modulation_get(dev);
@@ -1103,6 +1111,7 @@ static int sx127x_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SX127XIOC_OPMODESET:
         {
           FAR uint8_t *ptr = (FAR uint8_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
 
           ret = sx127x_opmode_set(dev, *ptr);
@@ -1114,6 +1123,7 @@ static int sx127x_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SX127XIOC_OPMODEGET:
         {
           FAR uint8_t *ptr = (FAR uint8_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
 
           *ptr = sx127x_opmode_get(dev);
@@ -1137,6 +1147,7 @@ static int sx127x_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SX127XIOC_PREAMBLESET:
         {
           FAR int *ptr = (FAR int *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
 
           sx127x_preamble_set(dev, *ptr);
@@ -1148,6 +1159,7 @@ static int sx127x_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SX127XIOC_PREAMBLEGET:
         {
           FAR int *ptr = (FAR int *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
 
           *ptr = sx127x_preamble_get(dev);
@@ -1177,6 +1189,7 @@ static int sx127x_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SX127XIOC_RANDOMGET:
         {
           FAR uint32_t *ptr = (FAR uint32_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
 
           *ptr = sx127x_random_get(dev);
@@ -1202,7 +1215,7 @@ static int sx127x_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
  *
  ****************************************************************************/
 
-static int sx127x_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int sx127x_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                        bool setup)
 {
 #ifndef CONFIG_LPWAN_SX127X_RXSUPPORT
@@ -1286,7 +1299,13 @@ errout:
  *
  ****************************************************************************/
 
-#ifdef CONFIG_LPWAN_SX127X_RXSUPPORT
+/* The stall watchdog is only wired into the FSK and OOK receive path, so a
+ * configuration with LoRa alone must not compile it.
+ */
+
+#if defined(CONFIG_LPWAN_SX127X_RXSUPPORT) && \
+    defined(CONFIG_LPWAN_SX127X_FSKOOK) && \
+    CONFIG_LPWAN_SX127X_RX_TIMEOUT > 0
 static void sx127x_rx_watchdog(FAR void *arg)
 {
   FAR struct sx127x_dev_s *dev = (FAR struct sx127x_dev_s *)arg;
@@ -1320,7 +1339,7 @@ static void sx127x_rx_watchdog(FAR void *arg)
              sx127x_rx_watchdog, dev,
              MSEC2TICK(dev->rx_timeout));
 }
-#endif
+#endif /* RXSUPPORT && FSKOOK && RX_TIMEOUT > 0 */
 
 /****************************************************************************
  * Name: sx127x_lora_isr0_process
@@ -1519,6 +1538,7 @@ static int sx127x_fskook_isr0_process(FAR struct sx127x_dev_s *dev)
                 {
                   /* Should we take care of RX timeout? */
 
+#if CONFIG_LPWAN_SX127X_RX_TIMEOUT > 0
                   if (dev->rx_timeout > 0)
                     {
                       /* Keep a track of last RX time to detect timeout */
@@ -1531,6 +1551,7 @@ static int sx127x_fskook_isr0_process(FAR struct sx127x_dev_s *dev)
                                  sx127x_rx_watchdog, dev,
                                  MSEC2TICK(dev->rx_timeout));
                     }
+#endif
 
                   if (dev->pfd)
                     {
@@ -3872,6 +3893,22 @@ static int sx127x_frequency_set(FAR struct sx127x_dev_s *dev, uint32_t freq)
 
   sx127x_writeregbyte(dev, SX127X_CMN_FRFLSB, SX127X_CMN_FRF_LSB(frf));
 
+  /* Tell the modem which of the two front ends the frequency belongs to.
+   * The chip comes up in low frequency mode, and a board wired for the high
+   * band (868 or 915 MHz) then neither transmits nor receives anything.
+   */
+
+  if (freq > SX127X_HFBAND_THR)
+    {
+      sx127x_modregbyte(dev, SX127X_CMN_OPMODE, 0,
+                        SX127X_CMN_OPMODE_LFMODEON);
+    }
+  else
+    {
+      sx127x_modregbyte(dev, SX127X_CMN_OPMODE,
+                        SX127X_CMN_OPMODE_LFMODEON, 0);
+    }
+
   /* Unlock SPI */
 
   sx127x_unlock(dev->spi);
@@ -4268,7 +4305,9 @@ static int sx127x_deinit(FAR struct sx127x_dev_s *dev)
 #ifdef CONFIG_LPWAN_SX127X_RXSUPPORT
   /* Cancel any running watchdog */
 
+#  if CONFIG_LPWAN_SX127X_RX_TIMEOUT > 0
   work_cancel(LPWORK, &dev->rx_watchdog);
+#  endif
 #endif
 
   /* Enter SLEEP mode */
@@ -4626,7 +4665,9 @@ static int sx127x_unregister(FAR struct sx127x_dev_s *dev)
   nxsem_destroy(&dev->tx_sem);
 #endif
 #ifdef CONFIG_LPWAN_SX127X_RXSUPPORT
+#  if CONFIG_LPWAN_SX127X_RX_TIMEOUT > 0
   work_cancel(LPWORK, &dev->rx_watchdog);
+#  endif
   nxsem_destroy(&dev->rx_sem);
   nxmutex_destroy(&dev->rx_buffer_lock);
 #endif
@@ -4713,7 +4754,7 @@ int sx127x_register(FAR struct spi_dev_s *spi,
 
   wlinfo("Registering " SX127X_DEV_NAME "\n");
 
-  ret = register_driver(SX127X_DEV_NAME, &g_sx127x_fops, 0666, dev);
+  ret = register_driver(SX127X_DEV_NAME, &g_sx127x_fops, 0600, dev);
   if (ret < 0)
     {
       wlerr("ERROR: register_driver() failed: %d\n", ret);

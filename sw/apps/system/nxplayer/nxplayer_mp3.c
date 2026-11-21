@@ -226,13 +226,18 @@ static int nxplayer_parse_mpeg(uint32_t header, FAR uint32_t *samplerate,
  *
  ****************************************************************************/
 
-int nxplayer_parse_mp3(int fd, FAR uint32_t *samplerate,
-                       FAR uint8_t *chans, FAR uint8_t *bps)
+int nxplayer_parse_mp3(FAR struct nxplayer_s *pplayer, int fd,
+                       FAR uint32_t *samplerate,
+                       FAR uint8_t *chans, FAR uint8_t *bps,
+                       FAR int *subfmt)
 {
   uint32_t mpa_header;
   uint8_t buffer[10];
   off_t position;
   int ret;
+
+  (void)pplayer;
+  (void)subfmt;
 
   ret = read(fd, buffer, sizeof(buffer));
   if (ret < sizeof(buffer))
@@ -248,9 +253,19 @@ int nxplayer_parse_mp3(int fd, FAR uint32_t *samplerate,
                  (buffer[9] & ID3V2_BIT_MASK) +
                  sizeof(buffer);
 
-      lseek(fd, position, SEEK_SET);
-      read(fd, buffer, 4);
+      position = lseek(fd, position, SEEK_SET);
+      if (position < 0)
+        {
+          return -errno;
+        }
+
+      ret = read(fd, buffer, 4);
+      if (ret < 4)
+        {
+          return -ENODATA;
+        }
     }
+
   else
     {
       position = 0;
@@ -267,7 +282,12 @@ int nxplayer_parse_mp3(int fd, FAR uint32_t *samplerate,
       return ret;
     }
 
-  lseek(fd, position, SEEK_SET);
+  position = lseek(fd, position, SEEK_SET);
+  if (position < 0)
+    {
+      return -errno;
+    }
+
   return OK;
 }
 

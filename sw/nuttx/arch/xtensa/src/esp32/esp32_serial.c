@@ -31,7 +31,7 @@
 #include <string.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #ifdef CONFIG_SERIAL_TERMIOS
 #  include <termios.h>
@@ -53,8 +53,10 @@
 #include "hardware/esp32_uhci.h"
 #include "hardware/esp32_dma.h"
 #include "esp32_config.h"
-#include "esp32_gpio.h"
-#include "esp32_irq.h"
+#include "driver/uart_wakeup.h"
+#include "esp_sleep.h"
+#include "espressif/esp_gpio.h"
+#include "espressif/esp_irq.h"
 #include "esp32_dma.h"
 #include "hardware/esp32_dport.h"
 
@@ -401,6 +403,7 @@ static struct esp32_dev_s g_uart0priv =
   .parity         = CONFIG_UART0_PARITY,
   .bits           = CONFIG_UART0_BITS,
   .stopbits2      = CONFIG_UART0_2STOP,
+  .cpuint         = -ENOMEM,
 #ifdef CONFIG_SERIAL_TXDMA
 #  ifdef CONFIG_ESP32_UART0_TXDMA
   .txdma          = true,    /* TX DMA enabled for this UART */
@@ -488,6 +491,7 @@ static struct esp32_dev_s g_uart1priv =
   .parity         = CONFIG_UART1_PARITY,
   .bits           = CONFIG_UART1_BITS,
   .stopbits2      = CONFIG_UART1_2STOP,
+  .cpuint         = -ENOMEM,
 #ifdef CONFIG_SERIAL_TXDMA
 #  ifdef CONFIG_ESP32_UART1_TXDMA
   .txdma          = true,    /* TX DMA enabled for this UART */
@@ -575,6 +579,7 @@ static struct esp32_dev_s g_uart2priv =
   .parity         = CONFIG_UART2_PARITY,
   .bits           = CONFIG_UART2_BITS,
   .stopbits2      = CONFIG_UART2_2STOP,
+  .cpuint         = -ENOMEM,
 #ifdef CONFIG_SERIAL_TXDMA
 #  ifdef CONFIG_ESP32_UART2_TXDMA
   .txdma          = true,    /* TX DMA enabled for this UART */
@@ -997,6 +1002,7 @@ static int esp32_setup(struct uart_dev_s *dev)
 #endif
 
 #endif
+
   return OK;
 }
 
@@ -1039,7 +1045,7 @@ static void esp32_shutdown(struct uart_dev_s *dev)
  * Description:
  *   Configure the UART to operation in interrupt driven mode.  This method
  *   is called when the serial port is opened.  Normally, this is just after
- *   the the setup() method is called, however, the serial console may
+ *   the setup() method is called, however, the serial console may
  *   operate in a non-interrupt driven mode during the boot phase.
  *
  *   RX and TX interrupts are not enabled when by the attach method (unless
@@ -1052,13 +1058,13 @@ static void esp32_shutdown(struct uart_dev_s *dev)
 static int esp32_attach(struct uart_dev_s *dev)
 {
   struct esp32_dev_s *priv = (struct esp32_dev_s *)dev->priv;
-  int ret = OK;
+
+  DEBUGASSERT(priv->cpuint == -ENOMEM);
 
   /* Set up to receive peripheral interrupts on the current CPU */
 
-  priv->cpu = this_cpu();
-  priv->cpuint = esp32_setup_irq(priv->cpu, priv->config->periph,
-                                 1, ESP32_CPUINT_LEVEL);
+  priv->cpuint = esp_setup_irq(priv->config->periph, 1,
+                               ESP_IRQ_TRIGGER_LEVEL, esp32_interrupt, dev);
   if (priv->cpuint < 0)
     {
       /* Failed to allocate a CPU interrupt of this type */
@@ -1066,19 +1072,13 @@ static int esp32_attach(struct uart_dev_s *dev)
       return priv->cpuint;
     }
 
-  /* Attach and enable the IRQ */
+  /* Enable the CPU interrupt (RX and TX interrupts are still disabled
+   * in the UART)
+   */
 
-  ret = irq_attach(priv->config->irq, esp32_interrupt, dev);
-  if (ret == OK)
-    {
-      /* Enable the CPU interrupt (RX and TX interrupts are still disabled
-       * in the UART
-       */
+  up_enable_irq(priv->config->irq);
 
-      up_enable_irq(priv->config->irq);
-    }
-
-  return ret;
+  return OK;
 }
 
 /****************************************************************************
@@ -1095,15 +1095,11 @@ static void esp32_detach(struct uart_dev_s *dev)
 {
   struct esp32_dev_s *priv = (struct esp32_dev_s *)dev->priv;
 
-  /* Disable and detach the CPU interrupt */
+  /* Disable and teardown the CPU interrupt */
 
   up_disable_irq(priv->config->irq);
-  irq_detach(priv->config->irq);
-
-  /* Disassociate the peripheral interrupt from the CPU interrupt */
-
-  esp32_teardown_irq(priv->cpu, priv->config->periph, priv->cpuint);
-  priv->cpuint = -1;
+  esp_teardown_irq(priv->config->periph, priv->cpuint);
+  priv->cpuint = -ENOMEM;
 }
 
 #ifdef CONFIG_SERIAL_TXDMA
@@ -1127,6 +1123,7 @@ static inline void dma_enable_int(uint8_t dma_chan)
 
   uint32_t int_mask = UHCI_OUT_TOTAL_EOF_INT_ENA_M |
                       UHCI_OUT_DSCR_ERR_INT_ENA_M;
+
   putreg32(int_mask, UHCI_INT_ENA_REG(dma_chan));
 }
 
@@ -1160,8 +1157,6 @@ static inline void dma_disable_int(uint8_t dma_chan)
 static void dma_attach(uint8_t dma_chan)
 {
   int dma_cpuint;
-  int cpu;
-  int ret;
   int periph;
   int irq;
 
@@ -1186,8 +1181,8 @@ static void dma_attach(uint8_t dma_chan)
 
   /* Set up to receive peripheral interrupts on the current CPU */
 
-  cpu = this_cpu();
-  dma_cpuint = esp32_setup_irq(cpu, periph, 1, ESP32_CPUINT_LEVEL);
+  dma_cpuint = esp_setup_irq(periph, 1, ESP_IRQ_TRIGGER_LEVEL,
+                             esp32_interrupt_dma, NULL);
   if (dma_cpuint < 0)
     {
       /* Failed to allocate a CPU interrupt of this type */
@@ -1196,17 +1191,9 @@ static void dma_attach(uint8_t dma_chan)
       return;
     }
 
-  ret = irq_attach(irq, esp32_interrupt_dma, NULL);
-  if (ret == OK)
-    {
-      /* Enable the CPU interrupt */
+  /* Enable the CPU interrupt */
 
-      up_enable_irq(irq);
-    }
-  else
-    {
-      dmaerr("Couldn't attach IRQ to handler.\n");
-    }
+  up_enable_irq(irq);
 }
 
 /****************************************************************************
@@ -1246,23 +1233,24 @@ static int esp32_interrupt_dma(int irq, void *context, void *arg)
 #  ifdef CONFIG_ESP32_UART0_TXDMA
       case UHCI_UART0_CE_M:
         dev = &g_uart0port;
-      break;
+        break;
 #  endif
 
 #  ifdef CONFIG_ESP32_UART1_TXDMA
       case UHCI_UART1_CE_M:
         dev = &g_uart1port;
-      break;
+        break;
 #  endif
 
 #  ifdef CONFIG_ESP32_UART2_TXDMA
       case UHCI_UART2_CE_M:
         dev = &g_uart2port;
-      break;
+        break;
 #  endif
 
       default:
         dmaerr("No UART selected\n");
+        break;
     }
 
   if (dev != NULL)
@@ -1399,7 +1387,7 @@ static int esp32_interrupt(int cpuint, void *context, void *arg)
           nfifo = REG_MASK(status, UART_TXFIFO_CNT);
           if (nfifo == 0)
             {
-              esp32_gpiowrite(priv->config->rs485_dir_gpio,
+              esp_gpiowrite(priv->config->rs485_dir_gpio,
                               !priv->config->rs485_dir_polarity);
             }
         }
@@ -1465,195 +1453,192 @@ static int esp32_ioctl(struct file *filep, int cmd, unsigned long arg)
   switch (cmd)
     {
 #ifdef CONFIG_SERIAL_TIOCSERGSTRUCT
-    case TIOCSERGSTRUCT:
-      {
-         struct esp32_dev_s *user = (struct esp32_dev_s *)arg;
-         if (!user)
-           {
-             ret = -EINVAL;
-           }
-         else
-           {
-             memcpy(user, dev, sizeof(struct esp32_dev_s));
-           }
-       }
-       break;
+      case TIOCSERGSTRUCT:
+        {
+          struct esp32_dev_s *user = (struct esp32_dev_s *)arg;
+
+          if (!user)
+            {
+              ret = -EINVAL;
+            }
+          else
+            {
+              memcpy(user, dev, sizeof(struct esp32_dev_s));
+            }
+        }
+        break;
 #endif
 
 #ifdef CONFIG_SERIAL_TERMIOS
-    case TCGETS:
-      {
-        struct termios *termiosp = (struct termios *)arg;
-        struct esp32_dev_s *priv = (struct esp32_dev_s *)dev->priv;
+      case TCGETS:
+        {
+          struct termios *termiosp = (struct termios *)arg;
+          struct esp32_dev_s *priv = (struct esp32_dev_s *)dev->priv;
 
-        if (!termiosp)
-          {
-            ret = -EINVAL;
-            break;
-          }
+          if (!termiosp)
+            {
+              ret = -EINVAL;
+              break;
+            }
 
-        /* Return parity */
+          /* Return parity */
 
-        termiosp->c_cflag = ((priv->parity != 0) ? PARENB : 0) |
-                            ((priv->parity == 1) ? PARODD : 0);
+          termiosp->c_cflag = ((priv->parity != 0) ? PARENB : 0) |
+                              ((priv->parity == 1) ? PARODD : 0);
 
-        /* Return stop bits */
+          /* Return stop bits */
 
-        termiosp->c_cflag |= (priv->stopbits2) ? CSTOPB : 0;
+          termiosp->c_cflag |= (priv->stopbits2) ? CSTOPB : 0;
 
-        /* Return flow control */
+          /* Return flow control */
 
 #  ifdef CONFIG_SERIAL_OFLOWCONTROL
-        termiosp->c_cflag |= (priv->oflow) ? CCTS_OFLOW : 0;
+          termiosp->c_cflag |= (priv->oflow) ? CCTS_OFLOW : 0;
 #  endif
 #  ifdef CONFIG_SERIAL_IFLOWCONTROL
-        termiosp->c_cflag |= (priv->iflow) ? CRTS_IFLOW : 0;
+          termiosp->c_cflag |= (priv->iflow) ? CRTS_IFLOW : 0;
 #  endif
-        /* Return baud */
+          /* Return baud */
 
-        cfsetispeed(termiosp, priv->baud);
+          cfsetispeed(termiosp, priv->baud);
 
-        /* Return number of bits */
+          /* Return number of bits */
 
-        switch (priv->bits)
-          {
-          case 5:
-            termiosp->c_cflag |= CS5;
-            break;
+          switch (priv->bits)
+            {
+              case 5:
+                termiosp->c_cflag |= CS5;
+                break;
 
-          case 6:
-            termiosp->c_cflag |= CS6;
-            break;
+              case 6:
+                termiosp->c_cflag |= CS6;
+                break;
 
-          case 7:
-            termiosp->c_cflag |= CS7;
-            break;
+              case 7:
+                termiosp->c_cflag |= CS7;
+                break;
 
-          default:
-          case 8:
-            termiosp->c_cflag |= CS8;
-            break;
+              default:
+              case 8:
+                termiosp->c_cflag |= CS8;
+                break;
 
-          case 9:
-            termiosp->c_cflag |= CS8 /* CS9 */ ;
-            break;
-          }
-      }
-      break;
+              case 9:
+                termiosp->c_cflag |= CS8 /* CS9 */ ;
+                break;
+            }
+        }
+        break;
 
-    case TCSETS:
-      {
-        struct termios *termiosp = (struct termios *)arg;
-        struct esp32_dev_s *priv = (struct esp32_dev_s *)dev->priv;
-        uint32_t baud;
-        uint32_t intena;
-        uint8_t parity;
-        uint8_t nbits;
-        bool stop2;
+      case TCSETS:
+        {
+          struct termios *termiosp = (struct termios *)arg;
+          struct esp32_dev_s *priv = (struct esp32_dev_s *)dev->priv;
+          uint32_t baud;
+          uint32_t intena;
+          uint8_t parity;
+          uint8_t nbits;
+          bool stop2;
 #  ifdef CONFIG_SERIAL_IFLOWCONTROL
-        bool iflow;
+          bool iflow;
 #  endif
 #  ifdef CONFIG_SERIAL_OFLOWCONTROL
-        bool oflow;
+          bool oflow;
 #  endif
 
-        if (!termiosp)
-          {
-            ret = -EINVAL;
-            break;
-          }
+          if (!termiosp)
+            {
+              ret = -EINVAL;
+              break;
+            }
 
-        /* Decode baud. */
+          /* Decode baud. */
 
-        ret = OK;
-        baud = cfgetispeed(termiosp);
+          ret = OK;
+          baud = cfgetispeed(termiosp);
 
-        /* Decode number of bits */
+          /* Decode number of bits */
 
-        switch (termiosp->c_cflag & CSIZE)
-          {
-          case CS5:
-            nbits = 5;
-            break;
+          switch (termiosp->c_cflag & CSIZE)
+            {
+              case CS5:
+                nbits = 5;
+                break;
 
-          case CS6:
-            nbits = 6;
-            break;
+              case CS6:
+                nbits = 6;
+                break;
 
-          case CS7:
-            nbits = 7;
-            break;
+              case CS7:
+                nbits = 7;
+                break;
 
-          case CS8:
-            nbits = 8;
-            break;
-#  if 0
-          case CS9:
-            nbits = 9;
-            break;
-#  endif
-          default:
-            ret = -EINVAL;
-            break;
-          }
+              case CS8:
+                nbits = 8;
+                break;
 
-        /* Decode parity */
+              default:
+                ret = -EINVAL;
+                break;
+            }
 
-        if ((termiosp->c_cflag & PARENB) != 0)
-          {
-            parity = (termiosp->c_cflag & PARODD) ? 1 : 2;
-          }
-        else
-          {
-            parity = 0;
-          }
+          /* Decode parity */
 
-        /* Decode stop bits */
+          if ((termiosp->c_cflag & PARENB) != 0)
+            {
+              parity = (termiosp->c_cflag & PARODD) ? 1 : 2;
+            }
+          else
+            {
+              parity = 0;
+            }
 
-        stop2 = (termiosp->c_cflag & CSTOPB) != 0;
+          /* Decode stop bits */
 
-        /* Decode flow control */
+          stop2 = (termiosp->c_cflag & CSTOPB) != 0;
+
+          /* Decode flow control */
 
 #  ifdef CONFIG_SERIAL_IFLOWCONTROL
-        iflow = (termiosp->c_cflag &  CRTS_IFLOW) != 0;
+          iflow = (termiosp->c_cflag &  CRTS_IFLOW) != 0;
 #  endif
 #  ifdef CONFIG_SERIAL_OFLOWCONTROL
-        oflow = (termiosp->c_cflag & CCTS_OFLOW) != 0;
+          oflow = (termiosp->c_cflag & CCTS_OFLOW) != 0;
 #  endif
-        /* Verify that all settings are valid before committing */
+          /* Verify that all settings are valid before committing */
 
-        if (ret == OK)
-          {
-            /* Commit */
+          if (ret == OK)
+            {
+              /* Commit */
 
-            priv->baud      = baud;
-            priv->parity    = parity;
-            priv->bits      = nbits;
-            priv->stopbits2 = stop2;
+              priv->baud      = baud;
+              priv->parity    = parity;
+              priv->bits      = nbits;
+              priv->stopbits2 = stop2;
 #  ifdef CONFIG_SERIAL_IFLOWCONTROL
-            priv->iflow = iflow;
+              priv->iflow = iflow;
 #  endif
 #  ifdef CONFIG_SERIAL_OFLOWCONTROL
-            priv->oflow = oflow;
+              priv->oflow = oflow;
 #  endif
-            /* effect the changes immediately - note that we do not
-             * implement TCSADRAIN / TCSAFLUSH
-             */
+              /* effect the changes immediately - note that we do not
+               * implement TCSADRAIN / TCSAFLUSH
+               */
 
-            esp32_disableallints(priv, &intena);
-            ret = esp32_setup(dev);
+              esp32_disableallints(priv, &intena);
+              ret = esp32_setup(dev);
 
-            /* Restore the interrupt state */
+              /* Restore the interrupt state */
 
-            esp32_restoreuartint(priv, intena);
-          }
-      }
-      break;
+              esp32_restoreuartint(priv, intena);
+            }
+        }
+        break;
 #endif /* CONFIG_SERIAL_TERMIOS */
 
-    default:
-      ret = -ENOTTY;
-      break;
+      default:
+        ret = -ENOTTY;
+        break;
     }
 
   return ret;
@@ -1739,6 +1724,7 @@ static void esp32_rxint(struct uart_dev_s *dev, bool enable)
 static bool esp32_rxavailable(struct uart_dev_s *dev)
 {
   struct esp32_dev_s *priv = (struct esp32_dev_s *)dev->priv;
+
   return esp32_get_rx_fifo_len(priv) > 0;
 }
 
@@ -1757,7 +1743,7 @@ static void esp32_send(struct uart_dev_s *dev, int ch)
 #ifdef HAVE_RS485
   if (priv->config->rs485_dir_gpio != 0)
     {
-      esp32_gpiowrite(priv->config->rs485_dir_gpio,
+      esp_gpiowrite(priv->config->rs485_dir_gpio,
                       priv->config->rs485_dir_polarity);
     }
 #endif
@@ -1804,14 +1790,6 @@ static void esp32_txint(struct uart_dev_s *dev, bool enable)
 #ifndef CONFIG_SUPPRESS_SERIAL_INTS
           modifyreg32(UART_INT_ENA_REG(priv->config->id),
                       0, (UART_TX_DONE_INT_ENA | UART_TXFIFO_EMPTY_INT_ENA));
-
-#else
-          /* Fake a TX interrupt here by just calling uart_xmitchars() with
-           * interrupts disabled (note this may recurse).
-           */
-
-          spin_unlock_irqrestore(&priv->lock, flags);
-          uart_xmitchars(dev);
 #endif
         }
       else
@@ -1823,6 +1801,17 @@ static void esp32_txint(struct uart_dev_s *dev, bool enable)
         }
 
       spin_unlock_irqrestore(&priv->lock, flags);
+
+#ifdef CONFIG_SUPPRESS_SERIAL_INTS
+      if (enable)
+        {
+          /* Fake a TX interrupt here by just calling uart_xmitchars()
+           * after the spinlock is released (note this may recurse).
+           */
+
+          uart_xmitchars(dev);
+        }
+#endif
 #ifdef CONFIG_SERIAL_TXDMA
     }
 #endif
@@ -1888,18 +1877,18 @@ static void esp32_config_pins(struct esp32_dev_s *priv)
    * This "?" is the Unicode replacement character (U+FFFD)
    */
 
-  esp32_gpiowrite(priv->config->txpin, true);
-  esp32_configgpio(priv->config->txpin, OUTPUT_FUNCTION_3);
-  esp32_gpio_matrix_out(priv->config->txpin, priv->config->txsig, 0, 0);
+  esp_gpiowrite(priv->config->txpin, true);
+  esp_configgpio(priv->config->txpin, OUTPUT_FUNCTION_3);
+  esp_gpio_matrix_out(priv->config->txpin, priv->config->txsig, 0, 0);
 
-  esp32_configgpio(priv->config->rxpin, INPUT_FUNCTION_3);
-  esp32_gpio_matrix_in(priv->config->rxpin, priv->config->rxsig, 0);
+  esp_configgpio(priv->config->rxpin, INPUT_FUNCTION_3);
+  esp_gpio_matrix_in(priv->config->rxpin, priv->config->rxsig, 0);
 
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
   if (priv->iflow)
     {
-      esp32_configgpio(priv->config->rtspin, OUTPUT_FUNCTION_3);
-      esp32_gpio_matrix_out(priv->config->rtspin, priv->config->rtssig,
+      esp_configgpio(priv->config->rtspin, OUTPUT_FUNCTION_3);
+      esp_gpio_matrix_out(priv->config->rtspin, priv->config->rtssig,
                             0, 0);
     }
 
@@ -1907,18 +1896,18 @@ static void esp32_config_pins(struct esp32_dev_s *priv)
 #ifdef CONFIG_SERIAL_OFLOWCONTROL
   if (priv->oflow)
     {
-      esp32_configgpio(priv->config->ctspin, INPUT_FUNCTION_3);
-      esp32_gpio_matrix_in(priv->config->ctspin, priv->config->ctssig, 0);
+      esp_configgpio(priv->config->ctspin, INPUT_FUNCTION_3);
+      esp_gpio_matrix_in(priv->config->ctspin, priv->config->ctssig, 0);
     }
 #endif
 
 #ifdef HAVE_RS485
   if (priv->config->rs485_dir_gpio != 0)
     {
-      esp32_configgpio(priv->config->rs485_dir_gpio, OUTPUT_FUNCTION_3);
-      esp32_gpio_matrix_out(priv->config->rs485_dir_gpio,
+      esp_configgpio(priv->config->rs485_dir_gpio, OUTPUT_FUNCTION_3);
+      esp_gpio_matrix_out(priv->config->rs485_dir_gpio,
                             SIG_GPIO_OUT_IDX, 0, 0);
-      esp32_gpiowrite(priv->config->rs485_dir_gpio,
+      esp_gpiowrite(priv->config->rs485_dir_gpio,
                       !priv->config->rs485_dir_polarity);
     }
 #endif
@@ -1995,8 +1984,8 @@ static bool esp32_rxflowcontrol(struct uart_dev_s *dev,
            * SW RX FIFO.
            */
 
-           esp32_rxint(dev, false);
-           ret = true;
+          esp32_rxint(dev, false);
+          ret = true;
         }
     }
 

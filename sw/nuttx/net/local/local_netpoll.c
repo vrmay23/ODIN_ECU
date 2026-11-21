@@ -29,7 +29,7 @@
 #include <unistd.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <poll.h>
 
 #include <nuttx/semaphore.h>
@@ -45,7 +45,7 @@
 
 #ifdef CONFIG_NET_LOCAL_STREAM
 static int local_event_pollsetup(FAR struct local_conn_s *conn,
-                                 FAR struct pollfd *fds,
+                                 FAR struct pollfd_s *fds,
                                  bool setup)
 {
   int i;
@@ -90,7 +90,7 @@ static int local_event_pollsetup(FAR struct local_conn_s *conn,
     {
       /* This is a request to tear down the poll. */
 
-      FAR struct pollfd **slot = (FAR struct pollfd **)fds->priv;
+      FAR struct pollfd_s **slot = (FAR struct pollfd_s **)fds->priv;
 
       nxmutex_lock(&conn->lc_polllock);
 
@@ -107,18 +107,18 @@ static int local_event_pollsetup(FAR struct local_conn_s *conn,
 
   return OK;
 }
+#endif /* CONFIG_NET_LOCAL_STREAM */
 
 /****************************************************************************
  * Name: local_inout_poll_cb
  ****************************************************************************/
 
-static void local_inout_poll_cb(FAR struct pollfd *fds)
+static void local_inout_poll_cb(FAR struct pollfd_s *fds)
 {
-  FAR struct pollfd *originfds = fds->arg;
+  FAR struct pollfd_s *originfds = fds->arg;
 
   poll_notify(&originfds, 1, fds->revents);
 }
-#endif
 
 /****************************************************************************
  * Public Functions
@@ -154,21 +154,49 @@ void local_event_pollnotify(FAR struct local_conn_s *conn,
  *
  ****************************************************************************/
 
-int local_pollsetup(FAR struct socket *psock, FAR struct pollfd *fds)
+int local_pollsetup(FAR struct socket *psock, FAR struct pollfd_s *fds)
 {
   FAR struct local_conn_s *conn = psock->s_conn;
   int ret = OK;
 
-  if (conn->lc_proto == SOCK_DGRAM)
+#ifdef CONFIG_NET_LOCAL_DGRAM
+  if (conn->lc_proto == SOCK_DGRAM &&
+      conn->lc_state != LOCAL_STATE_CONNECTED)
     {
-      return -ENOSYS;
+      /* A datagram send opens its FIFO on demand and has no send buffer to
+       * wait for, so it is always possible to send.  Report POLLOUT
+       * immediately rather than polling lc_infile, which is read-only and
+       * would never become writable.
+       */
+
+      if ((fds->events & POLLOUT) != 0)
+        {
+          fds->revents |= POLLOUT;
+          poll_notify(&fds, 1, POLLOUT);
+        }
+
+      /* Only an bound socket has a receiver FIFO to watch for input. */
+
+      if ((fds->events & POLLIN) != 0 && conn->lc_infile.f_inode != NULL)
+        {
+          return file_poll(&conn->lc_infile, fds, true);
+        }
+
+      return OK;
     }
+#endif
 
 #ifdef CONFIG_NET_LOCAL_STREAM
   if (conn->lc_state == LOCAL_STATE_LISTENING)
     {
       return local_event_pollsetup(conn, fds, true);
     }
+#endif
+
+  /* A connected stream socket or a socket of a socket pair (stream or
+   * datagram): POLLIN from the FIFO that it reads, POLLOUT from the FIFO
+   * that it writes.
+   */
 
   if (conn->lc_state == LOCAL_STATE_DISCONNECTED)
     {
@@ -180,7 +208,7 @@ int local_pollsetup(FAR struct socket *psock, FAR struct pollfd *fds)
     {
       case (POLLIN | POLLOUT):
         {
-          FAR struct pollfd *shadowfds;
+          FAR struct pollfd_s *shadowfds;
 
           /* Poll wants to check state for both input and output. */
 
@@ -276,15 +304,12 @@ int local_pollsetup(FAR struct socket *psock, FAR struct pollfd *fds)
       default:
         break;
     }
-#endif
 
   return ret;
 
-#ifdef CONFIG_NET_LOCAL_STREAM
 pollerr:
   poll_notify(&fds, 1, POLLERR);
   return OK;
-#endif
 }
 
 /****************************************************************************
@@ -303,21 +328,32 @@ pollerr:
  *
  ****************************************************************************/
 
-int local_pollteardown(FAR struct socket *psock, FAR struct pollfd *fds)
+int local_pollteardown(FAR struct socket *psock, FAR struct pollfd_s *fds)
 {
   FAR struct local_conn_s *conn = psock->s_conn;
   int ret = OK;
 
-  if (conn->lc_proto == SOCK_DGRAM)
+#ifdef CONFIG_NET_LOCAL_DGRAM
+  if (conn->lc_proto == SOCK_DGRAM &&
+      conn->lc_state != LOCAL_STATE_CONNECTED)
     {
-      return -ENOSYS;
+      /* Only a registered poll (fds->priv set by setup) needs teardown. */
+
+      if (fds->priv != NULL)
+        {
+          return file_poll(&conn->lc_infile, fds, false);
+        }
+
+      return OK;
     }
+#endif
 
 #ifdef CONFIG_NET_LOCAL_STREAM
   if (conn->lc_state == LOCAL_STATE_LISTENING)
     {
       return local_event_pollsetup(conn, fds, false);
     }
+#endif
 
   if (conn->lc_state == LOCAL_STATE_DISCONNECTED)
     {
@@ -328,7 +364,7 @@ int local_pollteardown(FAR struct socket *psock, FAR struct pollfd *fds)
     {
       case (POLLIN | POLLOUT):
         {
-          FAR struct pollfd *shadowfds = fds->priv;
+          FAR struct pollfd_s *shadowfds = fds->priv;
           int ret2;
 
           if (shadowfds == NULL)
@@ -376,7 +412,6 @@ int local_pollteardown(FAR struct socket *psock, FAR struct pollfd *fds)
       default:
         break;
     }
-#endif
 
   return ret;
 }

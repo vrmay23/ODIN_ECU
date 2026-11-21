@@ -102,14 +102,16 @@ int nxevent_open(FAR nxevent_t **event, FAR const char *name,
    * will have incremented the reference count on the inode.
    */
 
-  SETUP_SEARCH(&desc, fullpath, false);
+  ret = inode_search_setup(&desc, fullpath, false);
+  if (ret < 0)
+    {
+      return ret;
+    }
 
-  ret = inode_find(&desc);
+  ret = inode_find(&desc, &inode);
   if (ret >= 0)
     {
       /* Something exists at this path.  Get the search results */
-
-      inode = desc.node;
 
       /* Verify that the inode is a event group */
 
@@ -149,6 +151,17 @@ int nxevent_open(FAR nxevent_t **event, FAR const char *name,
           goto errout_with_search;
         }
 
+      /* Allocate the event group structure (using the appropriate allocator
+       * for the group)
+       */
+
+      nevent = group_malloc(NULL, sizeof(struct nevent_inode_s));
+      if (!nevent)
+        {
+          ret = -ENOMEM;
+          goto errout_with_search;
+        }
+
       /* Create the event group.  First we have to extract the additional
        * parameters from the variable argument list.
        * REVISIT:  Mode parameter is not currently used.
@@ -165,44 +178,37 @@ int nxevent_open(FAR nxevent_t **event, FAR const char *name,
 
       inode_lock();
       ret = inode_reserve(fullpath, mode, &inode);
+      if (ret >= 0)
+        {
+          /* Link to the inode */
+
+          inode->u.i_nevent = nevent;
+          nevent->ne_inode  = inode;
+
+          /* Initialize the inode */
+
+          INODE_SET_NAMEDEVENT(inode);
+          atomic_add(&inode->i_crefs, 1);
+
+          /* Initialize the event groups */
+
+          nxevent_init(&nevent->ne_event, events);
+        }
+
       inode_unlock();
 
       if (ret < 0)
         {
+          group_free(NULL, nevent);
           goto errout_with_search;
         }
-
-      /* Allocate the event group structure (using the appropriate allocator
-       * for the group)
-       */
-
-      nevent = group_malloc(NULL, sizeof(struct nevent_inode_s));
-      if (!nevent)
-        {
-          ret = -ENOMEM;
-          goto errout_with_inode;
-        }
-
-      /* Link to the inode */
-
-      inode->u.i_nevent = nevent;
-      nevent->ne_inode  = inode;
-
-      /* Initialize the inode */
-
-      INODE_SET_NAMEDEVENT(inode);
-      atomic_fetch_add(&inode->i_crefs, 1);
-
-      /* Initialize the event groups */
-
-      nxevent_init(&nevent->ne_event, events);
 
       /* Return a reference to the event groups */
 
       *event = &nevent->ne_event;
     }
 
-  RELEASE_SEARCH(&desc);
+  inode_search_release(&desc);
 #ifdef CONFIG_FS_NOTIFY
   notify_open(fullpath, oflags);
 #endif
@@ -212,6 +218,6 @@ errout_with_inode:
   inode_release(inode);
 
 errout_with_search:
-  RELEASE_SEARCH(&desc);
+  inode_search_release(&desc);
   return ret;
 }

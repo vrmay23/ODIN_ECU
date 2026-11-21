@@ -54,6 +54,9 @@ static FAR const char * const g_priority_color[] =
     "",           /* LOG_INFO, Normal */
     "\e[2m",      /* LOG_DEBUG, Dim */
   };
+
+#  define SYSLOG_COLOR_RESET     "\e[0m"
+#  define SYSLOG_COLOR_RESET_LEN (sizeof(SYSLOG_COLOR_RESET) - 1)
 #endif
 
 #if defined(CONFIG_SYSLOG_PRIORITY)
@@ -84,7 +87,9 @@ static FAR const char * const g_priority_str[] =
 int nx_vsyslog(int priority, FAR const IPTR char *fmt, FAR va_list *ap)
 {
   struct lib_syslograwstream_s stream;
-  int ret = 0;
+  FAR const char *ident;
+  char tail[16];
+  int ret;
 #ifdef CONFIG_SYSLOG_PROCESS_NAME
   FAR struct tcb_s *tcb = nxsched_self();
 #endif
@@ -101,6 +106,12 @@ int nx_vsyslog(int priority, FAR const IPTR char *fmt, FAR va_list *ap)
    */
 
   lib_syslograwstream_open(&stream);
+
+#ifdef CONFIG_SYSLOG_DROPMASK
+  /* The channels select the messages by their priority */
+
+  stream.priority = LOG_PRI(priority);
+#endif
 
 #ifdef CONFIG_SYSLOG_TIMESTAMP
   ts.tv_sec = 0;
@@ -147,16 +158,15 @@ int nx_vsyslog(int priority, FAR const IPTR char *fmt, FAR va_list *ap)
 #  endif
 #endif
 
-#if defined(CONFIG_SYSLOG_COLOR_OUTPUT) || defined(CONFIG_SYSLOG_TIMESTAMP) || \
-    defined(CONFIG_SMP) || defined(CONFIG_SYSLOG_PROCESSID) || \
-    defined(CONFIG_SYSLOG_PRIORITY) || defined(CONFIG_SYSLOG_PREFIX) || \
-    defined(CONFIG_SYSLOG_PROCESS_NAME)
+  /* The ident and the process ID of openlog() */
+
+  ident = syslog_ident(tail, sizeof(tail));
 
   ret = lib_sprintf_internal(&stream.common,
 #if defined(CONFIG_SYSLOG_COLOR_OUTPUT)
   /* Reset the terminal style. */
 
-                             "\e[0m"
+                             SYSLOG_COLOR_RESET
 #endif
 
 #ifdef CONFIG_SYSLOG_TIMESTAMP
@@ -167,7 +177,11 @@ int nx_vsyslog(int priority, FAR const IPTR char *fmt, FAR va_list *ap)
                              "[%s] "
 #    endif
 #  else
-                             "[%5ju.%06ld] "
+#    if defined(CONFIG_SYSLOG_TIMESTAMP_MS)
+                             "[%5jd.%03ld] "
+#    else
+                             "[%5jd.%06ld] "
+#    endif
 #  endif
 #endif
 
@@ -203,6 +217,10 @@ int nx_vsyslog(int priority, FAR const IPTR char *fmt, FAR va_list *ap)
 
                              "%s: "
 #endif
+
+  /* Prepend the ident of openlog() */
+
+                             "%.*s%s"
 #ifdef CONFIG_SYSLOG_TIMESTAMP
 #  if defined(CONFIG_SYSLOG_TIMESTAMP_FORMATTED)
 #    if defined(CONFIG_SYSLOG_TIMESTAMP_FORMAT_MICROSECOND)
@@ -211,8 +229,13 @@ int nx_vsyslog(int priority, FAR const IPTR char *fmt, FAR va_list *ap)
                              , date_buf
 #    endif
 #  else
-                             , (uintmax_t)ts.tv_sec
+#    if defined(CONFIG_SYSLOG_TIMESTAMP_MS)
+                             , (intmax_t)ts.tv_sec
+                             , ts.tv_nsec / NSEC_PER_MSEC
+#    else
+                             , (intmax_t)ts.tv_sec
                              , ts.tv_nsec / NSEC_PER_USEC
+#    endif
 #  endif
 #endif
 
@@ -249,9 +272,11 @@ int nx_vsyslog(int priority, FAR const IPTR char *fmt, FAR va_list *ap)
 
                              , get_task_name(tcb)
 #endif
-                    );
 
-#endif /* CONFIG_SYSLOG_COLOR_OUTPUT || CONFIG_SYSLOG_TIMESTAMP || ... */
+  /* Prepend the ident of openlog() */
+
+                             , OPENLOG_IDENT_SIZE - 1, ident, tail
+                    );
 
   /* Generate the output */
 
@@ -266,7 +291,8 @@ int nx_vsyslog(int priority, FAR const IPTR char *fmt, FAR va_list *ap)
 #if defined(CONFIG_SYSLOG_COLOR_OUTPUT)
   /* Reset the terminal style back to normal. */
 
-  ret += lib_stream_puts(&stream.common, "\e[0m", sizeof("\e[0m"));
+  ret += lib_stream_puts(&stream.common, SYSLOG_COLOR_RESET,
+                         SYSLOG_COLOR_RESET_LEN);
 #endif
 
   /* Flush and destroy the syslog stream buffer */

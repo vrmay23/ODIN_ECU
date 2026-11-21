@@ -105,7 +105,7 @@ int ppoll(FAR struct pollfd *fds, nfds_t nfds,
        * us to not wait. Restore the original sigprocmask.
        */
 
-      rtcb->sigprocmask = saved_sigprocmask;
+      nxsig_restoremask(rtcb, &saved_sigprocmask);
       leave_critical_section(flags);
       set_errno(EINTR);
     }
@@ -117,15 +117,15 @@ int ppoll(FAR struct pollfd *fds, nfds_t nfds,
 
       if (timeout_ts)
         {
-          timeout = timeout_ts->tv_sec * MSEC_PER_SEC +
-                    NSEC2MSEC(timeout_ts->tv_nsec);
+          timeout = (int)(timeout_ts->tv_sec * MSEC_PER_SEC +
+                          timeout_ts->tv_nsec / NSEC_PER_MSEC);
         }
 
       ret = poll(fds, nfds, timeout);
 
       /* We are running again, restore the original sigprocmask */
 
-      rtcb->sigprocmask = saved_sigprocmask;
+      nxsig_restoremask(rtcb, &saved_sigprocmask);
       leave_critical_section(flags);
 
       /* Now, handle the (rare?) case where (a) a blocked signal was received

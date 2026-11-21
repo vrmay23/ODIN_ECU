@@ -3,15 +3,12 @@ Implementation Details
 ======================
 
 .. toctree::
-   :maxdepth: 2
-   :caption: Contents:
-   
+   :maxdepth: 1
+
+   chip_h.rst
+   hardfaults.rst
    make_build_system.rst
-   drivers_design.rst
-   device_drivers.rst
-   processes_vs_tasks.rst
-   critical_sections.rst
-   interrupt_controls.rst
-   preemption_latency.rst
-   bottomhalf_interrupt.rst
+   naming_arch_mcu_board_interfaces.rst
+   naming_os_internals.rst
+   nuttx_initialization_sequence.rst
    simulation.rst

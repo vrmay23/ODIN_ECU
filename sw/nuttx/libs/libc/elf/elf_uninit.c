@@ -27,7 +27,7 @@
 #include <nuttx/config.h>
 
 #include <unistd.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 
 #include <nuttx/lib/elf.h>
@@ -103,6 +103,14 @@ int libelf_freebuffers(FAR struct mod_loadinfo_s *loadinfo)
       loadinfo->iobuffer = NULL;
       loadinfo->buflen   = 0;
     }
+
+#ifdef LIBELF_MAKE_GOT
+  if (loadinfo->gotslot != NULL)
+    {
+      lib_free(loadinfo->gotslot);
+      loadinfo->gotslot = NULL;
+    }
+#endif
 
   return OK;
 }

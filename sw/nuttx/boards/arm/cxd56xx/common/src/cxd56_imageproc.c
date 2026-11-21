@@ -35,10 +35,11 @@
 
 #include <nuttx/arch.h>
 #include <nuttx/board.h>
+#include <nuttx/fs/fs.h>
 #include <nuttx/mutex.h>
 #include <nuttx/semaphore.h>
 
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <arch/chip/ge2d.h>
 #include <arch/chip/chip.h>

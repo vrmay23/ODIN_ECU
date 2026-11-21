@@ -27,18 +27,22 @@
 #include <nuttx/config.h>
 
 #include <sys/param.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <stdint.h>
 #include <string.h>
 #include <nxflat.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 
 #include <arpa/inet.h>
 
+#include <nuttx/fs/fs.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/binfmt/binfmt.h>
 #include <nuttx/binfmt/nxflat.h>
+
+#include "binfmt.h"
 
 #ifdef CONFIG_NXFLAT
 
@@ -142,6 +146,9 @@ static int nxflat_loadbinary(FAR struct binary_s *binp,
                              int nexports)
 {
   struct nxflat_loadinfo_s loadinfo;  /* Contains globals for libnxflat */
+#if defined(CONFIG_SCHED_USER_IDENTITY) || defined(CONFIG_BINFMT_CHECKEXEC)
+  struct stat              st;
+#endif
   int                      ret;
 
   binfo("Loading file: %s\n", filename);
@@ -155,6 +162,29 @@ static int nxflat_loadbinary(FAR struct binary_s *binp,
       berr("Failed to initialize for load of NXFLAT program: %d\n", ret);
       goto errout;
     }
+
+#if defined(CONFIG_SCHED_USER_IDENTITY) || defined(CONFIG_BINFMT_CHECKEXEC)
+  ret = file_fstat(&loadinfo.file, &st);
+  if (ret < 0)
+    {
+      berr("Failed to stat NXFLAT program binary: %d\n", ret);
+      goto errout_with_init;
+    }
+#endif
+
+#ifdef CONFIG_SCHED_USER_IDENTITY
+  binp->uid  = st.st_uid;
+  binp->gid  = st.st_gid;
+  binp->mode = st.st_mode;
+#endif
+
+#ifdef CONFIG_BINFMT_CHECKEXEC
+  ret = binfmt_checkexecperm(st.st_mode, st.st_uid, st.st_gid);
+  if (ret < 0)
+    {
+      goto errout_with_init;
+    }
+#endif
 
   /* Load the program binary */
 

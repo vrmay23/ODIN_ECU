@@ -26,12 +26,13 @@
 
 #include <nuttx/config.h>
 
+#include <sys/param.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <fixedmath.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <arch/types.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
@@ -80,10 +81,6 @@
 /* Register MODE_CONTROL3 */
 
 #define BH1745NUC_MODE_CONTROL3_VAL            (0x02)
-
-#ifndef itemsof
-#  define itemsof(array) (sizeof(array)/sizeof(array[0]))
-#endif
 
 /****************************************************************************
  * Private Types
@@ -262,7 +259,7 @@ static int bh1745nuc_seqinit(struct bh1745nuc_dev_s *priv)
   /* Set instruction and sample data information to sequencer */
 
   seq_setinstruction(priv->seq, g_bh1745nucinst,
-                     itemsof(g_bh1745nucinst));
+                     nitems(g_bh1745nucinst));
   seq_setsample(priv->seq,
                 BH1745NUC_BYTESPERSAMPLE,
                 0,
@@ -510,7 +507,7 @@ int bh1745nuc_register(const char *devpath, int minor,
   /* Register the character driver */
 
   snprintf(path, sizeof(path), "%s%d", devpath, minor);
-  ret = register_driver(path, &g_bh1745nucfops, 0666, priv);
+  ret = register_driver(path, &g_bh1745nucfops, 0660, priv);
   if (ret < 0)
     {
       snerr("Failed to register driver: %d\n", ret);

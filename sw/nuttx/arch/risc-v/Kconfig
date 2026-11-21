@@ -29,10 +29,9 @@ config ARCH_CHIP_K210
 	select ARCH_RV_ISA_M
 	select ARCH_RV_ISA_A
 	select ARCH_RV_ISA_C
-	select ARCH_HAVE_FPU if !K210_WITH_QEMU
-	select ARCH_HAVE_DPFPU if !K210_WITH_QEMU
+	select ARCH_HAVE_FPU
+	select ARCH_HAVE_DPFPU
 	select ARCH_HAVE_MPU
-	select ARCH_HAVE_TESTSET
 	select ARCH_HAVE_MULTICPU
 	select ARCH_HAVE_MISALIGN_EXCEPTION
 	select ONESHOT
@@ -51,8 +50,39 @@ config ARCH_CHIP_LITEX
 	select ARCH_HAVE_RESET
 	select LIBC_FDT
 	select DEVICE_TREE
+	select ONESHOT_COUNT if ONESHOT
 	---help---
 		Enjoy Digital LITEX VEXRISCV softcore processor (RV32IMA or RV64GC).
+
+config ARCH_CHIP_GD32VW55X
+	bool "GigaDevice GD32VW55x"
+	select ARCH_RV32
+	select ARCH_RV_ISA_M
+	select ARCH_RV_ISA_A
+	select ARCH_RV_ISA_C
+	select ARCH_HAVE_FPU
+	select ARCH_HAVE_MISALIGN_EXCEPTION
+	select ONESHOT
+	select ONESHOT_COUNT
+	select ONESHOT_FAST_DIVISION
+	select ALARM_ARCH
+	select ARCH_IDLE_CUSTOM
+	---help---
+		GigaDevice GD32VW55x Wi-Fi/BLE SoC (Nuclei N307 rv32imafc,
+		ECLIC interrupt controller, 160 MHz, 320 KB SRAM).
+
+config ARCH_CHIP_AB32VG1
+	bool "Bluetrum AB32VG1"
+	select ARCH_RV32
+	select ARCH_RV_ISA_M
+	select ARCH_RV_ISA_C
+	select ARCH_RV_CUSTOM_TRAP
+	select ARCH_HAVE_RESET
+	select ARCH_IDLE_CUSTOM
+	select LIBC_ATOMIC_IRQ
+	---help---
+		Bluetrum AB32VG1 (AB5301A, "CRWN") Bluetooth audio SoC with a
+		rv32imc core, 192 KB SRAM and 1 MB SPI flash.
 
 config ARCH_CHIP_BL602
 	bool "BouffaloLab BL602"
@@ -66,6 +96,7 @@ config ARCH_CHIP_BL602
 	select ONESHOT_COUNT
 	select ONESHOT_FAST_DIVISION
 	select ALARM_ARCH
+	select LIBC_ATOMIC_IRQ
 	---help---
 		BouffaloLab BL602(rv32imfc)
 
@@ -96,8 +127,43 @@ config ARCH_CHIP_ESP32C3_LEGACY
 	select ARCH_HAVE_RAMFUNCS
 	select ONESHOT_COUNT if ONESHOT
 	select ONESHOT_FAST_DIVISION if ONESHOT
+	select LIBC_ATOMIC_IRQ
 	---help---
 		Espressif ESP32-C3 (RV32IMC). Legacy implementation.
+
+config ARCH_CHIP_ESP32C2
+	bool "ESP32-C2"
+	select ARCH_RV32
+	select ARCH_RV_ISA_M
+	select ARCH_RV_ISA_C
+	select ARCH_VECNOTIRQ
+	select ARCH_HAVE_BOOTLOADER if !ESPRESSIF_SIMPLE_BOOT
+	select ARCH_HAVE_I2CRESET
+	select ARCH_HAVE_MPU
+	select ARCH_HAVE_RESET
+	select ARCH_HAVE_RNG
+	select ARCH_HAVE_TICKLESS
+	select LIBC_ARCH_MEMCPY
+	select LIBC_ARCH_MEMCHR
+	select LIBC_ARCH_MEMCMP
+	select LIBC_ARCH_MEMMOVE
+	select LIBC_ARCH_MEMSET
+	select LIBC_ARCH_STRCHR
+	select LIBC_ARCH_STRCMP
+	select LIBC_ARCH_STRCPY
+	select LIBC_ARCH_STRLCPY
+	select LIBC_ARCH_STRNCPY
+	select LIBC_ARCH_STRLEN
+	select LIBC_ARCH_STRNLEN
+	select ESPRESSIF_SOC_RTC_MEM_SUPPORTED
+	select ARCH_HAVE_DEBUG
+	select ARCH_HAVE_RAMFUNCS
+	select ONESHOT_COUNT if ONESHOT
+	select ONESHOT_FAST_DIVISION if ONESHOT
+	select ARCH_MINIMAL_VECTORTABLE
+	select LIBC_ATOMIC_IRQ
+	---help---
+		ESP32-C2 chip (ESP8684) with a single RISC-V IMC core @ 120 MHz
 
 config ARCH_CHIP_ESP32C3
 	bool "ESP32-C3"
@@ -124,11 +190,12 @@ config ARCH_CHIP_ESP32C3
 	select LIBC_ARCH_STRLEN
 	select LIBC_ARCH_STRNLEN
 	select ESPRESSIF_SOC_RTC_MEM_SUPPORTED
-	select ARCH_CHIP_ESPRESSIF
 	select ARCH_HAVE_DEBUG
 	select ARCH_HAVE_RAMFUNCS
 	select ONESHOT_COUNT if ONESHOT
 	select ONESHOT_FAST_DIVISION if ONESHOT
+	select ARCH_MINIMAL_VECTORTABLE
+	select LIBC_ATOMIC_IRQ
 	---help---
 		ESP32-C3 chip with a single RISC-V IMC core, no embedded Flash memory
 
@@ -158,10 +225,10 @@ config ARCH_CHIP_ESP32C6
 	select LIBC_ARCH_STRLEN
 	select LIBC_ARCH_STRNLEN
 	select ESPRESSIF_SOC_RTC_MEM_SUPPORTED
-	select ARCH_CHIP_ESPRESSIF
 	select ARCH_HAVE_RAMFUNCS
 	select ONESHOT_COUNT if ONESHOT
 	select ONESHOT_FAST_DIVISION if ONESHOT
+	select ARCH_MINIMAL_VECTORTABLE
 	---help---
 		Espressif ESP32-C6 (RV32IMAC).
 
@@ -190,12 +257,45 @@ config ARCH_CHIP_ESP32H2
 	select LIBC_ARCH_STRLEN
 	select LIBC_ARCH_STRNLEN
 	select ESPRESSIF_SOC_RTC_MEM_SUPPORTED
-	select ARCH_CHIP_ESPRESSIF
 	select ARCH_HAVE_RAMFUNCS
 	select ONESHOT_COUNT if ONESHOT
 	select ONESHOT_FAST_DIVISION if ONESHOT
+	select ARCH_MINIMAL_VECTORTABLE
+	select LIBC_ATOMIC_IRQ
 	---help---
 		Espressif ESP32-H2 (RV32IMC).
+
+config ARCH_CHIP_ESP32P4
+	bool "ESP32-P4"
+	select ARCH_RV32
+	select ARCH_RV_ISA_M
+	select ARCH_RV_ISA_A
+	select ARCH_RV_ISA_C
+	select ARCH_VECNOTIRQ
+	select ARCH_HAVE_BOOTLOADER if !ESPRESSIF_SIMPLE_BOOT
+	select ARCH_HAVE_I2CRESET
+	select ARCH_HAVE_MPU
+	select ARCH_HAVE_RESET
+	select ARCH_HAVE_RNG
+	select ARCH_HAVE_TICKLESS
+	select ARCH_HAVE_MULTICPU
+	select LIBC_ARCH_MEMCPY
+	select LIBC_ARCH_MEMCHR
+	select LIBC_ARCH_MEMCMP
+	select LIBC_ARCH_MEMMOVE
+	select LIBC_ARCH_MEMSET
+	select LIBC_ARCH_STRCHR
+	select LIBC_ARCH_STRCMP
+	select LIBC_ARCH_STRCPY
+	select LIBC_ARCH_STRLCPY
+	select LIBC_ARCH_STRNCPY
+	select LIBC_ARCH_STRLEN
+	select LIBC_ARCH_STRNLEN
+	select ARCH_HAVE_RAMFUNCS
+	select ONESHOT_COUNT if ONESHOT
+	select ARCH_MINIMAL_VECTORTABLE
+	---help---
+		Espressif ESP32-P4 (RV32IMC).
 
 config ARCH_CHIP_C906
 	bool "THEAD C906"
@@ -213,6 +313,23 @@ config ARCH_CHIP_C906
 	---help---
 		THEAD C906 processor (RISC-V 64bit core with GCVX extensions).
 
+config ARCH_CHIP_ERBIUM
+	bool "AIFoundry Erbium"
+	select ARCH_RV64
+	select ARCH_RV_ISA_M
+	select ARCH_RV_ISA_C
+	select ARCH_HAVE_FPU
+	select ONESHOT
+	select ONESHOT_COUNT
+	select ONESHOT_FAST_DIVISION
+	select ALARM_ARCH
+	select LIBC_ATOMIC_IRQ
+	select OTHER_UART_SERIALDRIVER
+	select UART0_SERIALDRIVER
+	---help---
+		AIFoundry Erbium minion hart: RV64IMFC, machine timer,
+		and SiFive-style PLIC.
+
 config ARCH_CHIP_MPFS
 	bool "MicroChip Polarfire (MPFS)"
 	select ARCH_RV64
@@ -229,7 +346,6 @@ config ARCH_CHIP_MPFS
 	select ARCH_HAVE_ELF_EXECUTABLE
 	select ARCH_HAVE_RESET
 	select ARCH_HAVE_SPI_CS_CONTROL
-	select ARCH_HAVE_PWM_MULTICHAN
 	select ARCH_HAVE_S_MODE
 	select ARCH_RV_CPUID_MAP
 	select ARCH_HAVE_PERF_EVENTS
@@ -249,6 +365,7 @@ config ARCH_CHIP_RV32M1
 	select ONESHOT_COUNT
 	select ONESHOT_FAST_DIVISION
 	select ALARM_ARCH
+	select LIBC_ATOMIC_IRQ
 	---help---
 		NXP RV32M1 processor (RISC-V Core with PULP extensions).
 
@@ -388,8 +505,22 @@ config ARCH_CHIP_SG2000
 	---help---
 		SOPHGO SG2000 SoC.
 
+config ARCH_CHIP_ALLWINNER_D1
+	bool "Allwinner D1"
+	select ARCH_RV64
+	select ARCH_RV_ISA_M
+	select ARCH_RV_ISA_A
+	select ARCH_RV_ISA_C
+	select ARCH_HAVE_FPU
+	select ARCH_HAVE_DPFPU
+	select ARCH_HAVE_S_MODE
+	---help---
+		Allwinner D1 / sun20i-d1 SoC with a T-Head C906 RV64 core.
+
 config ARCH_CHIP_EIC7700X
 	bool "ESWIN EIC7700X"
+	select ARCH_BOARD_COMMON
+	select ARCH_HAVE_ELF_EXECUTABLE
 	select ARCH_RV64
 	select ARCH_RV_ISA_M
 	select ARCH_RV_ISA_A
@@ -398,6 +529,7 @@ config ARCH_CHIP_EIC7700X
 	select ARCH_HAVE_DPFPU
 	select ARCH_HAVE_MULTICPU
 	select ARCH_HAVE_MPU
+	select ARCH_DCACHE
 	select ARCH_MMU_TYPE_SV39
 	select ARCH_HAVE_ADDRENV
 	select ARCH_NEED_ADDRENV_MAPPING
@@ -415,16 +547,17 @@ config ARCH_CHIP_RP23XX_RV
 	select ARCH_RV_ISA_M
 	select ARCH_RV_ISA_A
 	select ARCH_RV_ISA_C
-	select ARCH_HAVE_PWM_MULTICHAN
 	select ARCH_HAVE_RESET
 	select ARCH_HAVE_MULTICPU
+	select ARCH_HAVE_MISALIGN_EXCEPTION
 	select ARCH_HAVE_I2CRESET
 	select ARCH_HAVE_TICKLESS
+	select ARCH_HAVE_DEBUG
+	select RISCV_STRING_FUNCTION
 	select ONESHOT
 	select ONESHOT_COUNT
 	select ONESHOT_FAST_DIVISION
 	select ALARM_ARCH
-	select ARCH_HAVE_I2CRESET
 	select ARCH_BOARD_COMMON
 	---help---
 		Raspberry Pi RP23XX architectures (RISC-V dual Hazard3).
@@ -458,7 +591,6 @@ config ARCH_RV_ISA_M
 config ARCH_RV_ISA_A
 	bool
 	default n
-	select ARCH_HAVE_TESTSET
 
 config ARCH_RV_ISA_C
 	bool
@@ -598,12 +730,17 @@ config ARCH_CHIP
 	default "fe310"                 if ARCH_CHIP_FE310
 	default "k210"                  if ARCH_CHIP_K210
 	default "litex"                 if ARCH_CHIP_LITEX
+	default "gd32vw55x"             if ARCH_CHIP_GD32VW55X
+	default "ab32vg1"               if ARCH_CHIP_AB32VG1
 	default "bl602"                 if ARCH_CHIP_BL602
 	default "esp32c3-legacy"        if ARCH_CHIP_ESP32C3_LEGACY
+	default "esp32c2"               if ARCH_CHIP_ESP32C2
 	default "esp32c3"               if ARCH_CHIP_ESP32C3
 	default "esp32c6"               if ARCH_CHIP_ESP32C6
 	default "esp32h2"               if ARCH_CHIP_ESP32H2
+	default "esp32p4"               if ARCH_CHIP_ESP32P4
 	default "c906"                  if ARCH_CHIP_C906
+	default "erbium"                if ARCH_CHIP_ERBIUM
 	default "mpfs"                  if ARCH_CHIP_MPFS
 	default "rv32m1"                if ARCH_CHIP_RV32M1
 	default "qemu-rv"               if ARCH_CHIP_QEMU_RV
@@ -613,6 +750,7 @@ config ARCH_CHIP
 	default "bl808"                 if ARCH_CHIP_BL808
 	default "k230"                  if ARCH_CHIP_K230
 	default "sg2000"                if ARCH_CHIP_SG2000
+	default "allwinner-d1"          if ARCH_CHIP_ALLWINNER_D1
 	default "eic7700x"              if ARCH_CHIP_EIC7700X
 	default "rp23xx-rv"             if ARCH_CHIP_RP23XX_RV
 
@@ -706,6 +844,33 @@ config ARCH_RV_HAVE_APLIC
 		Instead of PLIC, RISC-V also defines Advanced Platform-Level Interrupt
 		Controller (APLIC) to provide flexible interrupt control. This device
 		is not backward compatible with PLIC.
+
+config ARCH_RV_CUSTOM_TRAP
+	bool
+	default n
+	---help---
+		Selected by chips whose core implements the RISC-V unprivileged ISA
+		but not the standard machine-mode trap architecture: there are no
+		mstatus/mtvec/mepc/mcause CSRs and ecall does not trap.  The chip
+		then provides:
+
+		- up_irq_save() and up_irq_restore() in <arch/chip/irq.h>.
+		- RISCV_SYSCALL_INSN in <arch/chip/irq.h>: the instruction that
+		  sys_callN() uses instead of ecall.  It must trap synchronously
+		  with interrupts masked and be dispatched as RISCV_IRQ_ECALLM.
+		- The trap entry, riscv_get_newintctx(), riscv_set_idleintctx() and
+		  up_saveusercontext(); the common versions are not built.  The
+		  saved REG_INT_CTX must use the mstatus bits (STATUS_PIE,
+		  STATUS_PPP) so that the common code can keep using them.
+
+config ARCH_RV_HAVE_CLIC
+	bool
+	default n
+	---help---
+		RISC-V defines Core-Level Interrupt Controller (CLIC) to provide
+		flexible interrupt control. When enabled, CLIC uses interrupt
+		threshold (MINTTHRESH/SINTTHRESH) CSRs for interrupt control
+		instead of the standard IE bit in STATUS register.
 
 config ARCH_RV_EXT_AIA
 	bool "Enable RISC-V SxAIA support"
@@ -817,7 +982,7 @@ endchoice # LITEX Core Selection
 endif # ARCH_CHIP_LITEX
 
 source "arch/risc-v/src/opensbi/Kconfig"
-source "arch/risc-v/src/nuttsbi/Kconfig"
+source "arch/risc-v/src/sbi/Kconfig"
 
 if ARCH_CHIP_FE310
 source "arch/risc-v/src/fe310/Kconfig"
@@ -828,11 +993,20 @@ endif
 if ARCH_CHIP_LITEX
 source "arch/risc-v/src/litex/Kconfig"
 endif
+if ARCH_CHIP_GD32VW55X
+source "arch/risc-v/src/gd32vw55x/Kconfig"
+endif
+if ARCH_CHIP_AB32VG1
+source "arch/risc-v/src/ab32vg1/Kconfig"
+endif
 if ARCH_CHIP_BL602
 source "arch/risc-v/src/bl602/Kconfig"
 endif
 if ARCH_CHIP_ESP32C3_LEGACY
 source "arch/risc-v/src/esp32c3-legacy/Kconfig"
+endif
+if ARCH_CHIP_ESP32C2
+source "arch/risc-v/src/esp32c2/Kconfig"
 endif
 if ARCH_CHIP_ESP32C3
 source "arch/risc-v/src/esp32c3/Kconfig"
@@ -843,8 +1017,14 @@ endif
 if ARCH_CHIP_ESP32H2
 source "arch/risc-v/src/esp32h2/Kconfig"
 endif
+if ARCH_CHIP_ESP32P4
+source "arch/risc-v/src/esp32p4/Kconfig"
+endif
 if ARCH_CHIP_C906
 source "arch/risc-v/src/c906/Kconfig"
+endif
+if ARCH_CHIP_ERBIUM
+source "arch/risc-v/src/erbium/Kconfig"
 endif
 if ARCH_CHIP_MPFS
 source "arch/risc-v/src/mpfs/Kconfig"
@@ -872,6 +1052,9 @@ source "arch/risc-v/src/k230/Kconfig"
 endif
 if ARCH_CHIP_SG2000
 source "arch/risc-v/src/sg2000/Kconfig"
+endif
+if ARCH_CHIP_ALLWINNER_D1
+source "arch/risc-v/src/allwinner-d1/Kconfig"
 endif
 if ARCH_CHIP_EIC7700X
 source "arch/risc-v/src/eic7700x/Kconfig"

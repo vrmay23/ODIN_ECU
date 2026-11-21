@@ -1598,6 +1598,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 include/sys/tree.h
+include/sys/tree_type.h
 ====================
 
 Copyright 2002 Niels Provos <provos@citi.umich.edu>
@@ -2918,7 +2919,7 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-boards/arm/stm32/photon/src/stm32_wlan_firmware.c
+boards/arm/stm32f2/photon/src/stm32_wlan_firmware.c
 drivers/wireless/ieee80211/bcm43xxx/bcmf_ioctl.h
 ================================================
 
@@ -3216,7 +3217,6 @@ ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
 boards/arm/lpc2378/olimex-lpc2378/include/board.h
-boards/arm/lpc2378/olimex-lpc2378/src/lpc2378_appinit.c
 boards/arm/lpc2378/olimex-lpc2378/src/lpc2378_leds.c
 boards/arm/lpc2378/olimex-lpc2378/scripts/ld.script
 =======================================================
@@ -3250,8 +3250,8 @@ ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
 boards/arm/rp2040/common/src/rp2040_ina219.c
-boards/arm/stm32/common/src/stm32_ina219.c
-boards/arm/stm32/olimex-stm32-e407/src/stm32_dac.c
+boards/arm/common/stm32/src/stm32_ina219.c
+boards/arm/stm32f4/olimex-stm32-e407/src/stm32_dac.c
 ===============================================
   Copyright (C) 2018,2019 Erle Robotics (Juan Flores Muñoz).
   All rights reserved.
@@ -3283,9 +3283,9 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-boards/arm/stm32/nucleo-f303re/src/stm32_uid.c
-boards/arm/stm32/omnibusf4/src/stm32_uid.c
-boards/arm/stm32/stm32f4discovery/src/stm32_uid.c
+boards/arm/stm32f3/nucleo-f303re/src/stm32_uid.c
+boards/arm/stm32f4/omnibusf4/src/stm32_uid.c
+boards/arm/stm32f4/stm32f4discovery/src/stm32_uid.c
 boards/arm/stm32h7/nucleo-h743zi/src/stm32_uid.c
 boards/arm/stm32h7/stm32h747i-disco/src/stm32_uid.c
 ===============================================
@@ -3318,8 +3318,8 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-boards/arm/stm32/nucleo-f412zg/src/stm32_usb.c
-boards/arm/stm32/stm32f411e-disco/src/stm32_usb.c
+boards/arm/stm32f4/nucleo-f412zg/src/stm32_usb.c
+boards/arm/stm32f4/stm32f411e-disco/src/stm32_usb.c
 =================================================
   Copyright (C) 2017 Gregory Nutt. All rights reserved.
   Copyright (C) 2017 Brian Webb. All rights reserved.
@@ -3351,10 +3351,10 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-boards/arm/stm32/omnibusf4/src/stm32_romfs.h
-boards/arm/stm32/omnibusf4/src/stm32_romfs_initialize.c
-boards/arm/stm32/stm32f4discovery/src/stm32_romfs.h
-boards/arm/stm32/stm32f4discovery/src/stm32_romfs_initialize.c
+boards/arm/stm32f4/omnibusf4/src/stm32_romfs.h
+boards/arm/stm32f4/omnibusf4/src/stm32_romfs_initialize.c
+boards/arm/stm32f4/stm32f4discovery/src/stm32_romfs.h
+boards/arm/stm32f4/stm32f4discovery/src/stm32_romfs_initialize.c
 boards/arm/stm32f7/common/include/stm32_romfs.h
 boards/arm/stm32f7/common/src/stm32_romfs_initialize.c
 =============================================================
@@ -3387,9 +3387,9 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-boards/arm/stm32f0l0g0/nucleo-g070rb/src/stm32_gpio.c
-boards/arm/stm32f0l0g0/nucleo-g070rb/src/stm32_pwm.c
-boards/arm/stm32f0l0g0/nucleo-g070rb/src/stm32_timer.c
+boards/arm/stm32g0/nucleo-g070rb/src/stm32_gpio.c
+boards/arm/stm32g0/nucleo-g070rb/src/stm32_pwm.c
+boards/arm/stm32g0/nucleo-g070rb/src/stm32_timer.c
 =====================================================
   Copyright (C) 2019 Fundação CERTI. All rights reserved.
 
@@ -3976,7 +3976,7 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-arch/arm/src/stm32/hardware/stm32f100_pinmap.h
+arch/arm/src/stm32f1/hardware/stm32f100_pinmap.h
 =================================================
 
   Copyright (C) 2009 Gregory Nutt. All rights reserved.
@@ -4010,7 +4010,7 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-arch/arm/src/stm32/hardware/stm32f37xxx_sdadc.h
+arch/arm/src/stm32f3/hardware/stm32f37xxx_sdadc.h
 ====================================================
 
   Copyright (C) 2009, 2011, 2013 Gregory Nutt. All rights reserved.
@@ -4043,7 +4043,7 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-arch/arm/src/stm32/stm32_i2c_alt.c
+arch/arm/src/common/stm32/stm32_i2c_m3m4_v1_alt.c
 ===================================
 
   Copyright (C) 2011 Uros Platise. All rights reserved.
@@ -4077,7 +4077,7 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-arch/arm/src/stm32/stm32_i2c_v2.c
+arch/arm/src/common/stm32/stm32_i2c_m3m4_v2.c
 ===========================================
 
   Copyright (C) 2011 Uros Platise. All rights reserved.
@@ -4111,8 +4111,8 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-arch/arm/src/stm32/stm32_sdadc.c
-arch/arm/src/stm32/stm32_sdadc.h
+arch/arm/src/common/stm32/stm32_sdadc_m3m4_v1.c
+arch/arm/src/common/stm32/stm32_sdadc.h
 ===================================
 
   Copyright (C) 2011, 2013, 2015-2017 Gregory Nutt. All rights reserved.
@@ -4145,7 +4145,7 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-arch/arm/src/stm32/stm32_tickless.c
+arch/arm/src/common/stm32/stm32_tickless.c
 ======================================
 
   Copyright (C) 2016-2017 Gregory Nutt. All rights reserved.
@@ -4178,7 +4178,7 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-arch/arm/src/stm32/stm32_tim_lowerhalf.c
+arch/arm/src/common/stm32/stm32_tim_lowerhalf.c
 ===========================================
 
   Copyright (C) 2015 Wail Khemir. All rights reserved.
@@ -4211,8 +4211,8 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-arch/arm/src/stm32/stm32_uid.c
-arch/arm/src/stm32/stm32_uid.h
+arch/arm/src/common/stm32/stm32_uid_m3m4_v1v2.c
+arch/arm/src/common/stm32/stm32_uid.h
 ===================================
 
   Copyright (C) 2015 Marawan Ragab. All rights reserved.
@@ -4244,7 +4244,7 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-arch/arm/src/stm32f0l0g0/hardware/stm32g0_pinmap.h
+arch/arm/src/stm32g0/hardware/stm32g0_pinmap.h
 =====================================================
 
   Copyright (C) 2019 Gregory Nutt. All rights reserved.
@@ -4277,7 +4277,7 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-arch/arm/src/stm32f0l0g0/stm32_i2c.c
+arch/arm/src/common/stm32/stm32_i2c_m0_v1.c
 ===========================================
 
   Copyright (C) 2011 Uros Platise. All rights reserved.
@@ -4310,7 +4310,7 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-arch/arm/src/stm32f0l0g0/stm32_pwm.c
+arch/arm/src/common/stm32/stm32_pwm_m0_v1.c
 =======================================
 
   Copyright (C) 2019 Fundação CERTI. All rights reserved.
@@ -4342,9 +4342,7 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-arch/arm/src/stm32f0l0g0/stm32_pwm.h
-arch/arm/src/stm32f0l0g0/stm32_tim.c
-arch/arm/src/stm32f0l0g0/stm32_tim.h
+arch/arm/src/common/stm32/stm32_pwm_m0_v1.h
 =======================================
 
   Copyright (C) 2019 Fundação CERTI. All rights reserved.
@@ -4376,7 +4374,7 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-arch/arm/src/stm32f0l0g0/stm32_tim_lowerhalf.c
+arch/arm/src/common/stm32/stm32_tim_lowerhalf.c
 =================================================
 
   Copyright (C) 2019 Fundação CERTI. All rights reserved.
@@ -4482,72 +4480,6 @@ arch/arm/src/stm32f7/stm32_sai.h
 
   Copyright (C) 2013-2014, 2019 Gregory Nutt. All rights reserved.
   Copyright (c) 2016 Motorola Mobility, LLC. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions
-are met:
-
-1. Redistributions of source code must retain the above copyright
-   notice, this list of conditions and the following disclaimer.
-2. Redistributions in binary form must reproduce the above copyright
-   notice, this list of conditions and the following disclaimer in
-   the documentation and/or other materials provided with the
-   distribution.
-3. Neither the name NuttX nor the names of its contributors may be
-   used to endorse or promote products derived from this software
-   without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
-FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
-COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
-INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
-BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
-OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
-AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
-LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
-ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-POSSIBILITY OF SUCH DAMAGE.
-
-arch/arm/src/stm32f7/stm32_tickless.c
-=========================================
-
-  Copyright (C) 2016-2017 Gregory Nutt. All rights reserved.
-  Copyright (C) 2017 Ansync Labs. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions
-are met:
-
-1. Redistributions of source code must retain the above copyright
-   notice, this list of conditions and the following disclaimer.
-2. Redistributions in binary form must reproduce the above copyright
-   notice, this list of conditions and the following disclaimer in
-   the documentation and/or other materials provided with the
-   distribution.
-3. Neither the name NuttX nor the names of its contributors may be
-   used to endorse or promote products derived from this software
-   without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
-FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
-COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
-INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
-BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
-OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
-AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
-LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
-ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-POSSIBILITY OF SUCH DAMAGE.
-
-arch/arm/src/stm32f7/stm32_tim_lowerhalf.c
-=============================================
-
-  Copyright (C) 2015 Wail Khemir. All rights reserved.
-  Copyright (C) 2015 Omni Hoverboards Inc. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions
@@ -4710,39 +4642,6 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-arch/arm/src/stm32l4/hardware/stm32l4_lptim.h
-=============================================
-
-  Copyright (C) 2016 Motorola Mobility, LLC. All rights reserved.
-  Copyright (C) 2009, 2011-2012, 2017 Gregory Nutt. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions
-are met:
-
-1. Redistributions of source code must retain the above copyright
-   notice, this list of conditions and the following disclaimer.
-2. Redistributions in binary form must reproduce the above copyright
-   notice, this list of conditions and the following disclaimer in
-   the documentation and/or other materials provided with the
-   distribution.
-3. Neither the name NuttX nor the names of its contributors may be
-   used to endorse or promote products derived from this software
-   without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
-FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
-COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
-INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
-BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
-OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
-AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
-LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
-ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-POSSIBILITY OF SUCH DAMAGE.
-
 arch/arm/src/stm32l4/stm32l4_comp.c
 ======================================
   Copyright (c) 2017 Gregory Nutt. All rights reserved.
@@ -4856,75 +4755,6 @@ arch/arm/src/stm32l4/stm32l4_i2c.c
   Copyright (C) 2011 Uros Platise. All rights reserved.
   Copyright (C) 2016-2017 Gregory Nutt. All rights reserved.
   Copyright (c) 2016 Doug Vetter.  All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions
-are met:
-
-1. Redistributions of source code must retain the above copyright
-   notice, this list of conditions and the following disclaimer.
-2. Redistributions in binary form must reproduce the above copyright
-   notice, this list of conditions and the following disclaimer in
-   the documentation and/or other materials provided with the
-   distribution.
-3. Neither the name NuttX nor the names of its contributors may be
-   used to endorse or promote products derived from this software
-   without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
-FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
-COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
-INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
-BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
-OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
-AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
-LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
-ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-POSSIBILITY OF SUCH DAMAGE.
-
-arch/arm/src/stm32l4/stm32l4_lptim.c
-arch/arm/src/stm32l4/stm32l4_lptim.h
-====================================
-
-  Copyright (C) 2011 Uros Platise. All rights reserved.
-  Copyright (C) 2016 Motorola Mobility, LLC. All rights reserved.
-  Copyright (C) 2011-2012, 2017 Gregory Nutt. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions
-are met:
-
-1. Redistributions of source code must retain the above copyright
-   notice, this list of conditions and the following disclaimer.
-2. Redistributions in binary form must reproduce the above copyright
-   notice, this list of conditions and the following disclaimer in
-   the documentation and/or other materials provided with the
-   distribution.
-3. Neither the name NuttX nor the names of its contributors may be
-   used to endorse or promote products derived from this software
-   without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
-FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
-COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
-INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
-BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
-OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
-AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
-LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
-ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-POSSIBILITY OF SUCH DAMAGE.
-
-arch/arm/src/stm32l4/stm32l4_tim_lowerhalf.c
-============================================
-
-  Copyright (C) 2015 Wail Khemir. All rights reserved.
-  Copyright (C) 2015 Omni Hoverboards Inc. All rights reserved.
-  Copyright (C) 2016 Sebastien Lorquet All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions
@@ -5927,6 +5757,9 @@ libs/libm/libm/__cos.c
 libs/libm/libm/__sin.c
 libs/libm/libm/lib_lgamma.c
 libs/libm/libm/lib_copysignf.c
+libs/libm/libm/lib_j0.c
+libs/libm/libm/lib_j1.c
+libs/libm/libm/lib_jn.c
 ======================
 
    Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
@@ -8697,3 +8530,10 @@ http://www.opensource.org/licenses. Any Red Hat trademarks that are
 incorporated in the source code or documentation are not subject to
 the BSD License and may only be used or replicated with the express
 permission of Red Hat, Inc.
+
+libs/libdsp/lib_matrix.c
+========================
+
+ Copyright (C) 2026 Djordje Vulovic
+
+ SPDX-License-Identifier: Apache-2.0

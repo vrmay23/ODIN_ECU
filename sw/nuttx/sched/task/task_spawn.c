@@ -30,13 +30,17 @@
 #include <sched.h>
 #include <spawn.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 
 #include <nuttx/fs/fs.h>
 #include <nuttx/sched.h>
 #include <nuttx/kthread.h>
 #include <nuttx/spawn.h>
+
+#ifdef CONFIG_FDPIC
+#  include <nuttx/fdpic.h>
+#endif
 
 #include "sched/sched.h"
 #include "group/group.h"
@@ -89,6 +93,11 @@ static int nxtask_spawn_create(FAR const char *name, int priority,
   FAR struct tcb_s *tcb;
   pid_t pid;
   int ret;
+
+  if (!nxsched_capable(PR_CAP_SPAWN))
+    {
+      return -EPERM;
+    }
 
   /* Allocate a TCB for the new task. */
 
@@ -219,6 +228,26 @@ static int nxtask_spawn_exec(FAR pid_t *pidp, FAR const char *name,
       stacksize = CONFIG_POSIX_SPAWN_DEFAULT_STACKSIZE;
     }
 
+  /* A zero priority/stacksize means "use the default": inherit the parent
+   * task's priority and fall back to CONFIG_POSIX_SPAWN_DEFAULT_STACKSIZE.
+   * This lets posix_spawnattr_init() leave these fields zero so that the
+   * binary loader can supply them from the loaded ELF (binp->priority /
+   * binp->stacksize) instead.
+   */
+
+  if (priority == 0)
+    {
+      struct sched_param param;
+
+      nxsched_get_param(0, &param);
+      priority = param.sched_priority;
+    }
+
+  if (stacksize == 0)
+    {
+      stacksize = CONFIG_POSIX_SPAWN_DEFAULT_STACKSIZE;
+    }
+
   /* Start the task */
 
   pid = nxtask_spawn_create(name, priority, stackaddr,
@@ -314,6 +343,14 @@ int task_spawn(FAR const char *name, main_t entry,
 {
   pid_t pid = INVALID_PROCESS_ID;
   int ret;
+
+#ifdef CONFIG_FDPIC
+  /* Resolve the descriptor once, in the public entry point.  The new task
+   * inherits the creator's D-Space.
+   */
+
+  entry = (main_t)fdpic_callback((FAR void *)entry);
+#endif
 
   sinfo("name=%s entry=%p file_actions=%p attr=%p argv=%p\n",
         name, entry, file_actions, attr, argv);

@@ -22,7 +22,7 @@
 
 # The vector table
 
-set(SRCS arm_vectortab.S)
+target_sources(nuttx PRIVATE arm_vectortab.S)
 
 # Common assembly language files
 
@@ -41,8 +41,6 @@ list(
   arm_gicv3.c
   arm_initialstate.c
   arm_prefetchabort.c
-  arm_schedulesigaction.c
-  arm_sigdeliver.c
   arm_syscall.c
   arm_tcbinfo.c
   arm_undefinedinsn.c

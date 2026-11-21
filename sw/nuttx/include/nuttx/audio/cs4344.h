@@ -47,7 +47,7 @@
  *   worker thread.
  * CONFIG_CS4344_BUFFER_SIZE - Preferred buffer size
  * CONFIG_CS4344_NUM_BUFFERS - Preferred number of buffers
- * CONFIG_CS4344_WORKER_STACKSIZE - Stack size to use when creating the the
+ * CONFIG_CS4344_WORKER_STACKSIZE - Stack size to use when creating the
  *   CS4344 worker thread.
  * CONFIG_CS4344_REGDUMP - Enable logic to dump all CS4344 registers to
  *   the SYSLOG device.
@@ -102,11 +102,8 @@
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -134,7 +131,6 @@ struct audio_lowerhalf_s; /* Forward reference. Defined in nuttx/audio/audio.h *
 
 FAR struct audio_lowerhalf_s * cs4344_initialize(FAR struct i2s_dev_s *i2s);
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

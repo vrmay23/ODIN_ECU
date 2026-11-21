@@ -49,7 +49,7 @@
  *   worker thread.
  * CONFIG_ES8388_BUFFER_SIZE - Preferred buffer size
  * CONFIG_ES8388_NUM_BUFFERS - Preferred number of buffers
- * CONFIG_ES8388_WORKER_STACKSIZE - Stack size to use when creating the the
+ * CONFIG_ES8388_WORKER_STACKSIZE - Stack size to use when creating the
  *   ES8388 worker thread.
  * CONFIG_ES8388_REGDUMP - Enable logic to dump all ES8388 registers to
  *   the SYSLOG device.
@@ -126,11 +126,8 @@ struct es8388_lower_s
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -184,7 +181,6 @@ void es8388_dump_registers(FAR struct audio_lowerhalf_s *dev,
 #  define es8388_dump_registers(d,m)
 #endif
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

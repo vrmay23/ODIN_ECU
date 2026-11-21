@@ -25,6 +25,7 @@
  ****************************************************************************/
 
 #include <nuttx/config.h>
+#include <nuttx/fs/fs.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/mutex.h>
 #include <nuttx/irq.h>
@@ -36,7 +37,8 @@
 #include <semaphore.h>
 #include <fcntl.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
+#include <nuttx/poll.h>
 #include <errno.h>
 
 #include <arch/chip/hostif.h>
@@ -122,7 +124,7 @@ static ssize_t hif_write(struct file *filep,
                          const char *buffer, size_t len);
 static int     hif_ioctl(struct file *filep, int cmd,
                          unsigned long arg);
-static int     hif_poll(struct file *filep, struct pollfd *fds,
+static int     hif_poll(struct file *filep, struct pollfd_s *fds,
                         bool setup);
 static int     hif_unlink(struct inode *inode);
 
@@ -209,20 +211,19 @@ static int hif_open(struct file *filep)
 
   /* Check parameters */
 
-  if ((filep->f_oflags & O_WRONLY) != 0 &&
-      (filep->f_oflags & O_RDONLY) != 0)
+  if ((filep->f_oflags & O_ACCMODE) == O_RDWR)
     {
       return -EACCES;
     }
 
-  if ((filep->f_oflags & O_RDONLY) &&
-      ((priv->flags & HOSTIF_BUFF_ATTR_READ) == 0))
+  if ((filep->f_oflags & O_ACCMODE) != O_WRONLY &&
+      (priv->flags & HOSTIF_BUFF_ATTR_READ) == 0)
     {
       return -EINVAL;
     }
 
-  if ((filep->f_oflags & O_WRONLY) &&
-      ((priv->flags & HOSTIF_BUFF_ATTR_READ) != 0))
+  if ((filep->f_oflags & O_ACCMODE) != O_RDONLY &&
+      (priv->flags & HOSTIF_BUFF_ATTR_READ) != 0)
     {
       return -EINVAL;
     }
@@ -292,7 +293,7 @@ static ssize_t hif_read(struct file *filep, char *buffer, size_t len)
 
   DEBUGASSERT(buffer);
 
-  if ((filep->f_oflags & O_RDONLY) == 0)
+  if ((filep->f_oflags & O_ACCMODE) == O_WRONLY)
     {
       return -EACCES;
     }
@@ -323,7 +324,7 @@ static ssize_t hif_write(struct file *filep,
 
   DEBUGASSERT(buffer);
 
-  if ((filep->f_oflags & O_WRONLY) == 0)
+  if ((filep->f_oflags & O_ACCMODE) == O_RDONLY)
     {
       return -EACCES;
     }
@@ -344,7 +345,7 @@ static int hif_ioctl(struct file *filep, int cmd, unsigned long arg)
 }
 
 static int hif_poll(struct file *filep,
-                    struct pollfd *fds, bool setup)
+                    struct pollfd_s *fds, bool setup)
 {
   return OK;
 }
@@ -417,7 +418,7 @@ static int hif_initialize(struct hostif_buff_s *buffer)
       snprintf(devpath, sizeof(devpath), "/dev/hostif%c%d",
                (priv->flags & HOSTIF_BUFF_ATTR_READ) ? 'r' : 'w', num);
 
-      ret = register_driver(devpath, &g_hif_fops, 0666, priv);
+      ret = register_driver(devpath, &g_hif_fops, 0600, priv);
       if (ret < 0)
         {
           hiferr("ERROR: Failed to register %s (%d)\n", devpath, ret);

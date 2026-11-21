@@ -48,8 +48,11 @@ set(SRCS
     sched_sysinfo.c
     sched_get_stateinfo.c
     sched_switchcontext.c
-    sched_sleep.c
-    sched_processtimer.c)
+    sched_sleep.c)
+
+if(NOT CONFIG_SCHED_INLINE_ADDPRIORITIZED)
+  list(APPEND SRCS sched_addprioritized.c)
+endif()
 
 if(DEFINED CONFIG_STACKCHECK_MARGIN)
   if(NOT CONFIG_STACKCHECK_MARGIN EQUAL -1)
@@ -59,6 +62,10 @@ endif()
 
 if(CONFIG_PRIORITY_INHERITANCE)
   list(APPEND SRCS sched_reprioritize.c)
+endif()
+
+if(CONFIG_SCHED_CAPABILITIES)
+  list(APPEND SRCS sched_maycontrol.c)
 endif()
 
 if(CONFIG_SMP)
@@ -98,7 +105,9 @@ if(NOT CONFIG_SCHED_CPULOAD_NONE)
 endif()
 
 if(CONFIG_SCHED_TICKLESS)
-  list(APPEND SRCS sched_timerexpiration.c)
+  list(APPEND SRCS sched_processtickless.c)
+else()
+  list(APPEND SRCS sched_processtick.c)
 endif()
 
 if(CONFIG_SCHED_CRITMONITOR)

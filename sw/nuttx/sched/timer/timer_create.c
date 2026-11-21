@@ -37,6 +37,10 @@
 #include <nuttx/kmalloc.h>
 #include <nuttx/spinlock.h>
 
+#if defined(CONFIG_FDPIC) && defined(CONFIG_SIG_EVTHREAD)
+#  include <nuttx/fdpic.h>
+#endif
+
 #include "sched/sched.h"
 #include "timer/timer.h"
 
@@ -81,7 +85,7 @@ static FAR struct posix_timer_s *timer_allocate(void)
 
       ret = (FAR struct posix_timer_s *)
         kmm_malloc(sizeof(struct posix_timer_s));
-      pt_flags = 0;
+      pt_flags = 0u;
     }
 
   /* If we have a timer, then put it into the allocated timer list */
@@ -102,6 +106,38 @@ static FAR struct posix_timer_s *timer_allocate(void)
 
   return ret;
 }
+
+/****************************************************************************
+ * Name: timer_cpu_getclockid
+ *
+ * Description:
+ *   Check a CPU-time clock of a new timer.  Give a clock of the calling
+ *   thread its thread ID: the timer reads the clock in interrupt handlers.
+ *
+ ****************************************************************************/
+
+#if CONFIG_SCHED_CRITMONITOR_MAXTIME_THREAD >= 0
+static bool timer_cpu_getclockid(FAR clockid_t *clockid)
+{
+  pid_t pid = *clockid >> CLOCK_SHIFT;
+
+  if ((*clockid & CLOCK_MASK) != CLOCK_PROCESS_CPUTIME_ID &&
+      (*clockid & CLOCK_MASK) != CLOCK_THREAD_CPUTIME_ID)
+    {
+      return false;
+    }
+
+  if (pid == 0)
+    {
+      *clockid |= this_task()->pid << CLOCK_SHIFT;
+      return true;
+    }
+
+  return nxsched_get_tcb(pid) != NULL;
+}
+#else
+#  define timer_cpu_getclockid(c) false
+#endif
 
 /****************************************************************************
  * Public Functions
@@ -158,68 +194,91 @@ static FAR struct posix_timer_s *timer_allocate(void)
 int timer_create(clockid_t clockid, FAR struct sigevent *evp,
                  FAR timer_t *timerid)
 {
-  FAR struct posix_timer_s *ret;
+  FAR struct posix_timer_s *ret = NULL;
   FAR struct tcb_s *tcb = this_task();
 
   /* Sanity checks. */
 
   if (timerid == NULL || (clockid != CLOCK_REALTIME &&
-      clockid != CLOCK_MONOTONIC && clockid != CLOCK_BOOTTIME) ||
-      (evp != NULL && evp->sigev_notify == SIGEV_SIGNAL &&
-       !GOOD_SIGNO(evp->sigev_signo)))
+      clockid != CLOCK_MONOTONIC && clockid != CLOCK_BOOTTIME &&
+      !timer_cpu_getclockid(&clockid)) ||
+      (evp != NULL && nxsig_event_valid(evp) < 0))
     {
       set_errno(EINVAL);
-      return ERROR;
-    }
-
-  /* Allocate a timer instance to contain the watchdog */
-
-  ret = timer_allocate();
-  if (!ret)
-    {
-      set_errno(EAGAIN);
-      return ERROR;
-    }
-
-  /* Initialize the timer instance */
-
-  ret->pt_clock = clockid;
-  ret->pt_crefs = 1;
-  ret->pt_owner = tcb->pid;
-  ret->pt_delay = 0;
-  ret->pt_expected = 0;
-
-  /* Was a struct sigevent provided? */
-
-  if (evp)
-    {
-      /* Yes, copy the entire struct sigevent content */
-
-      memcpy(&ret->pt_event, evp, sizeof(struct sigevent));
     }
   else
     {
-      /* "If the evp argument is NULL, the effect is as if the evp argument
-       *  pointed to a sigevent structure with the sigev_notify member
-       *  having the value SIGEV_SIGNAL, the sigev_signo having a default
-       *  signal number, and the sigev_value member having the value of the
-       *  timer ID."
-       */
+      /* Allocate a timer instance to contain the watchdog */
 
-      ret->pt_event.sigev_notify            = SIGEV_SIGNAL;
-      ret->pt_event.sigev_signo             = SIGALRM;
-      ret->pt_event.sigev_value.sival_ptr   = ret;
+      ret = timer_allocate();
+      if (!ret)
+        {
+          set_errno(EAGAIN);
+        }
+      else
+        {
+          /* Initialize the timer instance */
+
+          ret->pt_clock = clockid;
+          ret->pt_crefs = 1u;
+          ret->pt_owner = tcb->pid;
+          ret->pt_delay = 0u;
+          ret->pt_expected = 0u;
+
+          /* Was a struct sigevent provided? */
+
+          if (evp)
+            {
+              /* Yes, copy the entire struct sigevent content */
+
+              memcpy(&ret->pt_event, evp, sizeof(struct sigevent));
+
+#if defined(CONFIG_FDPIC) && defined(CONFIG_SIG_EVTHREAD)
+              /* Record the callback here, where this still runs in the
+               * module's context.  It fires later on a worker that carries
+               * no data base, so the base travels with it.  The function
+               * shares a union with the thread ID, so only a SIGEV_THREAD
+               * event has one to record.
+               */
+
+              if ((evp->sigev_notify & SIGEV_THREAD) != 0)
+                {
+                  FAR void *fn = (FAR void *)evp->sigev_notify_function;
+
+                  fdpic_init(&ret->pt_work.func, fn);
+
+                  ret->pt_event.sigev_notify_function =
+                    (sigev_notify_function_t)fdpic_callback(fn);
+                }
+#endif
+            }
+          else
+            {
+              /* "If the evp argument is NULL, the effect is as if the evp
+               * argument pointed to a sigevent structure with the
+               * sigev_notify member having the value SIGEV_SIGNAL,
+               * the sigev_signo having a default signal number,
+               * and the sigev_value member having the value of the
+               *  timer ID."
+               */
+
+              ret->pt_event.sigev_notify            = SIGEV_SIGNAL;
+              ret->pt_event.sigev_signo             = SIGALRM;
+              ret->pt_event.sigev_value.sival_ptr   = ret;
 
 #ifdef CONFIG_SIG_EVTHREAD
-      ret->pt_event.sigev_notify_function   = NULL;
-      ret->pt_event.sigev_notify_attributes = NULL;
+              ret->pt_event.sigev_notify_function   = NULL;
+              ret->pt_event.sigev_notify_attributes = NULL;
 #endif
+            }
+
+          /* Return the timer */
+
+          *timerid = ret;
+        }
     }
 
-  /* Return the timer */
-
-  *timerid = ret;
-  return OK;
+  return ret ? OK : ERROR;
 }
 
 #endif /* CONFIG_DISABLE_POSIX_TIMERS */

@@ -127,7 +127,7 @@ struct mqueue_inode_s
   struct sigevent ntevent;    /* Notification description */
   struct sigwork_s ntwork;    /* Notification work */
 #endif
-  FAR struct pollfd *fds[CONFIG_FS_MQUEUE_NPOLLWAITERS];
+  FAR struct pollfd_s *fds[CONFIG_FS_MQUEUE_NPOLLWAITERS];
 };
 
 /****************************************************************************
@@ -139,11 +139,8 @@ struct mqueue_inode_s
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 struct tcb_s;         /* Forward reference */
@@ -634,7 +631,7 @@ int file_mq_timedsend(FAR struct file *mq, FAR const char *msg,
  ****************************************************************************/
 
 int file_mq_ticksend(FAR struct file *mq, FAR const char *msg,
-                     size_t msglen, unsigned int prio, sclock_t ticks);
+                     size_t msglen, unsigned int prio, clock_t ticks);
 
 /****************************************************************************
  * Name: file_mq_receive
@@ -740,7 +737,7 @@ ssize_t file_mq_timedreceive(FAR struct file *mq, FAR char *msg,
 
 ssize_t file_mq_tickreceive(FAR struct file *mq, FAR char *msg,
                             size_t msglen, FAR unsigned int *prio,
-                            sclock_t ticks);
+                            clock_t ticks);
 
 /****************************************************************************
  * Name:  file_mq_setattr
@@ -793,7 +790,6 @@ int file_mq_setattr(FAR struct file *mq, FAR const struct mq_attr *mq_stat,
 
 int file_mq_getattr(FAR struct file *mq, FAR struct mq_attr *mq_stat);
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

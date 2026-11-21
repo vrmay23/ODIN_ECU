@@ -49,7 +49,7 @@
  *   worker thread.
  * CONFIG_ES8311_BUFFER_SIZE - Preferred buffer size
  * CONFIG_ES8311_NUM_BUFFERS - Preferred number of buffers
- * CONFIG_ES8311_WORKER_STACKSIZE - Stack size to use when creating the the
+ * CONFIG_ES8311_WORKER_STACKSIZE - Stack size to use when creating the
  *   ES8311 worker thread.
  * CONFIG_ES8311_REGDUMP - Enable logic to dump all ES8311 registers to
  *   the SYSLOG device.
@@ -124,11 +124,8 @@ struct es8311_lower_s
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -182,7 +179,6 @@ void es8311_dump_registers(FAR struct audio_lowerhalf_s *dev,
 #  define es8311_dump_registers(d,m)
 #endif
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

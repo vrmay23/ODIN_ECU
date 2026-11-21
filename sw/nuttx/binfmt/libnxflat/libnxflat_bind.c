@@ -29,11 +29,12 @@
 
 #include <inttypes.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <string.h>
 #include <nxflat.h>
 #include <errno.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <arpa/inet.h>
 
@@ -93,7 +94,7 @@ static inline int nxflat_bindrel32i(FAR struct nxflat_loadinfo_s *loadinfo,
     {
       addr = (FAR uint32_t *)(offset + loadinfo->dspace->region);
       binfo("  Before: %08" PRIx32 "\n", *addr);
-     *addr += (uint32_t)(loadinfo->ispace + sizeof(struct nxflat_hdr_s));
+      *addr += (uint32_t)(loadinfo->ispace + sizeof(struct nxflat_hdr_s));
       binfo("  After: %08" PRIx32 "\n", *addr);
       return OK;
     }
@@ -134,7 +135,7 @@ static inline int nxflat_bindrel32d(FAR struct nxflat_loadinfo_s *loadinfo,
     {
       addr = (FAR uint32_t *)(offset + loadinfo->dspace->region);
       binfo("  Before: %08" PRIx32 "\n", *addr);
-     *addr += (uint32_t)(loadinfo->dspace->region);
+      *addr += (uint32_t)(loadinfo->dspace->region);
       binfo("  After: %08" PRIx32 "\n", *addr);
       return OK;
     }
@@ -178,7 +179,7 @@ static inline int nxflat_bindrel32id(FAR struct nxflat_loadinfo_s *loadinfo,
       addr  = (FAR uint32_t *)(offset + loadinfo->dspace->region);
       binfo("  Before: %08x\n", *addr);
 
-     *addr += ((uint32_t)loadinfo->ispace -
+      *addr += ((uint32_t)loadinfo->ispace -
                (uint32_t)(loadinfo->dspace->region));
       binfo("  After: %08x\n", *addr);
 
@@ -270,61 +271,61 @@ static inline int nxflat_gotrelocs(FAR struct nxflat_loadinfo_s *loadinfo)
 
       switch (NXFLAT_RELOC_TYPE(reloc.r_info))
         {
-        /* NXFLAT_RELOC_TYPE_REL32I  Meaning: Object file contains a 32-bit
-         *                                    offset into I-Space at the
-         *                                    offset.
-         *                           Fixup:   Add mapped I-Space address
-         *                                    to the offset.
-         */
+          /* NXFLAT_RELOC_TYPE_REL32I  Meaning: Object file contains a 32-bit
+           *                                    offset into I-Space at the
+           *                                    offset.
+           *                           Fixup:   Add mapped I-Space address
+           *                                    to the offset.
+           */
 
-        case NXFLAT_RELOC_TYPE_REL32I:
-          {
-            result = nxflat_bindrel32i(loadinfo,
-                                       NXFLAT_RELOC_OFFSET(reloc.r_info));
-          }
-          break;
+          case NXFLAT_RELOC_TYPE_REL32I:
+            {
+              result = nxflat_bindrel32i(loadinfo,
+                                         NXFLAT_RELOC_OFFSET(reloc.r_info));
+            }
+            break;
 
-        /* NXFLAT_RELOC_TYPE_REL32D  Meaning: Object file contains a 32-bit
-         *                                    offset into D-Space at the
-         *                                    offset.
-         *                           Fixup:   Add allocated D-Space address
-         *                                    to the offset.
-         */
+          /* NXFLAT_RELOC_TYPE_REL32D  Meaning: Object file contains a 32-bit
+           *                                    offset into D-Space at the
+           *                                    offset.
+           *                           Fixup:   Add allocated D-Space address
+           *                                    to the offset.
+           */
 
-        case NXFLAT_RELOC_TYPE_REL32D:
-          {
-            result = nxflat_bindrel32d(loadinfo,
-                                       NXFLAT_RELOC_OFFSET(reloc.r_info));
-          }
-          break;
+          case NXFLAT_RELOC_TYPE_REL32D:
+            {
+              result = nxflat_bindrel32d(loadinfo,
+                                         NXFLAT_RELOC_OFFSET(reloc.r_info));
+            }
+            break;
 
-        /* NXFLAT_RELOC_TYPE_REL32ID Meaning: Object file contains a 32-bit
-         *                                    offset into I-Space at the
-         *                                    offset that will unfortunately
-         *                                    be references relative to the
-         *                                    GOT
-         *                           Fixup:   Add allocated the mapped
-         *                                    I-Space address MINUS the
-         *                                    allocated D-Space address to
-         *                                    the offset.
-         */
+          /* NXFLAT_RELOC_TYPE_REL32ID Meaning: Object file contains a 32-bit
+           *                                    offset into I-Space at the
+           *                                    offset that will
+           *                                    unfortunately be references
+           *                                    relative to the GOT
+           *                           Fixup:   Add allocated the mapped
+           *                                    I-Space address MINUS the
+           *                                    allocated D-Space address to
+           *                                    the offset.
+           */
 
 #ifdef NXFLAT_RELOC_TYPE_REL32ID
-        case NXFLAT_RELOC_TYPE_REL32ID:
-          {
-            result = nxflat_bindrel32id(loadinfo,
-                                        NXFLAT_RELOC_OFFSET(reloc.r_info));
-          }
-          break;
+          case NXFLAT_RELOC_TYPE_REL32ID:
+            {
+              result = nxflat_bindrel32id(loadinfo,
+                                          NXFLAT_RELOC_OFFSET(reloc.r_info));
+            }
+            break;
 #endif
 
-        default:
-          {
-            berr("ERROR: Unrecognized relocation type: %" PRId32 "\n",
-                 (uint32_t)NXFLAT_RELOC_TYPE(reloc.r_info));
-            result = -EINVAL;
-          }
-          break;
+          default:
+            {
+              berr("ERROR: Unrecognized relocation type: %" PRId32 "\n",
+                   (uint32_t)NXFLAT_RELOC_TYPE(reloc.r_info));
+              result = -EINVAL;
+            }
+            break;
         }
 
       /* Check for failures */
@@ -384,6 +385,7 @@ static inline int nxflat_bindimports(FAR struct nxflat_loadinfo_s *loadinfo,
   FAR char *symname;
   uint32_t offset;
   uint16_t nimports;
+  bool     abi_ok = false;
 #ifdef CONFIG_ARCH_ADDRENV
   int      ret;
 #endif
@@ -461,6 +463,17 @@ static inline int nxflat_bindimports(FAR struct nxflat_loadinfo_s *loadinfo,
           symname = (FAR char *)
             (offset + loadinfo->ispace + sizeof(struct nxflat_hdr_s));
 
+          /* Note the ABI marker as it goes past.  It resolves like any
+           * other import -- libc defines it -- so the only thing special
+           * about it is that its absence means the module was built before
+           * the ABI it names.
+           */
+
+          if (strcmp(symname, NXFLAT_ABI_SYMBOL) == 0)
+            {
+              abi_ok = true;
+            }
+
           /* Find the exported symbol value for this symbol name. */
 
           symbol = symtab_findbyname(exports, symname, nexports);
@@ -483,6 +496,24 @@ static inline int nxflat_bindimports(FAR struct nxflat_loadinfo_s *loadinfo,
     }
 
   /* Dump the relocation import table */
+
+  /* A module that never declared the ABI was built by a toolchain older
+   * than the move of the PIC base register to r9.  Its import thunks add
+   * r10, so it would load here and then branch to a wild address on its
+   * first call into the base firmware.  Refuse it while there is still
+   * something useful to say about it.
+   */
+
+  if (!abi_ok)
+    {
+      berr("ERROR: Module does not declare " NXFLAT_ABI_SYMBOL ": it was "
+           "built by a toolchain predating the r9 PIC base register.  "
+           "Rebuild it.\n");
+#ifdef CONFIG_ARCH_ADDRENV
+      nxflat_addrenv_restore(loadinfo);
+#endif
+      return -ENOEXEC;
+    }
 
 #ifdef CONFIG_NXFLAT_DUMPBUFFER
   if (nimports > 0)
@@ -590,6 +621,7 @@ int nxflat_bind(FAR struct nxflat_loadinfo_s *loadinfo,
    */
 
   int ret = nxflat_bindimports(loadinfo, exports, nexports);
+
   if (ret == OK)
     {
       /* Then bind all GOT relocations */

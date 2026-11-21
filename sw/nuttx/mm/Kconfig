@@ -25,6 +25,21 @@ config MM_CUSTOMIZE_MANAGER
 
 endchoice
 
+config MM_INLINE_ADDFREECHUNK
+	bool "Inline mm_addfreechunk()"
+	default !DEFAULT_SMALL
+	depends on MM_DEFAULT_MANAGER
+	---help---
+		Inline mm_addfreechunk() into every heap caller for speed.  Disable
+		to emit one shared copy instead and save code space.
+
+config MM_UMM_CUSTOMIZE_MANAGER
+	bool "Customized heap manager"
+	default n
+	---help---
+		Customized memory manager policy. The build will fail
+		if the umm heap module not defined by customer.
+
 config MM_KERNEL_HEAP
 	bool "Kernel dedicated heap"
 	default BUILD_PROTECTED || BUILD_KERNEL
@@ -187,6 +202,16 @@ config MM_HEAP_MEMPOOL_THRESHOLD
 
 if MM_HEAP_MEMPOOL_THRESHOLD > 0
 
+config MM_HEAP_MEMPOOL_WAIT_RELEASE
+	bool "If wait for other tasks to release memory"
+	default n
+	---help---
+		If the macro is set to true, when the memory pool fails to allocate
+		available memory, the current task will block and wait for other tasks
+		to release memory. Once memory is released by other tasks, the blocked
+		task will be awakened and re-attempt to allocate memory from
+		the memory pool.
+
 config MM_HEAP_MEMPOOL_EXPAND_SIZE
 	int "The expand size for each mempool in multiple mempool"
 	default 4096
@@ -251,13 +276,18 @@ if GRAN
 
 config GRAN_INTR
 	bool "Interrupt level support"
-	default n
+	default MM_PGALLOC && SMP
 	---help---
 		Normally mutual exclusive access to granule allocator data is assured
 		using a semaphore.  If this option is set then, instead, mutual
 		exclusion logic will disable interrupts.  While this options is more
 		invasive to system performance, it will also support use of the granule
 		allocator from interrupt level logic.
+
+		The page allocator takes the lock once for each page.  With SMP, a
+		semaphore can be given to a thread that waits for a CPU, and all
+		page allocations then wait for that thread.  This option is the
+		default for MM_PGALLOC with SMP.
 
 config DEBUG_GRAN
 	bool "Granule Allocator Debug"
@@ -284,9 +314,10 @@ config MM_PGSIZE
 	int "Page Size"
 	default 4096
 	---help---
-		The MMU page size.  Must be one of {1024, 2048, 4096, 8192, or
-		16384}.  This is easily extensible, but only those values are
-		currently support.
+		The MMU page size.  Must be one of {1024, 2048, 4096, 8192, 16384,
+		32768, or 65536}.  This is easily extensible, but only those values
+		are currently support.  64 KB (65536) matches the ESP32-S3 cache-MMU
+		page size.
 
 config DEBUG_PGALLOC
 	bool "Page Allocator Debug"

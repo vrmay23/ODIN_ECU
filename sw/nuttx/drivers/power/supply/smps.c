@@ -34,12 +34,12 @@
 #include <fcntl.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/fs/fs.h>
 #include <nuttx/power/smps.h>
-
+#include <nuttx/mutex.h>
 #include <nuttx/irq.h>
 
 /****************************************************************************
@@ -116,6 +116,7 @@ static int smps_open(FAR struct file *filep)
               /* Yes.. perform one time hardware initialization. */
 
               irqstate_t flags = enter_critical_section();
+
               ret = dev->ops->setup(dev);
               if (ret == OK)
                 {
@@ -126,12 +127,16 @@ static int smps_open(FAR struct file *filep)
 
               leave_critical_section(flags);
             }
+          else
+            {
+              dev->ocount = tmp;
+            }
         }
 
       nxmutex_unlock(&dev->closelock);
     }
 
-  return OK;
+  return ret;
 }
 
 /****************************************************************************
@@ -511,7 +516,7 @@ int smps_register(FAR const char *path, FAR struct smps_dev_s *dev,
 
   /* Register the SMPS character driver */
 
-  ret = register_driver(path, &g_smps_fops, 0666, dev);
+  ret = register_driver(path, &g_smps_fops, 0600, dev);
   if (ret < 0)
     {
       nxmutex_destroy(&dev->closelock);

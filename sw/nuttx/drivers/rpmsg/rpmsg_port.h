@@ -29,17 +29,18 @@
 
 #include <stdbool.h>
 
-#include <nuttx/atomic.h>
-
 #include <nuttx/list.h>
 #include <nuttx/spinlock.h>
 #include <nuttx/semaphore.h>
-#include <nuttx/rpmsg/rpmsg.h>
 #include <nuttx/rpmsg/rpmsg_port.h>
+
+#include "rpmsg.h"
 
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
+
+#define rpmsgvbs                rpmsgerr
 
 #define RPMSG_PORT_DROP_TXQ     0x01
 #define RPMSG_PORT_DROP_RXQ     0x02
@@ -68,34 +69,43 @@ struct rpmsg_port_list_s
   struct list_node head;          /* List head */
 };
 
-struct rpmsg_port_queue_s
+struct rpmsg_port_node_s
 {
-  /* Indicate buffers current queue managed is dynamic alloced */
-
-  bool                     alloced;
-
-  /* Buffer array's base address of current queue managed */
-
-  FAR void                 *buf;
-
-  /* Node related to buffer for buffer management */
-
-  FAR struct list_node     *node;
-
-  /* Length of buffers current queue managed */
-
-  uint16_t                 len;
-
-  /* Free list of buffers which have not been occupied data yet */
-
-  struct rpmsg_port_list_s free;
-
-  /* Ready list of buffers which have been occupied data already */
-
-  struct rpmsg_port_list_s ready;
+  struct list_node node;          /* List node for free/ready/retx queue */
 };
 
 struct rpmsg_port_s;
+
+struct rpmsg_port_queue_s
+{
+  /* Pointer to the rpmsg port handler */
+
+  FAR struct rpmsg_port_s      *port;
+
+  /* Indicate buffers current queue managed is dynamic alloced */
+
+  bool                         alloced;
+
+  /* Buffer array's base address of current queue managed */
+
+  FAR void                     *buf;
+
+  /* Node related to buffer for buffer management */
+
+  FAR struct rpmsg_port_node_s *node;
+
+  /* Length of buffers current queue managed */
+
+  uint16_t                     len;
+
+  /* Free list of buffers which have not been occupied data yet */
+
+  struct rpmsg_port_list_s     free;
+
+  /* Ready list of buffers which have been occupied data already */
+
+  struct rpmsg_port_list_s     ready;
+};
 
 typedef void (*rpmsg_port_rx_cb_t)(FAR struct rpmsg_port_s *port,
                                    FAR struct rpmsg_port_header_s *hdr);
@@ -110,12 +120,21 @@ struct rpmsg_port_ops_s
 
   CODE void (*notify_rx_free)(FAR struct rpmsg_port_s *port);
 
+  /* Notify driver there is no available buffer */
+
+  CODE int (*notify_queue_noavail)(FAR struct rpmsg_port_s *port,
+                                   FAR struct rpmsg_port_queue_s *queue);
+
   /* Register callback function which should be invoked when there is
    * date received to the rx queue by driver
    */
 
   CODE void (*register_callback)(FAR struct rpmsg_port_s *port,
                                  rpmsg_port_rx_cb_t callback);
+
+  /* Dump the transport debug information */
+
+  CODE void (*dump)(FAR struct rpmsg_port_s *port, bool verbose);
 };
 
 struct rpmsg_port_s
@@ -125,16 +144,6 @@ struct rpmsg_port_s
   struct rpmsg_port_queue_s         txq;    /* Port tx queue */
   struct rpmsg_port_queue_s         rxq;    /* Port rx queue */
 
-  char                              local_cpuname[RPMSG_NAME_SIZE];
-
-  /* Remote cpu name of this port connected to */
-
-  char                              cpuname[RPMSG_NAME_SIZE];
-
-  /* Remote cpu status */
-
-  atomic_t                          signals;
-
   /* Ops need implemented by drivers under port layer */
 
   const FAR struct rpmsg_port_ops_s *ops;
@@ -142,11 +151,8 @@ struct rpmsg_port_s
 
 #ifndef __ASSEMBLY__
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -249,7 +255,13 @@ void rpmsg_port_queue_add_buffer(FAR struct rpmsg_port_queue_s *queue,
 static inline_function
 uint16_t rpmsg_port_queue_navail(FAR struct rpmsg_port_queue_s *queue)
 {
-  return atomic_read(&queue->free.num);
+  irqstate_t flags;
+  uint16_t num;
+
+  flags = spin_lock_irqsave(&queue->free.lock);
+  num = queue->free.num;
+  spin_unlock_irqrestore(&queue->free.lock, flags);
+  return num;
 }
 
 /****************************************************************************
@@ -269,8 +281,22 @@ uint16_t rpmsg_port_queue_navail(FAR struct rpmsg_port_queue_s *queue)
 static inline_function
 uint16_t rpmsg_port_queue_nused(FAR struct rpmsg_port_queue_s *queue)
 {
-  return atomic_read(&queue->ready.num);
+  irqstate_t flags;
+  uint16_t num;
+
+  flags = spin_lock_irqsave(&queue->ready.lock);
+  num = queue->ready.num;
+  spin_unlock_irqrestore(&queue->ready.lock, flags);
+  return num;
 }
+
+/****************************************************************************
+ * Name: rpmsg_port_update_timestamp
+ ****************************************************************************/
+
+void rpmsg_port_update_timestamp(FAR struct rpmsg_port_queue_s *queue,
+                                 FAR struct rpmsg_port_header_s *hdr,
+                                 bool tx);
 
 /****************************************************************************
  * Name: rpmsg_port_drop_packets
@@ -350,7 +376,6 @@ int rpmsg_port_register(FAR struct rpmsg_port_s *port,
 
 void rpmsg_port_unregister(FAR struct rpmsg_port_s *port);
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

@@ -34,14 +34,24 @@
 #include <stdint.h>
 
 #include "arm_internal.h"
+#include "mpu.h"
 #include "stm32.h"
 
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define STM32H5_ICACHE_INTERRUPT  (defined(CONFIG_STM32H5_ICACHE_INV_INT) ||\
-                                   defined(CONFIG_STM32H5_ICACHE_ERR_INT))
+#define STM32_ICACHE_INTERRUPT  (defined(CONFIG_STM32_ICACHE_INV_INT) ||\
+                                   defined(CONFIG_STM32_ICACHE_ERR_INT))
+
+/* The OTP (0x08fff000), read-only (0x08fff800, UID) and EDATA
+ * (0x09000000-0x09017fff) flash areas only accept 16/32-bit accesses
+ * (RM0481 Table 77) and must be mapped non-cacheable (RM0481 7.3.2).  They
+ * are contiguous, so one MPU region covers them.
+ */
+
+#define STM32_ICACHE_NC_BASE      0x08fff000
+#define STM32_ICACHE_NC_END       0x09018000
 
 /****************************************************************************
  * Private Types
@@ -82,51 +92,51 @@ static struct stm32_icache_s icache1 =
   .lock                = SP_UNLOCKED,
 };
 
-#ifdef CONFIG_STM32H5_ICACHE_REGION0
+#ifdef CONFIG_STM32_ICACHE_REGION0
 static struct stm32_icache_region region0 =
 {
   .num = 0,
-  .baseaddr = CONFIG_STM32H5_ICACHE_REGION0_BADDR,
-  .rsize = CONFIG_STM32H5_ICACHE_REGION0_RSIZE,
-  .remapaddr = CONFIG_STM32H5_ICACHE_REGION0_REMAPADDR,
-  .mstsel = CONFIG_STM32H5_ICACHE_REGION0_MSTSEL,
-  .hburst = CONFIG_STM32H5_ICACHE_REGION0_HBURST,
+  .baseaddr = CONFIG_STM32_ICACHE_REGION0_BADDR,
+  .rsize = CONFIG_STM32_ICACHE_REGION0_RSIZE,
+  .remapaddr = CONFIG_STM32_ICACHE_REGION0_REMAPADDR,
+  .mstsel = CONFIG_STM32_ICACHE_REGION0_MSTSEL,
+  .hburst = CONFIG_STM32_ICACHE_REGION0_HBURST,
 };
 #endif
 
-#ifdef CONFIG_STM32H5_ICACHE_REGION1
+#ifdef CONFIG_STM32_ICACHE_REGION1
 static struct stm32_icache_region region1 =
 {
   .num = 1,
-  .baseaddr = CONFIG_STM32H5_ICACHE_REGION1_BADDR,
-  .rsize = CONFIG_STM32H5_ICACHE_REGION1_RSIZE,
-  .remapaddr = CONFIG_STM32H5_ICACHE_REGION1_REMAPADDR,
-  .mstsel = CONFIG_STM32H5_ICACHE_REGION1_MSTSEL,
-  .hburst = CONFIG_STM32H5_ICACHE_REGION1_HBURST,
+  .baseaddr = CONFIG_STM32_ICACHE_REGION1_BADDR,
+  .rsize = CONFIG_STM32_ICACHE_REGION1_RSIZE,
+  .remapaddr = CONFIG_STM32_ICACHE_REGION1_REMAPADDR,
+  .mstsel = CONFIG_STM32_ICACHE_REGION1_MSTSEL,
+  .hburst = CONFIG_STM32_ICACHE_REGION1_HBURST,
 };
 #endif
 
-#ifdef CONFIG_STM32H5_ICACHE_REGION2
+#ifdef CONFIG_STM32_ICACHE_REGION2
 static struct stm32_icache_region region2 =
 {
   .num = 2,
-  .baseaddr = CONFIG_STM32H5_ICACHE_REGION2_BADDR,
-  .rsize = CONFIG_STM32H5_ICACHE_REGION2_RSIZE,
-  .remapaddr = CONFIG_STM32H5_ICACHE_REGION2_REMAPADDR,
-  .mstsel = CONFIG_STM32H5_ICACHE_REGION2_MSTSEL,
-  .hburst = CONFIG_STM32H5_ICACHE_REGION2_HBURST,
+  .baseaddr = CONFIG_STM32_ICACHE_REGION2_BADDR,
+  .rsize = CONFIG_STM32_ICACHE_REGION2_RSIZE,
+  .remapaddr = CONFIG_STM32_ICACHE_REGION2_REMAPADDR,
+  .mstsel = CONFIG_STM32_ICACHE_REGION2_MSTSEL,
+  .hburst = CONFIG_STM32_ICACHE_REGION2_HBURST,
 };
 #endif
 
-#ifdef CONFIG_STM32H5_ICACHE_REGION3
+#ifdef CONFIG_STM32_ICACHE_REGION3
 static struct stm32_icache_region region3 =
 {
   .num = 3,
-  .baseaddr = CONFIG_STM32H5_ICACHE_REGION3_BADDR,
-  .rsize = CONFIG_STM32H5_ICACHE_REGION3_RSIZE,
-  .remapaddr = CONFIG_STM32H5_ICACHE_REGION3_REMAPADDR,
-  .mstsel = CONFIG_STM32H5_ICACHE_REGION3_MSTSEL,
-  .hburst = CONFIG_STM32H5_ICACHE_REGION3_HBURST,
+  .baseaddr = CONFIG_STM32_ICACHE_REGION3_BADDR,
+  .rsize = CONFIG_STM32_ICACHE_REGION3_RSIZE,
+  .remapaddr = CONFIG_STM32_ICACHE_REGION3_REMAPADDR,
+  .mstsel = CONFIG_STM32_ICACHE_REGION3_MSTSEL,
+  .hburst = CONFIG_STM32_ICACHE_REGION3_HBURST,
 };
 #endif
 
@@ -180,6 +190,7 @@ static inline void stm32_icache_set_ier(uint32_t ier)
 static inline void stm32_icache_reset_hmon(void)
 {
   uint32_t regval;
+
   regval = getreg32(STM32_ICACHE_CR);
   regval |= ICACHE_CR_HITMRST;
   putreg32(regval, STM32_ICACHE_CR);
@@ -190,6 +201,7 @@ static inline void stm32_icache_reset_hmon(void)
 static inline void stm32_icache_reset_mmon(void)
 {
   uint32_t regval;
+
   regval = getreg32(STM32_ICACHE_CR);
   regval |= ICACHE_CR_MISSMRST;
   putreg32(regval, STM32_ICACHE_CR);
@@ -200,6 +212,7 @@ static inline void stm32_icache_reset_mmon(void)
 static inline void stm32_icache_enable_monitors(void)
 {
   uint32_t regval;
+
   regval = getreg32(STM32_ICACHE_CR);
   regval |= (ICACHE_CR_MISSMEN | ICACHE_CR_HITMEN);
   putreg32(regval, STM32_ICACHE_CR);
@@ -208,11 +221,16 @@ static inline void stm32_icache_enable_monitors(void)
 static inline void stm32_icache_disable_monitors(void)
 {
   uint32_t regval;
+
   regval = getreg32(STM32_ICACHE_CR);
   regval &= ~(ICACHE_CR_MISSMEN | ICACHE_CR_HITMEN);
   putreg32(regval, STM32_ICACHE_CR);
 }
 
+#if defined(CONFIG_STM32_ICACHE_REGION0) || \
+    defined(CONFIG_STM32_ICACHE_REGION1) || \
+    defined(CONFIG_STM32_ICACHE_REGION2) || \
+    defined(CONFIG_STM32_ICACHE_REGION3)
 static void stm32_icache_setup_region(struct stm32_icache_region region)
 {
   uint32_t regval = 0;
@@ -228,14 +246,55 @@ static void stm32_icache_setup_region(struct stm32_icache_region region)
 
   putreg32(regval, STM32_ICACHE_CRR(region.num));
 }
+#endif
+
+static bool stm32_icache_wait_invalidate(void)
+{
+  uint32_t timeout = STM32_ICACHE_BUSY_TIMEOUT;
+
+  /* Wait for a running invalidate (after reset, CACHEINV or EN=0) to end;
+   * the ICACHE should not be enabled before (RM0481 8.4.5).  Returns false
+   * on timeout.
+   */
+
+  while ((getreg32(STM32_ICACHE_SR) & ICACHE_SR_BUSYF) != 0)
+    {
+      if (--timeout == 0)
+        {
+          return false;
+        }
+    }
+
+  return true;
+}
+
+static void stm32_icache_mpu_setup(void)
+{
+  /* Non-cacheable, execute-never.  stm32_mpuinitialize() enabled the MPU. */
+
+  DEBUGASSERT((getreg32(MPU_CTRL) & MPU_CTRL_ENABLE) != 0);
+
+  mpu_configure_region(STM32_ICACHE_NC_BASE,
+                       STM32_ICACHE_NC_END - STM32_ICACHE_NC_BASE,
+                       MPU_RBAR_XN | MPU_RBAR_AP_RWRW | MPU_RBAR_SH_NO,
+                       MPU_RLAR_NONCACHEABLE);
+}
 
 void stm32_icache_initialize(void)
 {
+#ifdef CONFIG_STM32_ICACHE_DIRECT
   uint32_t regval;
+#endif
+
+  /* The flash areas that cannot be cached must be excluded before the
+   * ICACHE is enabled.
+   */
+
+  stm32_icache_mpu_setup();
 
   /* Set associativity */
 
-#ifdef CONFIG_STM32H5_ICACHE_DIRECT
+#ifdef CONFIG_STM32_ICACHE_DIRECT
   regval = getreg32(STM32_ICACHE_CR);
   regval &= ~(ICACHE_CR_WAYSEL);
   putreg32(regval, STM32_ICACHE_CR);
@@ -246,27 +305,27 @@ void stm32_icache_initialize(void)
  * Reset Monitors on Initialization
  */
 
-#ifdef CONFIG_STM32H5_ICACHE_MONITOR_EN
+#ifdef CONFIG_STM32_ICACHE_MONITOR_EN
   stm32_icache_enable_monitors();
   stm32_icache_reset_monitors();
 #endif
 
   /* Set up region configuration registers */
 
-#ifdef CONFIG_STM32H5_ICACHE_REGION0
+#ifdef CONFIG_STM32_ICACHE_REGION0
   stm32_icache_setup_region(region0);
 #endif
-#ifdef CONFIG_STM32H5_ICACHE_REGION1
+#ifdef CONFIG_STM32_ICACHE_REGION1
   stm32_icache_setup_region(region1);
 #endif
-#ifdef CONFIG_STM32H5_ICACHE_REGION2
+#ifdef CONFIG_STM32_ICACHE_REGION2
   stm32_icache_setup_region(region2);
 #endif
-#ifdef CONFIG_STM32H5_ICACHE_REGION3
+#ifdef CONFIG_STM32_ICACHE_REGION3
   stm32_icache_setup_region(region3);
 #endif
 
-#if STM32H5_ICACHE_INTERRUPT 
+#if STM32_ICACHE_INTERRUPT
   /* Attach ISR */
 
   int ret;
@@ -277,14 +336,14 @@ void stm32_icache_initialize(void)
 
   if (ret == OK)
     {
-      regval = 0;
-#  ifdef CONFIG_STM32H5_ICACHE_INV_INT
-      regval |= ICACHE_IER_BSYENDIE;
+      uint32_t ier = 0;
+#  ifdef CONFIG_STM32_ICACHE_INV_INT
+      ier |= ICACHE_IER_BSYENDIE;
 #  endif
-#  ifdef CONFIG_STM32H5_ICACHE_ERR_INT
-      regval |= ICACHE_IER_ERRIE;
+#  ifdef CONFIG_STM32_ICACHE_ERR_INT
+      ier |= ICACHE_IER_ERRIE;
 #  endif
-      stm32_icache_set_ier(regval);
+      stm32_icache_set_ier(ier);
 
       up_enable_irq(STM32_IRQ_ICACHE);
     }
@@ -298,6 +357,7 @@ void stm32_icache_initialize(void)
 void stm32_icache_reset_monitors(void)
 {
   uint32_t regval;
+
   regval = getreg32(STM32_ICACHE_CR);
   regval |= (ICACHE_CR_MISSMRST | ICACHE_CR_HITMRST);
   putreg32(regval, STM32_ICACHE_CR);
@@ -318,19 +378,47 @@ size_t stm32_get_icache_size(void)
 void stm32_disable_icache(void)
 {
   uint32_t regval;
+
   regval = getreg32(STM32_ICACHE_CR);
   regval &= ~(ICACHE_CR_EN);
   putreg32(regval, STM32_ICACHE_CR);
+
+  /* Disabling the ICACHE starts a full invalidate, wait for it to finish.
+   * The ICACHE is disabled whether or not the wait times out, so there is
+   * nothing to report: stm32_enable_icache() waits again before enabling.
+   */
+
+  stm32_icache_wait_invalidate();
+  putreg32(ICACHE_FCR_CBSYENDF | ICACHE_FCR_CERRF, STM32_ICACHE_FCR);
 }
 
-void stm32_enable_icache(void)
+bool stm32_icache_enabled(void)
+{
+  return (getreg32(STM32_ICACHE_CR) & ICACHE_CR_EN) != 0;
+}
+
+int stm32_enable_icache(void)
 {
   uint32_t regval;
 
   if (icache1.initialized != true)
     {
+      /* A bootloader may have left the ICACHE enabled.  Disable it, which
+       * also invalidates it: WAYSEL and the region registers can only be
+       * written while EN=0 (RM0481 8.4.4, 8.4.7).
+       */
+
+      stm32_disable_icache();
+
       stm32_icache_initialize();
       icache1.initialized = true;
+    }
+
+  /* If the invalidate times out, leave the ICACHE disabled */
+
+  if (!stm32_icache_wait_invalidate())
+    {
+      return -ETIMEDOUT;
     }
 
   /* Enable the ICACHE */
@@ -338,6 +426,7 @@ void stm32_enable_icache(void)
   regval = getreg32(STM32_ICACHE_CR);
   regval |= ICACHE_CR_EN;
   putreg32(regval, STM32_ICACHE_CR);
+  return OK;
 }
 
 void stm32_invalidate_icache(void)
@@ -358,7 +447,7 @@ void stm32_invalidate_icache(void)
   regval |= ICACHE_CR_CACHEINV;
   putreg32(regval, STM32_ICACHE_CR);
 
-#if defined(CONFIG_STM32H5_ICACHE_INV_INT)
+#if defined(CONFIG_STM32_ICACHE_INV_INT)
   stm32_icache_invf_interrupt();
 #else
   stm32_icache_invf_poll();

@@ -49,7 +49,7 @@
  *   worker thread.
  * CONFIG_CS43L22_BUFFER_SIZE - Preferred buffer size
  * CONFIG_CS43L22_NUM_BUFFERS - Preferred number of buffers
- * CONFIG_CS43L22_WORKER_STACKSIZE - Stack size to use when creating the the
+ * CONFIG_CS43L22_WORKER_STACKSIZE - Stack size to use when creating the
  *   CS43L22 worker thread.
  * CONFIG_CS43L22_REGDUMP - Enable logic to dump all CS43L22 registers to
  *   the SYSLOG device.
@@ -172,11 +172,8 @@ struct cs43l22_lower_s
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -258,7 +255,6 @@ void cs43l22_clock_analysis(FAR struct audio_lowerhalf_s *dev,
 #  define cs43l22_clock_analysis(d,m)
 #endif
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

@@ -30,7 +30,7 @@
 
 #include <stdint.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -95,6 +95,8 @@ static void cpu1_boot(void)
 
   arm_initialize_stack();
 #endif
+
+  arm_color_intstack();
 
   if (cpu == 1)
     {

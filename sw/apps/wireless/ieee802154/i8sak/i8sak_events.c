@@ -32,6 +32,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <errno.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <net/if.h>
 #include <nuttx/fs/ioctl.h>
@@ -50,11 +51,28 @@
  * Private Functions
  ****************************************************************************/
 
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
 /****************************************************************************
- * Name : i8sak_eventthread
+ * Name: i8sak_eventthread_wakeup
  *
- * Description :
+ * Description:
+ *   An empty handler for SIGINT.  i8sak_eventlistener_stop() sends SIGINT
+ *   to break the event thread out of MAC802154IOC_GET_EVENT; an ignored
+ *   signal does not interrupt it.
+ *
+ ****************************************************************************/
+
+static void i8sak_eventthread_wakeup(int signo)
+{
+}
+#endif
+
+/****************************************************************************
+ * Name: i8sak_eventthread
+ *
+ * Description:
  *   Listen for events from the MAC layer
+ *
  ****************************************************************************/
 
 static pthread_addr_t i8sak_eventthread(pthread_addr_t arg)
@@ -67,6 +85,13 @@ static pthread_addr_t i8sak_eventthread(pthread_addr_t arg)
   FAR struct i8sak_eventreceiver_s *receiver;
   FAR struct ieee802154_primitive_s *primitive = NULL;
   int ret = OK;
+
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+  pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL);
+#elif defined(CONFIG_ENABLE_ALL_SIGNALS)
+  signal(SIGINT, i8sak_eventthread_wakeup);
+#endif
 
   if (i8sak->mode == I8SAK_MODE_CHAR)
     {
@@ -86,6 +111,9 @@ static pthread_addr_t i8sak_eventthread(pthread_addr_t arg)
 
   while (i8sak->eventlistener_run)
     {
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+      pthread_testcancel();
+#endif
       if (i8sak->mode == I8SAK_MODE_CHAR)
         {
           ret = ioctl(i8sak->fd, MAC802154IOC_GET_EVENT,
@@ -256,7 +284,13 @@ int i8sak_eventlistener_stop(FAR struct i8sak_s *i8sak)
   FAR void *value;
 
   i8sak->eventlistener_run = false;
-  pthread_kill(i8sak->eventlistener_threadid, 2);
+
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_cancel(i8sak->eventlistener_threadid);
+#else
+  pthread_kill(i8sak->eventlistener_threadid, SIGINT);
+#endif
+
   ret = pthread_join(i8sak->eventlistener_threadid, &value);
   if (ret != OK)
     {
@@ -394,6 +428,5 @@ int i8sak_eventlistener_removereceiver(FAR struct i8sak_s *i8sak,
     }
 
   sem_post(&i8sak->eventsem);
-  fprintf(stderr, "failed to remove receiver");
-  return ERROR;
+  return -ENOENT;
 }

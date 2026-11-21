@@ -33,61 +33,53 @@
 #include <sys/types.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <errno.h>
 #include <dirent.h>
 #include <sched.h>
+#include <unistd.h>
 
 #include <nuttx/kmalloc.h>
 #include <nuttx/sched.h>
 #include <nuttx/fs/fs.h>
-#include <nuttx/lib/lib.h>
-
-#include "fs_heap.h"
 
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define SETUP_SEARCH(d,p,n) \
-  do \
-    { \
-      (d)->path     = (p); \
-      (d)->node     = NULL; \
-      (d)->peer     = NULL; \
-      (d)->parent   = NULL; \
-      (d)->relpath  = NULL; \
-      (d)->buffer   = NULL; \
-      (d)->nofollow = (n); \
-    } \
-  while (0)
-
-#define RELEASE_SEARCH(d) \
-  do \
-    { \
-      if ((d)->buffer != NULL) \
-        { \
-          fs_heap_free((d)->buffer); \
-          (d)->buffer  = NULL; \
-        } \
-    } \
-  while (0)
-
 #if CONFIG_FS_BACKTRACE > 0
 #  define FS_ADD_BACKTRACE(fd) \
      do \
        { \
-          int n = sched_backtrace(_SCHED_GETTID(), \
-                                  (fd)->f_backtrace, \
-                                  CONFIG_FS_BACKTRACE, \
-                                  CONFIG_FS_BACKTRACE_SKIP); \
-          if (n < CONFIG_FS_BACKTRACE) \
+          FAR struct tcb_s *tcb = nxsched_get_tcb(nxsched_gettid()); \
+          if (tcb != NULL && tcb->group != NULL && \
+              (tcb->group->tg_flags & GROUP_FLAG_FD_BACKTRACE) != 0) \
             { \
-              (fd)->f_backtrace[n] = NULL; \
+              int n = sched_backtrace(tcb->pid, \
+                                      (fd)->f_backtrace, \
+                                      CONFIG_FS_BACKTRACE, \
+                                      CONFIG_FS_BACKTRACE_SKIP); \
+              if (n < CONFIG_FS_BACKTRACE) \
+                { \
+                  (fd)->f_backtrace[n] = NULL; \
+                } \
+            } \
+          else \
+            { \
+              (fd)->f_backtrace[0] = NULL; \
             } \
        } \
      while (0)
 #else
 #  define FS_ADD_BACKTRACE(fd)
 #endif
+
+#define INODE_NLINK_INC  (1u << 16) /* Increment link count */
+#define INODE_CREF_INC   (1u << 0)  /* Increment reference count */
+#define INODE_NLINK_SHIFT 16        /* Shift to get link count */
+#define INODE_GET_NLINK(i) \
+  ((atomic_read(&(i)->i_crefs) >> INODE_NLINK_SHIFT) + 1)
+
+#define INODE_HASH_INIT  2166136261u /* Start of inode_hash() */
 
 /****************************************************************************
  * Public Types
@@ -97,8 +89,6 @@
  *
  *  path     - INPUT:  Path of inode to find
  *             OUTPUT: Residual part of path not traversed
- *  node     - INPUT:  (not used)
- *             OUTPUT: On success, holds the pointer to the inode found.
  *  peer     - INPUT:  (not used)
  *             OUTPUT: The inode to the "left" of the inode found.
  *  parent   - INPUT:  (not used)
@@ -125,7 +115,6 @@
 struct inode_search_s
 {
   FAR const char *path;      /* Path of inode to find */
-  FAR struct inode *node;    /* Pointer to the inode found */
   FAR struct inode *peer;    /* Node to the "left" for the found inode */
   FAR struct inode *parent;  /* Node "above" the found inode */
   FAR const char *relpath;   /* Relative path into the mountpoint */
@@ -145,16 +134,12 @@ typedef int (*foreach_inode_t)(FAR struct inode *inode,
  * Public Data
  ****************************************************************************/
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
-EXTERN FAR struct inode *g_root_inode;
+extern FAR struct inode *g_root_inode;
 
 /****************************************************************************
  * Public Function Prototypes
@@ -230,12 +215,41 @@ void inode_runlock(void);
  *   If a soft link is encountered that is not the terminal node in the path,
  *   that link WILL be deferenced unconditionally.
  *
+ * Input Parameters:
+ *   desc  - Search descriptor initialized with inode_search_setup()
+ *   inode - OUTPUT: The found inode.  May be NULL if the caller only
+ *           cares about existence (e.g. inode_reserve).
+ *
  * Assumptions:
- *   The caller holds the g_inode_sem semaphore
+ *   The caller holds the inode tree lock (inode_lock() or inode_rlock())
+ *   The descriptor was initialized with inode_search_setup()
  *
  ****************************************************************************/
 
-int inode_search(FAR struct inode_search_s *desc);
+int inode_search(FAR struct inode_search_s *desc, FAR struct inode **inode);
+
+/****************************************************************************
+ * Name: inode_search_setup
+ *
+ * Description:
+ *   Initialize a search descriptor and make 'path' host-absolute: join
+ *   $PWD if it is relative, prepend the chroot jail if one is installed,
+ *   and canonicalize "." / "..".
+ *
+ ****************************************************************************/
+
+int inode_search_setup(FAR struct inode_search_s *desc,
+                       FAR const char *path, bool nofollow);
+
+/****************************************************************************
+ * Name: inode_search_release
+ *
+ * Description:
+ *   Release any buffer allocated by inode_search_setup().
+ *
+ ****************************************************************************/
+
+void inode_search_release(FAR struct inode_search_s *desc);
 
 /****************************************************************************
  * Name: inode_find
@@ -247,9 +261,13 @@ int inode_search(FAR struct inode_search_s *desc);
  *   difference between inode_find() and inode_search is that inode_find()
  *   will lock the inode tree and increment the reference count on the inode.
  *
+ * Input Parameters:
+ *   desc  - Search descriptor initialized with inode_search_setup()
+ *   inode - OUTPUT: The found inode.  Must not be NULL.
+ *
  ****************************************************************************/
 
-int inode_find(FAR struct inode_search_s *desc);
+int inode_find(FAR struct inode_search_s *desc, FAR struct inode **inode);
 
 /****************************************************************************
  * Name: inode_stat
@@ -337,6 +355,17 @@ void inode_free(FAR struct inode *inode);
 const char *inode_nextname(FAR const char *name);
 
 /****************************************************************************
+ * Name: inode_basename
+ *
+ * Description:
+ *   Given a path with node names separated by '/', return name of last
+ *   segment in the path.
+ *
+ ****************************************************************************/
+
+FAR const char *inode_basename(FAR const char *name);
+
+/****************************************************************************
  * Name: inode_root_reserve
  *
  * Description:
@@ -365,6 +394,7 @@ void inode_root_reserve(void);
  *
  *   EINVAL - 'path' is invalid for this operation
  *   EEXIST - An inode already exists at 'path'
+ *   EACCES - Caller lacks permission on the parent directory
  *   ENOMEM - Failed to allocate in-memory resources for the operation
  *
  ****************************************************************************/
@@ -380,6 +410,10 @@ int inode_reserve(FAR const char *path,
  *   path refers to and free all resources related to the inode.  If the
  *   inode is in-use, then it will be unlinked, but will not be freed until
  *   the last reference to the inode is released.
+ *
+ * Returned Value:
+ *   Zero (OK) on success; a negated errno value on failure, including
+ *   -EACCES if the caller lacks write permission on the parent directory.
  *
  * Assumptions/Limitations:
  *   The caller must hold the inode semaphore
@@ -409,6 +443,76 @@ void inode_addref(FAR struct inode *inode);
 
 void inode_release(FAR struct inode *inode);
 
+/* Caller already holds the inode tree lock (inode_lock/inode_rlock). */
+
+#define INODE_CHECK_LOCKED  (1 << 0)
+
+/* The access that a path needs on the inode from inode_find(): X_OK on a
+ * mountpoint to go into the volume, nothing on the last path component.
+ */
+
+#define INODE_PATH_AMODE(desc) (*(desc)->relpath != '\0' ? X_OK : 0)
+
+/****************************************************************************
+ * Name: inode_checkperm
+ *
+ * Description:
+ *   Check 'inode' for 'amode' access against stored owner/group/mode
+ *   (pseudoFS nodes and mountpoint inodes used as traverse gates).
+ *   Empty macros when CONFIG_FS_PERMISSION is disabled (zero cost).
+ *
+ ****************************************************************************/
+
+/****************************************************************************
+ * Name: inode_checkpathperm
+ *
+ * Description:
+ *   Enforce directory search (X_OK) on the path leading to 'inode', and
+ *   optionally check 'amode' on 'inode' itself.  Requires X_OK on every
+ *   ancestor.  If 'amode' is non-zero, also requires that access on 'inode':
+ *   use INODE_PATH_AMODE() when 'inode' comes from inode_find().
+ *
+ *   Takes the inode tree read lock unless INODE_CHECK_LOCKED is set in
+ *   'flags' (caller already holds inode_lock/inode_rlock).
+ *   Empty macros when CONFIG_FS_PERMISSION is disabled (zero cost).
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_FS_PERMISSION
+int inode_checkperm(FAR struct inode *inode, int amode);
+int inode_checkpathperm(FAR struct inode *inode, int amode, int flags);
+#else
+#  define inode_checkperm(inode, amode)             0
+#  define inode_checkpathperm(inode, amode, flags)  0
+#  define fs_open_amode(oflags)                     0
+#endif
+
+/****************************************************************************
+ * Name: inode_checkopenperm
+ *
+ * Description:
+ *   Validate open access to 'inode' for 'oflags'.  Checks driver operation
+ *   support, then mode bits for non-mountpoint inodes.  Mountpoints skip
+ *   open-mode checks here; callers must use inode_checkpathperm() so
+ *   parent / mountgates still require X_OK to traverse.
+ *
+ * Input Parameters:
+ *   inode  - The inode to check
+ *   oflags - Open flags (O_RDONLY / O_WRONLY / O_RDWR)
+ *
+ * Returned Value:
+ *   Zero (OK) on success, or a negated errno on failure.
+ *
+ ****************************************************************************/
+
+int inode_checkopenperm(FAR struct inode *inode, int oflags);
+
+#ifdef CONFIG_FS_PERMISSION
+int fs_checkmode(uid_t owner, gid_t group, mode_t mode, int amode);
+int fs_open_amode(int oflags);
+int fs_checkopenperm(uid_t owner, gid_t group, mode_t mode, int oflags);
+#endif
+
 /****************************************************************************
  * Name: foreach_inode
  *
@@ -428,6 +532,28 @@ void inode_release(FAR struct inode *inode);
 int foreach_inode(foreach_inode_t handler, FAR void *arg);
 
 /****************************************************************************
+ * Name: inode_hash
+ *
+ * Description:
+ *   Add a string to a 32-bit FNV-1a hash that starts at INODE_HASH_INIT.
+ *   A file system that has no file serial numbers makes them from the hash
+ *   of a path.  The result is never 0: programs skip a directory entry
+ *   with d_ino 0.
+ *
+ ****************************************************************************/
+
+static inline uint32_t inode_hash(uint32_t hash, FAR const char *str)
+{
+  while (*str != '\0')
+    {
+      hash ^= *str++ & 0xff;
+      hash *= 16777619u;
+    }
+
+  return hash != 0 ? hash : 1;
+}
+
+/****************************************************************************
  * Name: dir_allocate
  *
  * Description:
@@ -435,7 +561,33 @@ int foreach_inode(foreach_inode_t handler, FAR void *arg);
  *
  ****************************************************************************/
 
+#ifdef CONFIG_DISABLE_DIRECTORY_OPERATIONS
+static inline int dir_allocate(FAR struct file *filep,
+                               FAR const char *relpath)
+{
+  return -ENOSYS;
+}
+#else
 int dir_allocate(FAR struct file *filep, FAR const char *relpath);
+#endif
+
+/****************************************************************************
+ * Name: dir_fstat
+ *
+ * Description:
+ *   fstat() of a directory opened with open().  Returns -ENOTTY if filep
+ *   is not such a directory.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_DISABLE_DIRECTORY_OPERATIONS
+static inline int dir_fstat(FAR struct file *filep, FAR struct stat *buf)
+{
+  return -ENOTTY;
+}
+#else
+int dir_fstat(FAR struct file *filep, FAR struct stat *buf);
+#endif
 
 /****************************************************************************
  * Name: pseudofile_create
@@ -463,7 +615,6 @@ int pseudofile_create(FAR struct inode **node, FAR const char *path,
 bool inode_is_pseudofile(FAR struct inode *inode);
 #endif
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

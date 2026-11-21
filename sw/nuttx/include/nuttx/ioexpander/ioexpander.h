@@ -83,7 +83,11 @@
 #define IOEXPANDER_WAKEUP_DISABLE     0  /* Do not cfg the pin as wake up source */
 #define IOEXPANDER_WAKEUP_ENABLE      1  /* Cfg the pin as wake up source */
 #define IOEXPANDER_OPTION_SETDEBOUNCE 6  /* Configure debounce duration */
+#  define IOEXPANDER_DEBOUNCE_DISABLE 0  /* Disable debounce */
+#  define IOEXPANDER_DEBOUNCE_ENABLE  1  /* Enable debounce */
 #define IOEXPANDER_OPTION_SETMASK     7  /* Mask the interrupter */
+#  define IOEXPANDER_MASK_DISABLE     0  /* Unmask the interrupter */
+#  define IOEXPANDER_MASK_ENABLE      1  /* Mask the interrupter */
 
 /* Access macros ************************************************************/
 
@@ -185,6 +189,26 @@
 
 #define IOEXP_READBUF(dev,pin,valptr) ((dev)->ops->ioe_readbuf(dev,pin,valptr))
 
+/****************************************************************************
+ * Name: IOEXP_TOGGLE
+ *
+ * Description:
+ *   Atomically toggle a pin and return the new level. Optional.
+ *   If the lower half does not support this, -ENOTSUP is returned.
+ *
+ * Input Parameters:
+ *   dev    - Device-specific state data
+ *   pin    - The index of the pin to toggle
+ *   valptr - Pointer to a buffer where the new level is stored.
+ *
+ * Returned Value:
+ *   0 on success, else a negative error code
+ *
+ ****************************************************************************/
+
+#define IOEXP_TOGGLE(dev,pin,valptr) \
+  ((dev)->ops->ioe_toggle ? (dev)->ops->ioe_toggle(dev,pin,valptr) : -ENOTSUP)
+
 #ifdef CONFIG_IOEXPANDER_MULTIPIN
 
 /****************************************************************************
@@ -248,6 +272,28 @@
                           ((dev)->ops->ioe_multireadbuf(dev,pins,vals,count))
 
 #endif /* CONFIG_IOEXPANDER_MULTIPIN */
+
+#ifdef CONFIG_IOEXPANDER_PWM
+
+/****************************************************************************
+ * Name: IOEXP_SETPWM
+ *
+ * Description:
+ *   Set the pin PWM duty cycle. Optional.
+ *
+ * Input Parameters:
+ *   dev  - Device-specific state data
+ *   pin  - The index of the pin to alter in this call
+ *   duty - The duty cycle, where 0 is off and 0xffff is fully on
+ *
+ * Returned Value:
+ *   0 on success, else a negative error code
+ *
+ ****************************************************************************/
+
+#define IOEXP_SETPWM(dev,pin,duty) ((dev)->ops->ioe_setpwm(dev,pin,duty))
+
+#endif /* CONFIG_IOEXPANDER_PWM */
 
 /****************************************************************************
  * Name: IOEP_ATTACH
@@ -354,6 +400,12 @@ struct ioexpander_ops_s
                                ioe_callback_t callback, FAR void *arg);
   CODE int (*ioe_detach)(FAR struct ioexpander_dev_s *dev, FAR void *handle);
 #endif
+#ifdef CONFIG_IOEXPANDER_PWM
+  CODE int (*ioe_setpwm)(FAR struct ioexpander_dev_s *dev, uint8_t pin,
+                         uint16_t duty);
+#endif
+  CODE int (*ioe_toggle)(FAR struct ioexpander_dev_s *dev, uint8_t pin,
+                         FAR bool *value);
 };
 
 struct ioexpander_dev_s

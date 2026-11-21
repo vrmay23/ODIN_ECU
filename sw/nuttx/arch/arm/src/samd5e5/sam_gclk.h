@@ -75,13 +75,9 @@ struct sam_gclk_config_s
  * Public Data
  ****************************************************************************/
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -152,7 +148,7 @@ void sam_gclk_chan_disable(uint8_t channel);
  *   channel - Index of the GCLK channel to be checked
  *
  * Returned Value:
- *   True if the the wrtlock bit is set in the channel's PCHCTRL register.
+ *   True if the wrtlock bit is set in the channel's PCHCTRL register.
  *
  ****************************************************************************/
 
@@ -174,7 +170,6 @@ static inline bool sam_gclk_chan_locked(uint8_t channel)
   return (regval & GCLK_PCHCTRL_WRTLOCK) != 0;
 }
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

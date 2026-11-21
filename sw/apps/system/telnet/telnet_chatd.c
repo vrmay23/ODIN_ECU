@@ -40,7 +40,7 @@
 /* Leveraged from libtelnet, https://github.com/seanmiddleditch/libtelnet.
  * Modified and re-released under the BSD license.
  *
- * The original authors of libtelnet are listed below.  Per their licesne,
+ * The original authors of libtelnet are listed below.  Per their license,
  * "The author or authors of this code dedicate any and all copyright
  * interest in this code to the public domain. We make this dedication for
  * the benefit of the public at large and to the detriment of our heirs and
@@ -52,6 +52,7 @@
  *   (Also listed in the AUTHORS file are Jack Kelly <endgame.dos@gmail.com>
  *   and Katherine Flavel <kate@elide.org>)
  */
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
@@ -196,9 +197,9 @@ static void _send(int sock, const char *buffer, unsigned int size)
 
   while (size > 0)
     {
-      if ((ret = send(sock, buffer, size, 0)) == -1)
+      if ((ret = send(sock, buffer, size, MSG_NOSIGNAL)) == -1)
         {
-          if (errno != EINTR && errno != ECONNRESET)
+          if (errno != EINTR && errno != ECONNRESET && errno != EPIPE)
             {
               fprintf(stderr, "send() failed: %d\n", errno);
               cleanup_exit();
@@ -254,6 +255,12 @@ static void _online(const char *line, int overflow, void *ud)
       /* Keep name */
 
       user->name = strdup(line);
+      if (user->name == NULL)
+        {
+          telnet_printf(user->telnet, "Out of memory.\nEnter name: ");
+          return;
+        }
+
       telnet_printf(user->telnet, "Welcome, %s!\n", line);
       return;
     }
@@ -295,49 +302,49 @@ static void _event_handler(struct telnet_s *telnet,
 
   switch (ev->type)
     {
-    /* Data received */
+      /* Data received */
 
-    case TELNET_EV_DATA:
-      _input(user, ev->data.buffer, ev->data.size);
-      telnet_negotiate(telnet, TELNET_WONT, TELNET_TELOPT_ECHO);
-      telnet_negotiate(telnet, TELNET_WILL, TELNET_TELOPT_ECHO);
-      break;
+      case TELNET_EV_DATA:
+        _input(user, ev->data.buffer, ev->data.size);
+        telnet_negotiate(telnet, TELNET_WONT, TELNET_TELOPT_ECHO);
+        telnet_negotiate(telnet, TELNET_WILL, TELNET_TELOPT_ECHO);
+        break;
 
-    /* Data must be sent */
+      /* Data must be sent */
 
-    case TELNET_EV_SEND:
-      _send(user->sock, ev->data.buffer, ev->data.size);
-      break;
+      case TELNET_EV_SEND:
+        _send(user->sock, ev->data.buffer, ev->data.size);
+        break;
 
-    /* Enable compress2 if accepted by client */
+      /* Enable compress2 if accepted by client */
 
-    case TELNET_EV_DO:
-      if (ev->neg.telopt == TELNET_TELOPT_COMPRESS2)
-        {
-          telnet_begin_compress2(telnet);
-        }
-      break;
+      case TELNET_EV_DO:
+        if (ev->neg.telopt == TELNET_TELOPT_COMPRESS2)
+          {
+            telnet_begin_compress2(telnet);
+          }
+        break;
 
-    /* Error */
+      /* Error */
 
-    case TELNET_EV_ERROR:
-      close(user->sock);
-      user->sock = -1;
-      if (user->name != 0)
-        {
-          _message(user->name, "** HAS HAD AN ERROR **");
-          free(user->name);
-          user->name = 0;
-        }
+      case TELNET_EV_ERROR:
+        close(user->sock);
+        user->sock = -1;
+        if (user->name != 0)
+          {
+            _message(user->name, "** HAS HAD AN ERROR **");
+            free(user->name);
+            user->name = 0;
+          }
 
-      telnet_free(user->telnet);
-      break;
+        telnet_free(user->telnet);
+        break;
 
-    default:
+      default:
 
-      /* Ignore */
+        /* Ignore */
 
-      break;
+        break;
     }
 }
 

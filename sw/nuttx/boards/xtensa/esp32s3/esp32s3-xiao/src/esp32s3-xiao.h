@@ -58,9 +58,6 @@
  *   CONFIG_BOARD_LATE_INITIALIZE=y :
  *     Called from board_late_initialize().
  *
- *   CONFIG_BOARD_LATE_INITIALIZE=y && CONFIG_BOARDCTL=y :
- *     Called from the NSH library via board_app_initialize()
- *
  ****************************************************************************/
 
 int esp32s3_bringup(void);
@@ -71,6 +68,69 @@ int esp32s3_bringup(void);
 
 #ifdef CONFIG_DEV_GPIO
 int esp32s3_gpio_init(void);
+#endif
+
+/****************************************************************************
+ * Name: board_i2c_init
+ ****************************************************************************/
+
+#ifdef CONFIG_I2C_DRIVER
+int board_i2c_init(void);
+#endif
+
+/****************************************************************************
+ * Name: board_lsm6ds3trc_initialize
+ *
+ * Description:
+ *   Initialize and register the LSM6DS3TR-C 6-axis IMU driver, exposing
+ *   it through uORB as /dev/uorb/sensor_accelN and /dev/uorb/sensor_gyroN.
+ *
+ * Input Parameters:
+ *   devno - The device number, used to build the uORB device paths
+ *   busno - The I2C bus number
+ *
+ * Returned Value:
+ *   Zero (OK) on success; a negated errno value on failure.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_SENSORS_LSM6DS3TRC
+int board_lsm6ds3trc_initialize(int devno, int busno);
+#endif
+
+/****************************************************************************
+ * Name: esp_openeth_initialize
+ *
+ * Description:
+ *   Register the openeth MAC driver, the NIC emulated by QEMU's esp32s3
+ *   machine.  Implemented by the shared Espressif code in
+ *   arch/xtensa/src/common/espressif/esp_openeth.c.
+ *
+ * Returned Value:
+ *   Zero (OK) on success; a negated errno value on failure.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_ESP32S3_OPENETH
+int esp_openeth_initialize(void);
+#endif
+
+/****************************************************************************
+ * Name: board_spiflash_init
+ *
+ * Description:
+ *   Initialize the SPI flash MTD partition and mount the file system
+ *   selected by CONFIG_ESP32S3_SPIFLASH_FS on it.  Implemented by the
+ *   shared ESP32-S3 board code in
+ *   boards/xtensa/esp32s3/common/src/esp32s3_board_spiflash.c.
+ *
+ * Returned Value:
+ *   Zero (OK) on success; a negated errno value on failure.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_ESP32S3_SPIFLASH
+int board_spiflash_init(void);
 #endif
 
 #endif /* __ASSEMBLY__ */

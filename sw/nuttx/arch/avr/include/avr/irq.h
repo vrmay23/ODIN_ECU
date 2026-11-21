@@ -103,6 +103,7 @@
 #ifndef __ASSEMBLY__
 struct xcptcontext
 {
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
   /* These are saved copies of PC and SR used during signal processing.
    *
    * REVISIT:  Because there is only one copy of these save areas,
@@ -120,6 +121,7 @@ struct xcptcontext
   uint8_t saved_rampz;
 #endif
   uint8_t saved_sreg;
+#endif /* CONFIG_ENABLE_ALL_SIGNALS */
 
   /* Register save area */
 
@@ -149,6 +151,27 @@ static inline_function irqstate_t getsreg(void)
   irqstate_t sreg;
   asm volatile ("in %0, __SREG__" : "=r" (sreg) ::);
   return sreg;
+}
+
+/* Return program counter */
+
+static inline_function uint16_t up_getpc(void)
+{
+  uint16_t pc;
+
+  __asm__ __volatile__
+    (
+      "rcall 1f\n"
+      "1:\n\t"
+#if AVR_PC_SIZE > 16
+      "pop __tmp_reg__\n\t"   /* Discard PC[23:16] */
+#endif
+      "pop %B0\n\t"           /* MSB is on top of the stack */
+      "pop %A0"
+      : "=r" (pc)
+    );
+
+  return pc;
 }
 
 /* Return the current value of the stack pointer */
@@ -230,14 +253,10 @@ static inline_function void up_irq_restore(irqstate_t flags)
 
 #ifndef __ASSEMBLY__
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

@@ -22,7 +22,7 @@
 
 # The vector table
 
-set(SRCS arm_vectortab.S)
+target_sources(nuttx PRIVATE arm_vectortab.S)
 
 # Common assembly language files
 
@@ -39,8 +39,6 @@ list(
   arm_doirq.c
   arm_initialstate.c
   arm_prefetchabort.c
-  arm_schedulesigaction.c
-  arm_sigdeliver.c
   arm_syscall.c
   arm_tcbinfo.c
   arm_undefinedinsn.c
@@ -55,7 +53,7 @@ if(CONFIG_ARMV7R_HAVE_PTM)
   list(APPEND SRCS arm_timer.c)
 endif()
 
-if(CONFIG_BUILD_PROTECTED)
+if(CONFIG_ARM_MPU OR CONFIG_BUILD_PROTECTED)
   list(APPEND SRCS arm_mpu.c)
 endif()
 
@@ -79,3 +77,8 @@ if(CONFIG_SMP)
 endif()
 
 target_sources(arch PRIVATE ${SRCS})
+
+if(NOT CONFIG_BUILD_FLAT AND CONFIG_ARCH_HAVE_PERF_EVENTS_USER_ACCESS)
+  target_sources(arch_interface PRIVATE arm_perf.c)
+  target_include_directories(arch_interface PRIVATE ${NUTTX_CHIP_ABS_DIR})
+endif()

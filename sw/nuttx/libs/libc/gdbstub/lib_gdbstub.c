@@ -36,6 +36,7 @@
 #include <nuttx/sched.h>
 #include <nuttx/ascii.h>
 #include <nuttx/gdbstub.h>
+#include <nuttx/lib/lib.h>
 #include <nuttx/memoryregion.h>
 #include <nuttx/streams.h>
 
@@ -61,6 +62,14 @@
 #define IS_SPECIAL_CHARACTERS(c) \
         ((c) == '#' || (c) == '$' || (c) == '}' || (c) == '*')
 
+/* Architecture can overwrite the default XCPTCONTEXT alignment */
+
+#ifndef XCPTCONTEXT_ALIGN
+#  define XCPTCONTEXT_ALIGN 16
+#endif
+
+#define PID0_REPLACE INT32_MAX
+
 /****************************************************************************
  * Private Types
  ****************************************************************************/
@@ -78,7 +87,7 @@ struct gdb_state_s
                                            */
   int last_stopreason;                    /* Last stop reason */
   FAR void *last_stopaddr;                /* Last stop address */
-  pid_t pid;                              /* Gdb current thread */
+  pid_t pid;                              /* Current NuttX thread pid */
   FAR char *pkt_next;                     /* Pointer to next byte in packet */
   char pkt_buf[BUFSIZE];                  /* Packet buffer */
   size_t pkt_len;                         /* Packet send and receive length */
@@ -114,6 +123,10 @@ static const struct memory_region_s g_memory_region[] =
 {
   CONFIG_BOARD_MEMORY_RANGE
 };
+#endif
+
+#if defined(CONFIG_SMP) && defined(CONFIG_ARCH_HAVE_DEBUG)
+static struct smp_call_data_s g_call_data;
 #endif
 
 /****************************************************************************
@@ -387,23 +400,24 @@ static int gdb_send_packet(FAR struct gdb_state_s *state)
     }
 
 #ifdef CONFIG_LIB_GDBSTUB_DEBUG
-    {
-      size_t p;
-      GDB_DEBUG(state, "-> ");
-      for (p = 0; p < len; p++)
-        {
-          if (isprint(buf[p]))
-            {
-              GDB_DEBUG(state, "%c", buf[p]);
-            }
-          else
-            {
-              GDB_DEBUG(state, "\\x%02x", buf[p] & 0xff);
-            }
-        }
+  {
+    size_t p;
 
-      GDB_DEBUG(state, "\n");
-    }
+    GDB_DEBUG(state, "-> ");
+    for (p = 0; p < len; p++)
+      {
+        if (isprint(buf[p]))
+          {
+            GDB_DEBUG(state, "%c", buf[p]);
+          }
+        else
+          {
+            GDB_DEBUG(state, "\\x%02x", buf[p] & 0xff);
+          }
+      }
+
+    GDB_DEBUG(state, "\n");
+  }
 #endif
 
   while (i < len)
@@ -577,23 +591,24 @@ static int gdb_recv_packet(FAR struct gdb_state_s *state)
     }
 
 #ifdef CONFIG_LIB_GDBSTUB_DEBUG
-    {
-      size_t p;
-      GDB_DEBUG(state, "<- ");
-      for (p = 0; p < state->pkt_len; p++)
-        {
-          if (isprint(state->pkt_buf[p]))
-            {
-              GDB_DEBUG(state, "%c", state->pkt_buf[p]);
-            }
-          else
-            {
-              GDB_DEBUG(state, "\\x%02x", state->pkt_buf[p] & 0xff);
-            }
-        }
+  {
+    size_t p;
 
-      GDB_DEBUG(state, "\n");
-    }
+    GDB_DEBUG(state, "<- ");
+    for (p = 0; p < state->pkt_len; p++)
+      {
+        if (isprint(state->pkt_buf[p]))
+          {
+            GDB_DEBUG(state, "%c", state->pkt_buf[p]);
+          }
+        else
+          {
+            GDB_DEBUG(state, "\\x%02x", state->pkt_buf[p] & 0xff);
+          }
+      }
+
+    GDB_DEBUG(state, "\n");
+  }
 #endif
 
   ret = gdb_hex2bin(&expected, 1, buf, 2);
@@ -1332,12 +1347,10 @@ static int gdb_write_bin_memory(FAR struct gdb_state_s *state)
 
 static void gdb_get_thread(FAR struct tcb_s *tcb, FAR void *arg)
 {
+  int pid = tcb->pid == 0 ? PID0_REPLACE : tcb->pid;
   FAR struct gdb_state_s *state = arg;
-  int pid = tcb->pid;
 
-  /* Gdb pid start from 1, so add it */
-
-  state->pkt_len += sprintf(&state->pkt_buf[state->pkt_len], "%x,", pid + 1);
+  state->pkt_len += sprintf(&state->pkt_buf[state->pkt_len], "%x,", pid);
 }
 
 /****************************************************************************
@@ -1412,7 +1425,12 @@ static int gdb_query(FAR struct gdb_state_s *state)
           return ret;
         }
 
-      tcb = nxsched_get_tcb(pid - 1);
+      if (pid == PID0_REPLACE)
+        {
+          pid = 0;
+        }
+
+      tcb = nxsched_get_tcb(pid);
       if (tcb == NULL)
         {
           return -EINVAL;
@@ -1494,13 +1512,18 @@ static int gdb_is_thread_active(FAR struct gdb_state_s *state)
       return ret;
     }
 
-  tcb = nxsched_get_tcb(pid - 1);
+  if (pid == PID0_REPLACE)
+    {
+      pid = 0;
+    }
+
+  tcb = nxsched_get_tcb(pid);
   if (tcb == NULL)
     {
       return -EINVAL;
     }
 
-  state->pid = pid - 1;
+  state->pid = pid;
   gdb_send_ok_packet(state);
   return ret;
 }
@@ -1551,13 +1574,14 @@ static int gdb_thread_context(FAR struct gdb_state_s *state)
 
   if (pid != 0)
     {
-      tcb = nxsched_get_tcb(pid - 1);
+      pid = pid == PID0_REPLACE ? 0 : pid;
+      tcb = nxsched_get_tcb(pid);
       if (tcb == NULL)
         {
           return -EINVAL;
         }
 
-      state->pid = pid - 1;
+      state->pid = pid;
     }
 
   gdb_send_ok_packet(state);
@@ -1588,26 +1612,32 @@ static int gdb_send_stop(FAR struct gdb_state_s *state, int stopreason,
                          FAR void *stopaddr)
 {
   int ret;
+  int pid;
 
-  state->pid = _SCHED_GETTID();
+  state->pid = pid = _SCHED_GETTID();
+  if (pid == 0)
+    {
+      pid = PID0_REPLACE;
+    }
+
 retry:
   switch (stopreason)
     {
       case GDB_STOPREASON_WATCHPOINT_RO:
         ret = sprintf(state->pkt_buf, "T05thread:%x;rwatch:%" PRIxPTR ";",
-                      state->pid + 1, (uintptr_t)stopaddr);
+                      pid, (uintptr_t)stopaddr);
         break;
       case GDB_STOPREASON_WATCHPOINT_WO:
         ret = sprintf(state->pkt_buf, "T05thread:%x;awatch:%" PRIxPTR ";",
-                      state->pid + 1, (uintptr_t)stopaddr);
+                      pid, (uintptr_t)stopaddr);
         break;
       case GDB_STOPREASON_WATCHPOINT_RW:
         ret = sprintf(state->pkt_buf, "T05thread:%x;watch:%" PRIxPTR ";",
-                      state->pid + 1, (uintptr_t)stopaddr);
+                      pid, (uintptr_t)stopaddr);
         break;
       case GDB_STOPREASON_BREAKPOINT:
         ret = sprintf(state->pkt_buf, "T05thread:%x;hwbreak:;",
-                      state->pid + 1);
+                      pid);
         break;
       case GDB_STOPREASON_STEPPOINT:
         if (state->last_stopreason == GDB_STOPREASON_WATCHPOINT_RW ||
@@ -1620,7 +1650,7 @@ retry:
 
       case GDB_STOPREASON_CTRLC:
       default:
-        ret = sprintf(state->pkt_buf, "T05thread:%x;", state->pid + 1);
+        ret = sprintf(state->pkt_buf, "T05thread:%x;", pid);
     }
 
   if (ret < 0)
@@ -1647,6 +1677,7 @@ retry:
 static int gdb_smp_debugpoint_add(FAR void *arg)
 {
   FAR struct gdb_debugpoint_s *point = arg;
+
   return up_debugpoint_add(point->type, point->addr, point->size,
                            point->callback, point->arg);
 }
@@ -1662,6 +1693,7 @@ static int gdb_smp_debugpoint_add(FAR void *arg)
 static int gdb_smp_debugpoint_remove(FAR void *arg)
 {
   FAR struct gdb_debugpoint_s *point = arg;
+
   return up_debugpoint_remove(point->type, point->addr, point->size);
 }
 #endif
@@ -1884,13 +1916,15 @@ int gdb_debugpoint_add(int type, FAR void *addr, size_t size,
 {
 #ifdef CONFIG_SMP
   struct gdb_debugpoint_s point;
+
   point.type = type;
   point.addr = addr;
   point.size = size;
   point.callback = callback;
   point.arg = arg;
-  return nxsched_smp_call((1 << CONFIG_SMP_NCPUS) - 1,
-                          gdb_smp_debugpoint_add, &point);
+
+  nxsched_smp_call_init(&g_call_data, gdb_smp_debugpoint_add, &point);
+  return nxsched_smp_call_async((1 << CONFIG_SMP_NCPUS) - 1, &g_call_data);
 #else
   return up_debugpoint_add(type, addr, size, callback, arg);
 #endif
@@ -1904,12 +1938,13 @@ int gdb_debugpoint_remove(int type, FAR void *addr, size_t size)
 {
 #ifdef CONFIG_SMP
   struct gdb_debugpoint_s point;
+
   point.type = type;
   point.addr = addr;
   point.size = size;
 
-  return nxsched_smp_call((1 << CONFIG_SMP_NCPUS) - 1,
-                          gdb_smp_debugpoint_remove, &point);
+  nxsched_smp_call_init(&g_call_data, gdb_smp_debugpoint_remove, &point);
+  return nxsched_smp_call_async((1 << CONFIG_SMP_NCPUS) - 1, &g_call_data);
 #else
   return up_debugpoint_remove(type, addr, size);
 #endif
@@ -2112,7 +2147,7 @@ int gdb_process(FAR struct gdb_state_s *state, int stopreason,
 #endif
           default:
             ret = -EPROTONOSUPPORT;
-      }
+        }
 
       if (ret == -EPROTONOSUPPORT)
         {

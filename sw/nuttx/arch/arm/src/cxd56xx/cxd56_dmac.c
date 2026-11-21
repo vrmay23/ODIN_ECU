@@ -27,12 +27,13 @@
 #include <nuttx/config.h>
 #include <nuttx/kmalloc.h>
 
+#include <sys/param.h>
 #include <assert.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/irq.h>
@@ -132,10 +133,6 @@ struct dmac080_register_map
 #define DMAC_CH_ENABLE (1u<<0)
 #define DMAC_CH_HALT   (1u<<18)
 #define DMAC_CH_ACTIVE (1u<<17)
-
-#ifndef itemsof
-#define itemsof(a) (sizeof(a)/sizeof(a[0]))
-#endif
 
 /****************************************************************************
  * Link list item structure for use scatter/gather operation
@@ -313,13 +310,13 @@ static int ch2dmac(int ch)
 {
   switch (ch)
     {
-    case 0: case 1:
+      case 0 ... 1:
         return 1;
-    case 2: case 3: case 4: case 5: case 6: /* APP IDMAC */
+      case 2 ... 6: /* APP IDMAC */
         return 3;
-    case 7: case 8: /* APP SKDMAC */
+      case 7 ... 8: /* APP SKDMAC */
         return 2;
-    default:
+      default:
         return 0;
     }
 }
@@ -330,17 +327,21 @@ static struct dmac_register_map *get_device(int ch)
 
   switch (id)
     {
-    case 1: return (struct dmac_register_map *)DMAC1_REG_BASE;
-    case 2: return (struct dmac_register_map *)DMAC2_REG_BASE;
-    case 3: return (struct dmac_register_map *)DMAC3_REG_BASE;
+      case 1:
+        return (struct dmac_register_map *)DMAC1_REG_BASE;
+      case 2:
+        return (struct dmac_register_map *)DMAC2_REG_BASE;
+      case 3:
+        return (struct dmac_register_map *)DMAC3_REG_BASE;
     }
 
-    return NULL;
+  return NULL;
 }
 
 static struct dmac_ch_register_map *get_channel(int ch)
 {
   struct dmac_register_map *dev = get_device(ch);
+
   if (dev == NULL)
     {
       return NULL;
@@ -366,13 +367,13 @@ static int get_pmid(int ch)
 {
   switch (ch)
     {
-    case 0: case 1:
+      case 0 ... 1:
         return PM_APP_ADMAC;
-    case 2: case 3: case 4: case 5: case 6:
+      case 2 ... 6:
         return PM_APP_IDMAC;
-    case 7: case 8:
+      case 7 ... 8:
         return PM_APP_SKDMAC;
-    default:
+      default:
         break; /* may not comes here */
     }
 
@@ -430,6 +431,7 @@ static void _dmac_intc_handler(int ch)
   if (dmach->callback)
     {
       int flags = itc ? CXD56_DMA_INTR_ITC : 0;
+
       flags |= err ? CXD56_DMA_INTR_ERR : 0;
       dmach->callback((DMA_HANDLE)dmach, flags, dmach->arg);
     }
@@ -589,7 +591,7 @@ static int dma_close(int ch)
     }
   else if (is_dmac(3, dmac))
     {
-        shift = ch - 2;
+      shift = ch - 2;
     }
 
   enabled = dmac->enbldchns;
@@ -610,7 +612,7 @@ static int dma_close(int ch)
     }
   else if (is_dmac(3, dmac))
     {
-        chmask = 0x1fu << 2;
+      chmask = 0x1fu << 2;
     }
 
   open_channels &= ~(1u << ch);
@@ -631,6 +633,7 @@ static int dma_setconfig(int ch, int itc, int ierr, int flowctrl,
                          int destperi, int srcperi)
 {
   struct dmac_ch_register_map *channel = get_channel(ch);
+
   if (channel == NULL)
     {
       return -ENODEV;
@@ -675,6 +678,7 @@ static int dma_clearintrcallback(int ch)
 static int dma_start(int ch, dmac_lli_t *list)
 {
   struct dmac_ch_register_map *channel = get_channel(ch);
+
   if (channel == NULL)
     {
       return -ENODEV;
@@ -696,6 +700,7 @@ static int dma_start(int ch, dmac_lli_t *list)
 static int dma_stop(int ch)
 {
   struct dmac_ch_register_map *channel = get_channel(ch);
+
   if (channel == NULL)
     {
       return -ENODEV;
@@ -941,7 +946,11 @@ void cxd56_rxdmasetup(DMA_HANDLE handle, uintptr_t paddr, uintptr_t maddr,
                                CXD56_DMAC_BSIZE4, CXD56_DMAC_BSIZE4,   /* Dest / Src burst size (fixed) */
                                CXD56_DMAC_MAX_SIZE);
 
-      dst += CXD56_DMAC_MAX_SIZE;
+      if (di)
+        {
+          dst += CXD56_DMAC_MAX_SIZE;
+        }
+
       rest -= CXD56_DMAC_MAX_SIZE;
     }
 
@@ -1012,7 +1021,11 @@ void cxd56_txdmasetup(DMA_HANDLE handle, uintptr_t paddr, uintptr_t maddr,
                                    CXD56_DMAC_BSIZE1, CXD56_DMAC_BSIZE1,   /* Dest / Src burst size (fixed) */
                                    CXD56_DMAC_MAX_SIZE);
 
-      src += CXD56_DMAC_MAX_SIZE;
+      if (si)
+        {
+          src += CXD56_DMAC_MAX_SIZE;
+        }
+
       rest -= CXD56_DMAC_MAX_SIZE;
     }
 

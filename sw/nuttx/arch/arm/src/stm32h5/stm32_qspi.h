@@ -33,7 +33,7 @@
 
 #include "chip.h"
 
-#ifdef CONFIG_STM32H5_QSPI1
+#ifdef CONFIG_STM32_QSPI1
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -53,13 +53,9 @@
  * Public Data
  ****************************************************************************/
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -119,11 +115,10 @@ void stm32_qspi_enter_memorymapped(struct qspi_dev_s *dev,
 
 void stm32_qspi_exit_memorymapped(struct qspi_dev_s *dev);
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif
 
 #endif /* __ASSEMBLY__ */
-#endif /* CONFIG_STM32H5_QSPI */
+#endif /* CONFIG_STM32_QSPI */
 #endif /* __ARCH_ARM_SRC_STM32H5_STM32_QSPI_H */

@@ -158,12 +158,12 @@ config NUCLEO_H753ZI_BUTTON_VALIDATION
 endmenu
 
 menu "SPI Configuration"
-	depends on STM32H7_SPI
+	depends on STM32_SPI
 
 comment "SPI interfaces now use per-sensor CS registration system"
 comment "No CS pins configured at SPI level - sensors register their own CS pins"
 
-if STM32H7_SPI1
+if STM32_SPI1
 
 menu "SPI1 Configuration"
 
@@ -213,7 +213,7 @@ endmenu
 
 endif
 
-if STM32H7_SPI2
+if STM32_SPI2
 
 menu "SPI2 Configuration"
 
@@ -261,7 +261,7 @@ endmenu
 
 endif
 
-if STM32H7_SPI3
+if STM32_SPI3
 
 menu "SPI3 Configuration"
 
@@ -301,7 +301,7 @@ endmenu
 
 endif
 
-if STM32H7_SPI4
+if STM32_SPI4
 
 menu "SPI4 Configuration"
 
@@ -341,7 +341,7 @@ endmenu
 
 endif
 
-if STM32H7_SPI5
+if STM32_SPI5
 
 menu "SPI5 Configuration"
 
@@ -381,7 +381,7 @@ endmenu
 
 endif
 
-if STM32H7_SPI6
+if STM32_SPI6
 
 menu "SPI6 Configuration"
 
@@ -424,12 +424,12 @@ endif
 endmenu
 
 menu "I2C Configuration"
-	depends on STM32H7_I2C
+	depends on STM32_I2C
 
 config NUCLEO_H753ZI_I2C1_ENABLE
 	bool "Enable I2C1"
 	default n
-	depends on STM32H7_I2C1
+	depends on STM32_I2C1
 	help
 		Enable I2C1 bus with configurable pinset selection.
 
@@ -477,7 +477,7 @@ endif
 config NUCLEO_H753ZI_I2C2_ENABLE
 	bool "Enable I2C2"
 	default n
-	depends on STM32H7_I2C2
+	depends on STM32_I2C2
 	help
 		Enable I2C2 bus with configurable pinset selection.
 
@@ -522,7 +522,7 @@ endif
 config NUCLEO_H753ZI_I2C3_ENABLE
 	bool "Enable I2C3"
 	default n
-	depends on STM32H7_I2C3
+	depends on STM32_I2C3
 	help
 		Enable I2C3 bus with configurable pinset selection.
 
@@ -560,7 +560,7 @@ endif
 config NUCLEO_H753ZI_I2C4_ENABLE
 	bool "Enable I2C4"
 	default n
-	depends on STM32H7_I2C4
+	depends on STM32_I2C4
 	help
 		Enable I2C4 bus with configurable pinset selection.
 
@@ -627,7 +627,7 @@ endif
 endmenu
 
 menu "SPI MODULES"
-	depends on STM32H7_SPI
+	depends on STM32_SPI
 
 menu "MFRC522 RFID Reader Configuration"
 	depends on CL_MFRC522
@@ -913,7 +913,7 @@ endmenu
 endmenu
 
 menu "I2C MODULES"
-	depends on STM32H7_I2C
+	depends on STM32_I2C
 
 menu "SSD1306 OLED Display Configuration"
 	depends on LCD_SSD1306
@@ -936,28 +936,28 @@ choice
 
 config NUCLEO_H753ZI_SSD1306_I2C1
 	bool "I2C1"
-	depends on STM32H7_I2C1
+	depends on STM32_I2C1
 	select NUCLEO_H753ZI_I2C1_ENABLE
 	help
 		Use I2C1 bus for SSD1306 display.
 
 config NUCLEO_H753ZI_SSD1306_I2C2
 	bool "I2C2"
-	depends on STM32H7_I2C2
+	depends on STM32_I2C2
 	select NUCLEO_H753ZI_I2C2_ENABLE
 	help
 		Use I2C2 bus for SSD1306 display.
 
 config NUCLEO_H753ZI_SSD1306_I2C3
 	bool "I2C3"
-	depends on STM32H7_I2C3
+	depends on STM32_I2C3
 	select NUCLEO_H753ZI_I2C3_ENABLE
 	help
 		Use I2C3 bus for SSD1306 display.
 
 config NUCLEO_H753ZI_SSD1306_I2C4
 	bool "I2C4"
-	depends on STM32H7_I2C4
+	depends on STM32_I2C4
 	select NUCLEO_H753ZI_I2C4_ENABLE
 	help
 		Use I2C4 bus for SSD1306 display.
@@ -1107,25 +1107,4 @@ endmenu
 
 endmenu
 
-config STM32_ROMFS
-	bool "Automount built-in ROMFS image"
-	default n
-	depends on FS_ROMFS
-	help
-		Select STM32_ROMFS_IMAGEFILE, STM32_ROMFS_DEV_MINOR,
-		STM32_ROMFS_MOUNTPOINT
-
-config STM32_ROMFS_DEV_MINOR
-	int "Minor number for the block device backing the data"
-	depends on STM32_ROMFS
-	default 64
-
-config STM32_ROMFS_MOUNTPOINT
-	string "Mount point of the custom ROMFS image"
-	depends on STM32_ROMFS
-	default "/rom"
-
-config STM32_ROMFS_IMAGEFILE
-	string "ROMFS image file to include in the build"
-	depends on STM32_ROMFS
-	default "../../../rom.img"
+# STM32_ROMFS and its options are defined in boards/arm/common/stm32/Kconfig

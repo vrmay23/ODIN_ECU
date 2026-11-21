@@ -34,6 +34,7 @@
 #include <sys/types.h>
 #ifndef __ASSEMBLY__
 #  include <stdbool.h>
+#  include <syscall.h>
 #endif
 
 /* Include NuttX-specific IRQ definitions */
@@ -43,10 +44,7 @@
 /* Include chip-specific IRQ definitions (including IRQ numbers) */
 
 #include <arch/chip/irq.h>
-
-#if defined(CONFIG_ARCH_TC3XX)
-#  include <arch/tc3xx/irq.h>
-#endif
+#include <arch/arch.h>
 
 /****************************************************************************
  * Pre-processor Prototypes
@@ -59,31 +57,141 @@
 #define tricore_addr2csa(addr) ((uintptr_t)(((((uintptr_t)(addr)) & 0xF0000000) >> 12) \
                                             | (((uintptr_t)(addr) & 0x003FFFC0) >> 6)))
 
+/* Upper CSA */
+
+#define REG_UPCXI        0
+#define REG_PSW          1
+#define REG_A10          2
+#define REG_UA11         3
+#define REG_D8           4
+#define REG_D9           5
+#define REG_D10          6
+#define REG_D11          7
+#define REG_A12          8
+#define REG_A13          9
+#define REG_A14          10
+#define REG_A15          11
+#define REG_D12          12
+#define REG_D13          13
+#define REG_D14          14
+#define REG_D15          15
+
+/* Lower CSA */
+
+#define REG_LPCXI        0
+#define REG_LA11         1
+#define REG_A2           2
+#define REG_A3           3
+#define REG_D0           4
+#define REG_D1           5
+#define REG_D2           6
+#define REG_D3           7
+#define REG_A4           8
+#define REG_A5           9
+#define REG_A6           10
+#define REG_A7           11
+#define REG_D4           12
+#define REG_D5           13
+#define REG_D6           14
+#define REG_D7           15
+
+#define REG_RA           REG_UA11
+#define REG_SP           REG_A10
+#define REG_UPC          REG_UA11
+
+#define REG_LPC          REG_LA11
+
+#define TC_CONTEXT_REGS  (16)
+#define TC_CONTEXT_SIZE  (sizeof(void *) * TC_CONTEXT_REGS)
+
+#define FCD_RESERVE_SIZE (TC_CONTEXT_SIZE * 4)
+
+#define XCPTCONTEXT_REGS (TC_CONTEXT_REGS * 2)
+#define XCPTCONTEXT_SIZE (sizeof(void *) * XCPTCONTEXT_REGS)
+
+#define NR_IRQS          (2048)
+
+/* PSW: Program Status Word Register */
+
+#define PSW_CDE         (1 << 7) /* Bits 7: Call Depth Count Enable */
+#define PSW_IS          (1 << 9) /* Bits 9: Interrupt Stack Control */
+#define PSW_IO          (10)     /* Bits 10-11: Access Privilege Level Control (I/O Privilege) */
+#  define PSW_IO_USER0      (0 << PSW_IO)
+#  define PSW_IO_USER1      (1 << PSW_IO)
+#  define PSW_IO_SUPERVISOR (2 << PSW_IO)
+
+/* PCXI: Previous Context Information and Pointer Register */
+
+#define PCXI_UL         (1 << 20) /* Bits 20: Upper or Lower Context Tag */
+#define PCXI_PIE        (1 << 21) /* Bits 21: Previous Interrupt Enable */
+
+/* FCX: Free CSA List Head Pointer Register */
+
+#define FCX_FCXO        (0)       /* Bits 0-15: FCX Offset Address */
+#define FCX_FCXS        (16)      /* Bits 16-19: FCX Segment Address */
+#define FCX_FCXO_MASK   (0xffff << FCX_FCXO)
+#define FCX_FCXS_MASK   (0xf    << FCX_FCXS)
+#define FCX_FREE        (FCX_FCXS_MASK | FCX_FCXO_MASK) /* Free CSA manipulation */
+
+#define TRICORE_SRCNUM_PER_GPSR  8
+#define TRICORE_SRC2IRQ(src_addr) \
+  (((uintptr_t)(src_addr) - TRICORE_SRC_BASE) / 4)
+#define TRICORE_IRQ2SRC(irq) \
+  ((volatile uint32_t *)(TRICORE_SRC_BASE + (irq) * 4))
+#define TRICORE_GPSR_IRQNUM(src_cpu, dest_cpu)  \
+  TRICORE_SRC2IRQ(TRICORE_SRC_GPSR_BASE + \
+                  ((src_cpu) * TRICORE_SRCNUM_PER_GPSR + (dest_cpu)) * 4)
+
+#ifdef CONFIG_ARCH_HIPRI_INTERRUPT
+  #define TRICORE_IRQ_DISABLE_PRIORITY CONFIG_ARCH_IRQ_DISABLE_PRIORITY
+#endif
+
+/* For use with EABI and floating point, the stack must be aligned to 8-byte
+ * addresses.
+ */
+
+#define STACKFRAME_ALIGN 8
+
+/* FPU registers */
+
+#ifdef CONFIG_ARCH_TC1V6
+#  define FPU_SYNC_TRAP_REG   0xA000
+#  define FPU_ASYNC_TRAP_REG  0xA000
+#else
+#  define FPU_SYNC_TRAP_REG   0xA030
+#  define FPU_ASYNC_TRAP_REG  0xA000
+#endif
+#define FPU_TRAP_FZE_SHIFT    20
+#define FPU_TRAP_TCL_SHIFT    1
+
 #ifndef __ASSEMBLY__
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
- * Public Data
+ * Public Types
  ****************************************************************************/
 
-/* g_current_regs[] holds a references to the current interrupt level
- * register storage structure.  If is non-NULL only during interrupt
- * processing.  Access to g_current_regs[] must be through the macro
- * g_current_regs for portability.
- */
+struct xcptcontext
+{
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
+  /* These are saved copies of the context used during
+   * signal processing.
+   */
 
-/* For the case of architectures with multiple CPUs, then there must be one
- * such value for each processor that can receive an interrupt.
- */
+  uintptr_t *saved_regs;
+#endif
+  /* Register save area with XCPTCONTEXT_SIZE, only valid when:
+   * 1.The task isn't running or
+   * 2.The task is interrupted
+   * otherwise task is running, and regs contain the stale value.
+   */
 
-EXTERN volatile uintptr_t *g_current_regs[CONFIG_SMP_NCPUS];
+  uintptr_t *regs;
+};
 
 /****************************************************************************
  * Public Function Prototypes
@@ -115,12 +223,26 @@ void up_irq_enable(void);
  * Inline functions
  ****************************************************************************/
 
+/* Return program counter */
+
+noinstrument_function static inline_function uintptr_t up_getpc(void)
+{
+#ifdef CONFIG_TRICORE_TOOLCHAIN_TASKING
+  return (uintptr_t)__mfcr(TRICORE_CPU_PC);
+#else
+  uintptr_t pc;
+  __asm__ __volatile__ ("mfcr %0,%1": "=d" (pc) :"i"(TRICORE_CPU_PC):
+                        "memory");
+  return pc;
+#endif
+}
+
 noinstrument_function static inline_function uintptr_t up_getsp(void)
 {
 #ifdef CONFIG_TRICORE_TOOLCHAIN_TASKING
   return (uintptr_t)__get_sp();
 #else
-  return __builtin_frame_address(0);
+  return (uintptr_t)__builtin_frame_address(0);
 #endif
 }
 
@@ -128,50 +250,77 @@ noinstrument_function static inline_function uintptr_t up_getsp(void)
  * Name: up_irq_save
  *
  * Description:
- *   Disable interrupts and return the previous value of the mstatus register
+ *   Disable interrupts and return the previous interrupt state.
+ *
+ *   When CONFIG_ARCH_HIPRI_INTERRUPT is enabled, this raises ICR.CCPN
+ *   to TRICORE_IRQ_DISABLE_PRIORITY so that high-priority interrupts
+ *   (SRPN > TRICORE_IRQ_DISABLE_PRIORITY) remain unmasked. up_irq_save
+ *   only raises CCPN, up_irq_restore only lowers it. This prevents the
+ *   masking level from being accidentally lowered.
+ *
+ *   Otherwise, uses the hardware disable instruction (ICR.IE = 0)
+ *   for minimal overhead.
  *
  ****************************************************************************/
 
 noinstrument_function static inline_function irqstate_t up_irq_save(void)
 {
-  return __disable_and_save();
+#ifdef CONFIG_ARCH_HIPRI_INTERRUPT
+  irqstate_t icr;
+  irqstate_t ccpn;
+
+  icr  = tricore_mfcr(TRICORE_CPU_ICR);
+  ccpn = icr & TRICORE_ICR_CCPN_MASK;
+
+  if (TRICORE_IRQ_DISABLE_PRIORITY > ccpn)
+    {
+      icr = (icr & ~TRICORE_ICR_CCPN_MASK) |
+            TRICORE_IRQ_DISABLE_PRIORITY;
+      tricore_mtcr(TRICORE_CPU_ICR, icr);
+      UP_ISB();
+    }
+
+  return ccpn;
+#else
+  irqstate_t flags;
+
+  __asm__ __volatile__ ("disable %0" : "=d"(flags) : : "memory");
+  return flags;
+#endif
 }
 
 /****************************************************************************
  * Name: up_irq_restore
  *
  * Description:
- *   Restore the value of the mstatus register
+ *   Restore the previous interrupt state saved by up_irq_save().
+ *
+ *   When CONFIG_ARCH_HIPRI_INTERRUPT is enabled, restores ICR.CCPN.
+ *   Otherwise, restores ICR.IE via the hardware restore instruction.
  *
  ****************************************************************************/
 
 noinstrument_function static inline_function
 void up_irq_restore(irqstate_t flags)
 {
-  __restore(flags);
+#ifdef CONFIG_ARCH_HIPRI_INTERRUPT
+  irqstate_t icr;
+
+  icr = tricore_mfcr(TRICORE_CPU_ICR);
+  if (flags < (icr & TRICORE_ICR_CCPN_MASK))
+    {
+      icr = (icr & ~TRICORE_ICR_CCPN_MASK) | flags;
+      tricore_mtcr(TRICORE_CPU_ICR, icr);
+      UP_ISB();
+    }
+#else
+  __asm__ __volatile__ ("restore %0" : : "d"(flags) : "memory");
+#endif
 }
 
 /****************************************************************************
  * Inline Functions
  ****************************************************************************/
-
-static inline_function uintptr_t *up_current_regs(void)
-{
-#ifdef CONFIG_SMP
-  return (uintptr_t *)g_current_regs[up_cpu_index()];
-#else
-  return (uintptr_t *)g_current_regs[0];
-#endif
-}
-
-static inline_function void up_set_current_regs(uintptr_t *regs)
-{
-#ifdef CONFIG_SMP
-  g_current_regs[up_cpu_index()] = regs;
-#else
-  g_current_regs[0] = regs;
-#endif
-}
 
 /****************************************************************************
  * Name: up_interrupt_context
@@ -185,17 +334,7 @@ static inline_function void up_set_current_regs(uintptr_t *regs)
 noinstrument_function
 static inline_function bool up_interrupt_context(void)
 {
-#ifdef CONFIG_SMP
-  irqstate_t flags = up_irq_save();
-#endif
-
-  bool ret = up_current_regs() != NULL;
-
-#ifdef CONFIG_SMP
-  up_irq_restore(flags);
-#endif
-
-  return ret;
+  return (tricore_mfcr(TRICORE_CPU_PSW) & PSW_IS) != 0;
 }
 
 /****************************************************************************
@@ -204,22 +343,42 @@ static inline_function bool up_interrupt_context(void)
 
 static inline_function uintptr_t up_getusrsp(void *regs)
 {
-  uintptr_t *csa = regs;
+  uintptr_t *csaregs = (uintptr_t *)regs;
 
-  while (((uintptr_t)csa & PCXI_UL) == 0)
+  if (csaregs[REG_LPCXI] & PCXI_UL)
     {
-      csa = tricore_csa2addr((uintptr_t)csa);
-      csa = (uintptr_t *)csa[0];
+      csaregs = tricore_csa2addr(csaregs[REG_LPCXI]);
+    }
+  else
+    {
+       csaregs += TC_CONTEXT_REGS;
     }
 
-  csa = tricore_csa2addr((uintptr_t)csa);
-
-  return csa[REG_SP];
+  return csaregs[REG_SP];
 }
 
 #endif /* __ASSEMBLY__ */
 
-#undef EXTERN
+/****************************************************************************
+ * Name: up_switch_context
+ ****************************************************************************/
+
+#define up_switch_context(tcb, rtcb)                              \
+  do {                                                            \
+    if (!up_interrupt_context())                                  \
+      {                                                           \
+        sys_call0(SYS_switch_context);                            \
+      }                                                           \
+      UNUSED(rtcb);                                               \
+  } while (0)
+
+/****************************************************************************
+ * Name: up_getusrpc
+ ****************************************************************************/
+
+#define up_getusrpc(regs) \
+    (((uint32_t *)((regs) ? (regs) : running_regs()))[REG_UPC])
+
 #ifdef __cplusplus
 }
 #endif

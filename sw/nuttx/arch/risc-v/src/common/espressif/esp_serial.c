@@ -27,7 +27,7 @@
 #include <nuttx/config.h>
 
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -55,10 +55,9 @@
 #endif
 
 #include "esp_clk_tree.h"
-#include "esp_private/uart_share_hw_ctrl.h"
 #include "esp_private/esp_clk_tree_common.h"
 #include "hal/uart_hal.h"
-#include "soc/uart_periph.h"
+#include "hal/uart_periph.h"
 #include "soc/clk_tree_defs.h"
 #include "periph_ctrl.h"
 
@@ -351,15 +350,33 @@ static int uart_handler(int irq, void *context, void *arg)
   uint32_t int_status = uart_hal_get_intsts_mask(priv->hal);
 
 #ifdef HAVE_RS485
-  if ((int_status & UART_INTR_TX_BRK_IDLE) != 0 &&
-      esp_txempty(dev))
+  /* Release the RS-485 driver once the frame has physically left the
+   * transmitter.  TX_DONE stays enabled while DIR is asserted (see
+   * esp_txint()): the upper half disables TX interrupts as soon as its
+   * software buffer drains, while the last bytes are still in the FIFO.
+   * TX_BRK_IDLE is not usable here: it belongs to the break feature
+   * (UART_TXD_BRK), which this driver never enables.
+   */
+
+  if (priv->rs485_dir_gpio != 0 &&
+      (int_status & UART_INTR_TX_DONE) != 0 &&
+      dev->xmit.tail == dev->xmit.head &&
+      uart_hal_get_txfifo_len(priv->hal) == SOC_UART_FIFO_LEN)
     {
-      uart_hal_clr_intsts_mask(priv->hal, UART_INTR_TX_BRK_IDLE);
-      if (dev->xmit.tail == dev->xmit.head)
+      /* TX_DONE can precede the transmitter FSM returning to idle by the
+       * tail of the last stop bit; wait for it (bounded) so the stop bit
+       * is not clipped.
+       */
+
+      int i;
+
+      for (i = 0; i < 1000 && !esp_txempty(dev); i++)
         {
-          esp_gpiowrite(priv->rs485_dir_gpio,
-                        !priv->rs485_dir_polarity);
+          up_udelay(1);
         }
+
+      esp_gpiowrite(priv->rs485_dir_gpio, !priv->rs485_dir_polarity);
+      uart_hal_disable_intr_mask(priv->hal, UART_INTR_TX_DONE);
     }
 #endif
 
@@ -465,6 +482,7 @@ static int esp_setup(uart_dev_t *dev)
   soc_module_clk_t src_clk;
   uint32_t sclk_freq;
   bool success = false;
+  irqstate_t flags;
 
   /* Enable the UART Clock */
 
@@ -476,7 +494,7 @@ static int esp_setup(uart_dev_t *dev)
                                ESP_CLK_TREE_SRC_FREQ_PRECISION_CACHED,
                                &sclk_freq);
 
-  esp_os_enter_critical(&(g_uart_context[priv->id].spinlock));
+  flags = enter_critical_section();
 
   /* Initialize UART module */
 #ifdef CONFIG_ESPRESSIF_LP_UART
@@ -487,7 +505,7 @@ static int esp_setup(uart_dev_t *dev)
       LP_UART_SRC_CLK_ATOMIC()
         {
           lp_uart_ll_enable_bus_clock(0, true);
-          lp_uart_ll_set_source_clk(priv->hal->dev, sclk_freq);
+          lp_uart_ll_set_source_clk(priv->hal->dev, LP_UART_SCLK_DEFAULT);
           lp_uart_ll_sclk_enable(0);
         }
     }
@@ -500,12 +518,27 @@ static int esp_setup(uart_dev_t *dev)
   if (priv->id < SOC_UART_HP_NUM)
     {
       esp_clk_tree_enable_src(UART_SCLK_XTAL, true);
-      HP_UART_SRC_CLK_ATOMIC()
+      PERIPH_RCC_ATOMIC()
         {
           uart_hal_set_sclk(priv->hal, UART_SCLK_XTAL);
           success = uart_hal_set_baudrate(priv->hal, priv->baud, sclk_freq);
         }
     }
+#ifdef CONFIG_ESPRESSIF_LP_UART
+  else
+    {
+      /* Override protocol parameters from the configuration */
+
+      if (!lp_uart_ll_set_baudrate(priv->hal->dev, priv->baud, sclk_freq))
+        {
+          /* Unachievable baud rate */
+
+          return ESP_FAIL;
+        }
+
+      success = true;
+    }
+#endif
 
   uart_hal_set_parity(priv->hal, priv->parity);
   set_data_length(priv);
@@ -564,10 +597,9 @@ static int esp_setup(uart_dev_t *dev)
     {
       uart_hal_set_tx_idle_num(priv->hal, 1);
     }
-  else
 #endif
 
-  esp_os_exit_critical(&(g_uart_context[priv->id].spinlock));
+  leave_critical_section(flags);
 
   if (success == false)
     {
@@ -613,7 +645,7 @@ static void esp_shutdown(uart_dev_t *dev)
  * Description:
  *   Configure the UART to operation in interrupt driven mode. This method
  *   is called when the serial port is opened. Normally, this is just after
- *   the the setup() method is called, however, the serial console may
+ *   the setup() method is called, however, the serial console may
  *   operate in a non-interrupt driven mode during the boot phase.
  *
  *   RX and TX interrupts are not enabled when by the attach method (unless
@@ -643,18 +675,21 @@ static int esp_attach(uart_dev_t *dev)
   source = uart_periph_signal[priv->id].irq;
 
   priv->cpuint = esp_setup_irq(source, priv->int_pri,
-                               ESP_IRQ_TRIGGER_LEVEL);
+                               ESP_IRQ_TRIGGER_LEVEL,
+                               uart_handler,
+                               dev);
 
   /* Attach and enable the IRQ */
 
-  ret = irq_attach(ESP_SOURCE2IRQ(source), uart_handler, dev);
-  if (ret == OK)
+  if (priv->cpuint >= 0)
     {
       up_enable_irq(ESP_SOURCE2IRQ(source));
+      ret = OK;
     }
   else
     {
       up_disable_irq(ESP_SOURCE2IRQ(source));
+      ret = -EINVAL;
     }
 
   return ret;
@@ -688,7 +723,6 @@ static void esp_detach(uart_dev_t *dev)
   /* Disable and detach the CPU interrupt */
 
   up_disable_irq(ESP_SOURCE2IRQ(source));
-  irq_detach(ESP_SOURCE2IRQ(source));
 
   /* Disassociate the peripheral interrupt from the CPU interrupt */
 
@@ -718,16 +752,6 @@ static void esp_txint(uart_dev_t *dev, bool enable)
 
   if (enable)
     {
-      /* After all bytes physically transmitted in the RS485 bus
-       * the TX_BRK_IDLE will indicate we can disable the TX pin.
-       */
-#ifdef HAVE_RS485
-      if (priv->rs485_dir_gpio != 0)
-        {
-          uart_hal_ena_intr_mask(priv->hal, UART_INTR_TX_BRK_IDLE);
-        }
-
-#endif
       /* Set to receive an interrupt when the TX holding register register
        * is empty
        */
@@ -738,9 +762,21 @@ static void esp_txint(uart_dev_t *dev, bool enable)
     }
   else
     {
-      /* Disable the TX interrupt */
+      /* Disable the TX interrupt.  In RS-485 mode keep TX_DONE enabled:
+       * uart_handler() needs it to release DIR once the FIFO has drained,
+       * and disables it itself when it does.
+       */
 
-      uart_hal_disable_intr_mask(priv->hal, ints_mask);
+#ifdef HAVE_RS485
+      if (priv->rs485_dir_gpio != 0)
+        {
+          uart_hal_disable_intr_mask(priv->hal, UART_INTR_TXFIFO_EMPTY);
+        }
+      else
+#endif
+        {
+          uart_hal_disable_intr_mask(priv->hal, ints_mask);
+        }
     }
 }
 
@@ -844,7 +880,11 @@ static bool esp_txempty(uart_dev_t *dev)
 {
   struct esp_uart_s *priv = dev->priv;
 
-  return priv->hal->dev->int_raw.txfifo_empty != 0;
+  /* FIFO drained and the transmitter FSM idle.  The raw TXFIFO_EMPTY bit
+   * is not usable: it only means the FIFO is below its empty threshold.
+   */
+
+  return uart_hal_is_tx_idle(priv->hal);
 }
 
 /****************************************************************************
@@ -947,190 +987,192 @@ static int esp_ioctl(struct file *filep, int cmd, unsigned long arg)
     {
 #ifdef CONFIG_SERIAL_TIOCSERGSTRUCT
 
-    /* Get the internal driver data structure for debug purposes */
+      /* Get the internal driver data structure for debug purposes */
 
-    case TIOCSERGSTRUCT:
-      {
-         struct esp_uart_s *user = (struct esp_uart_s *)arg;
-         if (user == NULL)
-           {
-             ret = -EINVAL;
-           }
-         else
-           {
-             memcpy(user, dev->priv, sizeof(struct esp_uart_s));
-           }
-       }
-       break;
+      case TIOCSERGSTRUCT:
+        {
+          struct esp_uart_s *user = (struct esp_uart_s *)arg;
+
+          if (user == NULL)
+            {
+              ret = -EINVAL;
+            }
+          else
+            {
+              memcpy(user, dev->priv, sizeof(struct esp_uart_s));
+            }
+        }
+        break;
 #endif
 
 #ifdef CONFIG_SERIAL_TERMIOS
 
-    /* Fill a termios structure with the required information */
+      /* Fill a termios structure with the required information */
 
-    case TCGETS:
-      {
-        struct termios *termiosp = (struct termios *)arg;
-        struct esp_uart_s *priv  = (struct esp_uart_s *)dev->priv;
-        if (termiosp == NULL)
-          {
-            ret = -EINVAL;
-            break;
-          }
+      case TCGETS:
+        {
+          struct termios *termiosp = (struct termios *)arg;
+          struct esp_uart_s *priv  = (struct esp_uart_s *)dev->priv;
 
-        /* Return parity (0 = no parity, 1 = odd parity, 2 = even parity) */
-
-        termiosp->c_cflag = ((priv->parity != 0) ? PARENB : 0) |
-                            ((priv->parity == 1) ? PARODD : 0);
-
-        /* Return stop bits */
-
-        termiosp->c_cflag |= (priv->stop_b2) ? CSTOPB : 0;
-
-#ifdef CONFIG_SERIAL_OFLOWCONTROL
-        termiosp->c_cflag |= (priv->oflow) ? CCTS_OFLOW : 0;
-#endif
-#ifdef CONFIG_SERIAL_IFLOWCONTROL
-        termiosp->c_cflag |= (priv->iflow) ? CRTS_IFLOW : 0;
-#endif
-
-        /* Set the baud rate in termiosp using the cfsetispeed interface */
-
-        cfsetispeed(termiosp, priv->baud);
-
-        /* Return number of bits */
-
-        switch (priv->bits)
-          {
-            case 5:
-              termiosp->c_cflag |= CS5;
-              break;
-
-            case 6:
-              termiosp->c_cflag |= CS6;
-              break;
-
-            case 7:
-              termiosp->c_cflag |= CS7;
-              break;
-
-            case 8:
-            default:
-              termiosp->c_cflag |= CS8;
-              break;
-          }
-      }
-      break;
-
-    case TCSETS:
-      {
-        struct termios *termiosp = (struct termios *)arg;
-        struct esp_uart_s *priv  = (struct esp_uart_s *)dev->priv;
-        uint32_t baud;
-        uint32_t current_int_sts;
-        uint8_t  parity;
-        uint8_t  bits;
-        uint8_t  stop2;
-#ifdef CONFIG_SERIAL_IFLOWCONTROL
-        bool iflow;
-#endif
-#ifdef CONFIG_SERIAL_OFLOWCONTROL
-        bool oflow;
-#endif
-
-        if (termiosp == NULL)
-          {
-            ret = -EINVAL;
-            break;
-          }
-
-        /* Get the target baud rate to change */
-
-        baud = cfgetispeed(termiosp);
-
-        /* Decode number of bits */
-
-        switch (termiosp->c_cflag & CSIZE)
-          {
-            case CS5:
-              bits = 5;
-              break;
-
-            case CS6:
-              bits = 6;
-              break;
-
-            case CS7:
-              bits = 7;
-              break;
-
-            case CS8:
-              bits = 8;
-              break;
-
-            default:
+          if (termiosp == NULL)
+            {
               ret = -EINVAL;
               break;
-          }
+            }
 
-        /* Decode parity */
+          /* Return parity (0 = no parity, 1 = odd parity, 2 = even parity) */
 
-        if ((termiosp->c_cflag & PARENB) != 0)
-          {
-            parity = (termiosp->c_cflag & PARODD) ? 1 : 2;
-          }
-        else
-          {
-            parity = 0;
-          }
+          termiosp->c_cflag = ((priv->parity != 0) ? PARENB : 0) |
+                              ((priv->parity == 1) ? PARODD : 0);
 
-        /* Decode stop bits */
+          /* Return stop bits */
 
-        stop2 = (termiosp->c_cflag & CSTOPB) ? 1 : 0;
+          termiosp->c_cflag |= (priv->stop_b2) ? CSTOPB : 0;
 
+#ifdef CONFIG_SERIAL_OFLOWCONTROL
+          termiosp->c_cflag |= (priv->oflow) ? CCTS_OFLOW : 0;
+#endif
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
-        iflow = (termiosp->c_cflag & CRTS_IFLOW) != 0;
+          termiosp->c_cflag |= (priv->iflow) ? CRTS_IFLOW : 0;
+#endif
+
+          /* Set the baud rate in termiosp using the cfsetispeed interface */
+
+          cfsetispeed(termiosp, priv->baud);
+
+          /* Return number of bits */
+
+          switch (priv->bits)
+            {
+              case 5:
+                termiosp->c_cflag |= CS5;
+                break;
+
+              case 6:
+                termiosp->c_cflag |= CS6;
+                break;
+
+              case 7:
+                termiosp->c_cflag |= CS7;
+                break;
+
+              case 8:
+              default:
+                termiosp->c_cflag |= CS8;
+                break;
+            }
+        }
+        break;
+
+      case TCSETS:
+        {
+          struct termios *termiosp = (struct termios *)arg;
+          struct esp_uart_s *priv  = (struct esp_uart_s *)dev->priv;
+          uint32_t baud;
+          uint32_t current_int_sts;
+          uint8_t  parity;
+          uint8_t  bits;
+          uint8_t  stop2;
+#ifdef CONFIG_SERIAL_IFLOWCONTROL
+          bool iflow;
 #endif
 #ifdef CONFIG_SERIAL_OFLOWCONTROL
-        oflow = (termiosp->c_cflag & CCTS_OFLOW) != 0;
+          bool oflow;
 #endif
 
-        /* Verify if all settings are valid before performing the changes */
+          if (termiosp == NULL)
+            {
+              ret = -EINVAL;
+              break;
+            }
 
-        if (ret == OK)
-          {
-            /* Fill the private struct fields */
+          /* Get the target baud rate to change */
 
-            priv->baud    = baud;
-            priv->parity  = parity;
-            priv->bits    = bits;
-            priv->stop_b2 = stop2;
+          baud = cfgetispeed(termiosp);
+
+          /* Decode number of bits */
+
+          switch (termiosp->c_cflag & CSIZE)
+            {
+              case CS5:
+                bits = 5;
+                break;
+
+              case CS6:
+                bits = 6;
+                break;
+
+              case CS7:
+                bits = 7;
+                break;
+
+              case CS8:
+                bits = 8;
+                break;
+
+              default:
+                ret = -EINVAL;
+                break;
+            }
+
+          /* Decode parity */
+
+          if ((termiosp->c_cflag & PARENB) != 0)
+            {
+              parity = (termiosp->c_cflag & PARODD) ? 1 : 2;
+            }
+          else
+            {
+              parity = 0;
+            }
+
+          /* Decode stop bits */
+
+          stop2 = (termiosp->c_cflag & CSTOPB) ? 1 : 0;
+
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
-            priv->iflow   = iflow;
+          iflow = (termiosp->c_cflag & CRTS_IFLOW) != 0;
 #endif
 #ifdef CONFIG_SERIAL_OFLOWCONTROL
-            priv->oflow   = oflow;
+          oflow = (termiosp->c_cflag & CCTS_OFLOW) != 0;
 #endif
 
-            /* Effect the changes immediately - note that we do not implement
-             * TCSADRAIN or TCSAFLUSH, only TCSANOW option.
-             * See nuttx/libs/libc/termios/lib_tcsetattr.c
-             */
+          /* Verify if all settings are valid before performing the changes */
 
-            esp_lowputc_disable_all_uart_int(priv, &current_int_sts);
-            ret = esp_setup(dev);
+          if (ret == OK)
+            {
+              /* Fill the private struct fields */
 
-            /* Restore the interrupt state */
+              priv->baud    = baud;
+              priv->parity  = parity;
+              priv->bits    = bits;
+              priv->stop_b2 = stop2;
+#ifdef CONFIG_SERIAL_IFLOWCONTROL
+              priv->iflow   = iflow;
+#endif
+#ifdef CONFIG_SERIAL_OFLOWCONTROL
+              priv->oflow   = oflow;
+#endif
 
-            esp_lowputc_restore_all_uart_int(priv, &current_int_sts);
-          }
-      }
-      break;
+              /* Effect the changes immediately - note that we do not
+               * implement TCSADRAIN or TCSAFLUSH, only TCSANOW option.
+               * See nuttx/libs/libc/termios/lib_tcsetattr.c
+               */
+
+              esp_lowputc_disable_all_uart_int(priv, &current_int_sts);
+              ret = esp_setup(dev);
+
+              /* Restore the interrupt state */
+
+              esp_lowputc_restore_all_uart_int(priv, &current_int_sts);
+            }
+        }
+        break;
 #endif /* CONFIG_SERIAL_TERMIOS */
 
-    default:
-      ret = -ENOTTY;
-      break;
+      default:
+        ret = -ENOTTY;
+        break;
     }
 
   return ret;

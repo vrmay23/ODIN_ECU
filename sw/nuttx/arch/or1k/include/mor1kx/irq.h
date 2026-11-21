@@ -171,6 +171,7 @@ struct xcptcontext
 
   uint32_t regs[XCPTCONTEXT_REGS];
 
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
   /* These are saved copies of LR and CPSR used during
    * signal processing.
    *
@@ -182,6 +183,7 @@ struct xcptcontext
 
   uint32_t saved_pc;
   uint32_t saved_flags;
+#endif /* CONFIG_ENABLE_ALL_SIGNALS */
 };
 #endif
 
@@ -247,14 +249,10 @@ static always_inline_function void up_irq_enable(void)
 
 #ifndef __ASSEMBLY__
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

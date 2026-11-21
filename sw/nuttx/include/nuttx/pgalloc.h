@@ -69,6 +69,12 @@
 #elif CONFIG_MM_PGSIZE == 16384
 #  define MM_PGSIZE       16384
 #  define MM_PGSHIFT      14
+#elif CONFIG_MM_PGSIZE == 32768
+#  define MM_PGSIZE       32768
+#  define MM_PGSHIFT      15
+#elif CONFIG_MM_PGSIZE == 65536
+#  define MM_PGSIZE       65536
+#  define MM_PGSHIFT      16
 #else
 #  error CONFIG_MM_PGSIZE not supported
 #endif
@@ -89,9 +95,9 @@
 
 struct pginfo_s
 {
-  uint16_t  ntotal;  /* The total number of pages */
-  uint16_t  nfree;   /* The number of free pages */
-  uint16_t  mxfree;  /* The longest sequence of free pages */
+  uint32_t  ntotal;  /* The total number of pages */
+  uint32_t  nfree;   /* The number of free pages */
+  uint32_t  mxfree;  /* The longest sequence of free pages */
 };
 
 /****************************************************************************
@@ -99,11 +105,8 @@ struct pginfo_s
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -222,7 +225,6 @@ void mm_pgfree(uintptr_t paddr, unsigned int npages);
 
 void mm_pginfo(FAR struct pginfo_s *info);
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

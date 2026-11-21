@@ -320,13 +320,9 @@
  * Public Data
  ****************************************************************************/
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -733,7 +729,6 @@ void sdhc_mediachange(struct sdio_dev_s *dev, bool cardinslot);
 #ifdef CONFIG_KINETIS_SDHC
 void sdhc_wrprotect(struct sdio_dev_s *dev, bool wrprotect);
 #endif
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif
@@ -777,6 +772,10 @@ int kinetis_netinitialize(int intf);
  ****************************************************************************/
 #ifdef CONFIG_KINETIS_FLEXCAN
 int kinetis_caninitialize(int intf);
+#endif
+
+#if defined(CONFIG_KINETIS_DAC0) || defined (CONFIG_KINETIS_DAC1)
+struct dac_dev_s *kinetis_dac_initialize(int which);
 #endif
 
 #endif /* __ASSEMBLY__ */

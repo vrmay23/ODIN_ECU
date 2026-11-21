@@ -31,17 +31,11 @@
 #include <stdint.h>
 #include <nuttx/mtd/mtd.h>
 
-#include "xtensa_attr.h"
-
 #ifndef __ASSEMBLY__
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -177,7 +171,6 @@ uint32_t esp32_get_flash_address_mapped_as_text(void);
 #ifdef __cplusplus
 }
 #endif
-#undef EXTERN
 
 #endif /* __ASSEMBLY__ */
 #endif /* __ARCH_XTENSA_SRC_ESP32_ESP32_SPIFLASH_H */

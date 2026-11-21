@@ -28,8 +28,9 @@
 
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <stdbool.h>
 
+#include <nuttx/debug.h>
 #include <nuttx/irq.h>
 #include <nuttx/arch.h>
 #include <nuttx/mutex.h>
@@ -262,6 +263,7 @@ static int nrf91_i2c_transfer(struct i2c_master_s *dev,
   struct nrf91_i2c_priv_s *priv = (struct nrf91_i2c_priv_s *)dev;
   uint32_t regval = 0;
   int      ret = OK;
+  bool     rx_after = false;
 #ifndef CONFIG_NRF91_I2C_MASTER_DISABLE_NOSTART
   uint8_t *pack_buf = NULL;
 #endif
@@ -294,25 +296,25 @@ static int nrf91_i2c_transfer(struct i2c_master_s *dev,
 
       switch (priv->msgv->frequency)
         {
-            case 100000:
+          case 100000:
             {
               regval = TWIM_FREQUENCY_100KBPS;
               break;
             }
 
-            case 250000:
+          case 250000:
             {
               regval = TWIM_FREQUENCY_250KBPS;
               break;
             }
 
-            case 400000:
+          case 400000:
             {
               regval = TWIM_FREQUENCY_400KBPS;
               break;
             }
 
-            default:
+          default:
             {
               ret = -EINVAL;
               goto errout;
@@ -341,6 +343,8 @@ static int nrf91_i2c_transfer(struct i2c_master_s *dev,
 
       i2cinfo("ptr=%p dcnt=%d flags=%d addr=%d\n",
               priv->ptr, priv->dcnt, priv->flags, priv->addr);
+
+      rx_after = false;
 
       /* Write TWI address */
 
@@ -408,10 +412,12 @@ static int nrf91_i2c_transfer(struct i2c_master_s *dev,
             }
 #endif
 
-          /* Write TXD data pointer */
+          /* Write TXD data pointer. Zero-length transfers (used for bus
+           * scanning) never access the buffer, so any pointer is valid.
+           */
 
           regval = (uint32_t)priv->ptr;
-          DEBUGASSERT(nrf91_easydma_valid(regval));
+          DEBUGASSERT(priv->dcnt == 0 || nrf91_easydma_valid(regval));
           nrf91_i2c_putreg(priv, NRF91_TWIM_TXDPTR_OFFSET, regval);
 
           /* Write number of bytes in TXD buffer */
@@ -419,10 +425,42 @@ static int nrf91_i2c_transfer(struct i2c_master_s *dev,
           regval = priv->dcnt;
           nrf91_i2c_putreg(priv, NRF91_TWIM_TXDMAXCNT_OFFSET, regval);
 
-          /* Shortcut from LASTTX to STOP */
+          /* A write without STOP followed by a read from the same address
+           * (a register read): repeated START into the read, then STOP.
+           * Both run as one transfer ending in one STOPPED event.  Only
+           * for data in both directions, as the shortcuts need the LASTTX
+           * and LASTRX events.
+           */
 
-          nrf91_i2c_putreg(priv, NRF91_TWIM_SHORTS_OFFSET,
-                           TWIM_SHORTS_LASTTX_STOP);
+          rx_after = (priv->flags & I2C_M_NOSTOP) != 0 &&
+                     priv->dcnt > 0 &&
+                     priv->msgc > 1 &&
+                     priv->msgv[1].length > 0 &&
+                     (priv->msgv[1].flags & I2C_M_READ) != 0 &&
+                     (priv->msgv[1].flags & I2C_M_NOSTART) == 0 &&
+                     priv->msgv[1].addr == priv->addr;
+
+          if (rx_after)
+            {
+              regval = (uint32_t)priv->msgv[1].buffer;
+              DEBUGASSERT(nrf91_easydma_valid(regval));
+              nrf91_i2c_putreg(priv, NRF91_TWIM_RXDPTR_OFFSET, regval);
+              nrf91_i2c_putreg(priv, NRF91_TWIM_RXDMAXCNT_OFFSET,
+                               priv->msgv[1].length);
+
+              /* Shortcuts from LASTTX to STARTRX, LASTRX to STOP */
+
+              nrf91_i2c_putreg(priv, NRF91_TWIM_SHORTS_OFFSET,
+                               TWIM_SHORTS_LASTTX_STARTRX |
+                               TWIM_SHORTS_LASTRX_STOP);
+            }
+          else
+            {
+              /* Shortcut from LASTTX to STOP */
+
+              nrf91_i2c_putreg(priv, NRF91_TWIM_SHORTS_OFFSET,
+                               TWIM_SHORTS_LASTTX_STOP);
+            }
 
           /* Start TX sequence */
 
@@ -430,10 +468,12 @@ static int nrf91_i2c_transfer(struct i2c_master_s *dev,
         }
       else
         {
-          /* Write RXD data pointer */
+          /* Write RXD data pointer. Zero-length transfers (used for bus
+           * scanning) never access the buffer, so any pointer is valid.
+           */
 
           regval = (uint32_t)priv->ptr;
-          DEBUGASSERT(nrf91_easydma_valid(regval));
+          DEBUGASSERT(priv->dcnt == 0 || nrf91_easydma_valid(regval));
           nrf91_i2c_putreg(priv, NRF91_TWIM_RXDPTR_OFFSET, regval);
 
           /* Write number of bytes in RXD buffer */
@@ -487,10 +527,10 @@ static int nrf91_i2c_transfer(struct i2c_master_s *dev,
         }
 #endif
 
-      /* Next message */
+      /* Next message (two after a write with its read) */
 
-      priv->msgc -= 1;
-      priv->msgv += 1;
+      priv->msgc -= rx_after ? 2 : 1;
+      priv->msgv += rx_after ? 2 : 1;
     }
   while (priv->msgc > 0);
 

@@ -37,6 +37,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <time.h>
+#include <sys/param.h>
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -45,9 +47,7 @@
 #define SYNCSIZE CONFIG_NET_RPMSG_RXBUF_SIZE
 #define BUFSIZE  SYNCSIZE * 2
 #define BUFHEAD  64
-#ifndef ALIGN_UP
-#  define ALIGN_UP(num, align) (((num) + ((align) - 1)) & ~((align) - 1))
-#endif
+#define RPSOCK_NSEC_PER_SEC 1000000000
 
 /****************************************************************************
  * Private types
@@ -148,6 +148,7 @@ static int rpsock_unsync_test(FAR struct rpsock_arg_s *args)
 {
   pthread_attr_t attr;
   pthread_t thread;
+  int offset = 0;
   int total = 0;
   int cnt = 0;
   int ret;
@@ -180,13 +181,13 @@ static int rpsock_unsync_test(FAR struct rpsock_arg_s *args)
             }
         }
 
-      ret = recv(args->fd, args->inbuf, args->bufsize, 0);
+      ret = recv(args->fd, args->inbuf + offset, args->bufsize - offset, 0);
       if (ret > 0)
         {
           FAR uint32_t *intp;
-          int checks;
           int i;
 
+          ret += offset;
           if (strncmp(args->inbuf, "endflags,", 9) == 0)
             {
               printf("client recv done, total %d, %s\n", total, args->inbuf);
@@ -195,25 +196,25 @@ static int rpsock_unsync_test(FAR struct rpsock_arg_s *args)
 
           printf("client recv data, act len %d, total %d\n", ret, total);
 
-          if (args->check && ret > 4)
+          if (args->check && ret >= sizeof(uint32_t))
             {
-              checks = ret - (ALIGN_UP(total, 4) - total);
-              intp   = (FAR uint32_t *)(args->inbuf +
-                                        (ALIGN_UP(total, 4) - total));
+              intp = (FAR uint32_t *)args->inbuf;
 
-              for (i = 0; i < checks / sizeof(uint32_t); i++)
+              for (i = 0; i < ret / sizeof(uint32_t); i++)
                 {
-                  if (intp[i] != ALIGN_UP(total, 4) / sizeof(uint32_t) + i)
+                  if (intp[i] != total / sizeof(uint32_t) + i)
                     {
                       printf("client check fail total %d, \
                               i %d, %08" PRIx32 ", %08zx\n",
-                              ALIGN_UP(total, 4), i, intp[i],
-                              ALIGN_UP(total, 4) / sizeof(uint32_t) + i);
+                              total, i, intp[i],
+                              total / sizeof(uint32_t) + i);
                     }
                 }
             }
 
-          total += ret;
+          offset = ret % sizeof(uint32_t);
+          memcpy(args->inbuf, args->inbuf + ret - offset, offset);
+          total += ret - offset;
         }
       else
         {
@@ -287,6 +288,7 @@ static int rpsock_stream_client(FAR char *argv[])
   if (ret < 0 && errno == EINPROGRESS)
     {
       struct pollfd pfd;
+
       memset(&pfd, 0, sizeof(struct pollfd));
       pfd.fd = sockfd;
       pfd.events = POLLOUT;
@@ -425,7 +427,294 @@ errout_with_buffers:
   return -errno;
 }
 
-static int rpsock_dgram_client(FAR char *argv[])
+static void rpsock_logout(FAR const char *s, uint64_t value)
+{
+  struct timespec ts;
+
+  ts.tv_sec = value / RPSOCK_NSEC_PER_SEC;
+  ts.tv_nsec = value % RPSOCK_NSEC_PER_SEC;
+
+  printf("%s: %" PRIu64 " s, %ld ns\n", s, (uint64_t)ts.tv_sec,
+         ts.tv_nsec);
+}
+
+static int rpsock_stream_client_latency(FAR char *argv[], int argc)
+{
+  struct sockaddr_rpmsg myaddr;
+  uint64_t total_time = 0;
+  uint64_t min = UINT64_MAX;
+  uint64_t max = 0;
+  int cnt = 0;
+  FAR char *outbuf;
+  FAR char *inbuf;
+  int sockfd;
+  int times;
+  int ret;
+  int len;
+
+  /* Allocate buffers */
+
+  outbuf = malloc(BUFSIZE);
+  inbuf  = malloc(BUFSIZE);
+  if (!outbuf || !inbuf)
+    {
+      printf("client: failed to allocate buffers\n");
+      ret = -ENOMEM;
+      goto errout_with_buffers;
+    }
+
+  /* Create a new rpmsg domain socket */
+
+  sockfd = socket(PF_RPMSG, SOCK_STREAM, 0);
+  if (sockfd < 0)
+    {
+      printf("client socket failure %d\n", errno);
+      goto errout_with_buffers;
+    }
+
+  /* Connect the socket to the server */
+
+  myaddr.rp_family = AF_RPMSG;
+  strlcpy(myaddr.rp_name, argv[2], RPMSG_SOCKET_NAME_SIZE);
+  strlcpy(myaddr.rp_cpu, argv[3], RPMSG_SOCKET_CPU_SIZE);
+  times = atoi(argv[4]);
+  len   = atoi(argv[5]);
+  if (len > SYNCSIZE)
+    {
+      printf("The length exceeds\n");
+      goto errout_with_socket;
+    }
+
+  printf("client: Connecting to %s,%s...\n", myaddr.rp_cpu, myaddr.rp_name);
+  ret = connect(sockfd, (FAR struct sockaddr *)&myaddr, sizeof(myaddr));
+  if (ret < 0)
+    {
+      printf("client: connect failure: %d\n", errno);
+      goto errout_with_socket;
+    }
+
+  printf("client: Connected\n");
+
+  while (cnt < times)
+    {
+      size_t recvsize = 0;
+      struct timespec start;
+      struct timespec end;
+      FAR char *tmp;
+      uint64_t tm;
+      int snd;
+
+      memset(outbuf, cnt & 0xff, len);
+
+      printf("client send data, cnt %d, total len %d\n", cnt, len);
+
+      tmp = outbuf;
+      snd = len;
+      clock_gettime(CLOCK_MONOTONIC, &start);
+      while (snd > 0)
+        {
+          ret = send(sockfd, tmp, snd, 0);
+          if (ret == 0)
+            {
+              break;
+            }
+          else if (ret < 0)
+            {
+              continue;
+            }
+
+          tmp += ret;
+          snd -= ret;
+        }
+
+      tmp = inbuf;
+      while (recvsize < len)
+        {
+          ret = recv(sockfd, tmp, len - recvsize, 0);
+          if (ret == 0)
+            {
+              break;
+            }
+          else if (ret < 0)
+            {
+              printf("client recv data failed %d\n", ret);
+              break;
+            }
+
+          recvsize += ret;
+          tmp      += ret;
+        }
+
+      clock_gettime(CLOCK_MONOTONIC, &end);
+      tm = (end.tv_sec - start.tv_sec) * RPSOCK_NSEC_PER_SEC +
+            end.tv_nsec - start.tv_nsec;
+      min = MIN(min, tm);
+      max = MAX(max, tm);
+      total_time += tm;
+
+      if (memcmp(outbuf, inbuf, recvsize))
+        {
+          printf("client check fail\n");
+          break;
+        }
+
+      cnt++;
+    }
+
+  printf("client connect times: %d, len:%d\n", cnt, len);
+  if (cnt)
+    {
+      rpsock_logout("avg", total_time / cnt);
+    }
+
+  rpsock_logout("min", min);
+  rpsock_logout("max", max);
+
+  printf("client: Terminating\n");
+
+errout_with_socket:
+  close(sockfd);
+
+errout_with_buffers:
+  free(outbuf);
+  free(inbuf);
+  return -errno;
+}
+
+static int rpsock_stream_conn_multi_times_client(FAR char *argv[], int argc)
+{
+  struct sockaddr_rpmsg myaddr;
+  struct pollfd pfd;
+  size_t sendsize = BUFHEAD;
+  ssize_t act;
+  bool delayflag = false;
+  bool nonblock = false;
+  FAR char *outbuf;
+  FAR char *inbuf;
+  FAR char *tmp;
+  int sockfd;
+  int ret;
+
+  /* Allocate buffers */
+
+  inbuf = malloc(2 * BUFSIZE);
+  outbuf = inbuf + BUFSIZE;
+  if (inbuf == NULL)
+    {
+      printf("client: failed to allocate buffers\n");
+      ret = -ENOMEM;
+      goto errout_with_buffers;
+    }
+
+  /* Create a new rpmsg domain socket */
+
+  if (strcmp(argv[2], "nonblock") == 0)
+    {
+      nonblock = true;
+    }
+
+  if (argc >= 7 && strcmp(argv[6], "delay") == 0)
+    {
+      delayflag = true;
+    }
+
+  printf("client: create socket SOCK_STREAM nonblock %d\n", nonblock);
+
+  if (nonblock)
+    {
+      sockfd = socket(PF_RPMSG, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    }
+  else
+    {
+      sockfd = socket(PF_RPMSG, SOCK_STREAM, 0);
+    }
+
+  if (sockfd < 0)
+    {
+      printf("client socket failure %d\n", errno);
+      goto errout_with_buffers;
+    }
+
+  /* Connect the socket to the server */
+
+  myaddr.rp_family = AF_RPMSG;
+  strlcpy(myaddr.rp_name, argv[3], RPMSG_SOCKET_NAME_SIZE);
+  strlcpy(myaddr.rp_cpu, argv[4], RPMSG_SOCKET_CPU_SIZE);
+
+  printf("client: Connecting to %s,%s...\n", myaddr.rp_cpu, myaddr.rp_name);
+  ret = connect(sockfd, (FAR struct sockaddr *)&myaddr, sizeof(myaddr));
+  if (ret < 0 && errno == EINPROGRESS)
+    {
+      memset(&pfd, 0, sizeof(struct pollfd));
+      pfd.fd = sockfd;
+      pfd.events = POLLOUT;
+
+      ret = poll(&pfd, 1, -1);
+      if (ret < 0)
+        {
+          printf("client: poll failure: %d\n", errno);
+          goto errout_with_socket;
+        }
+    }
+  else if (ret < 0)
+    {
+      printf("client: connect failure: %d\n", errno);
+      goto errout_with_socket;
+    }
+
+  printf("client: Connected\n");
+
+  snprintf(outbuf, BUFHEAD, "process%04d, name:%s", getpid(), argv[3]);
+
+  printf("client send data, total len %zu, BUFHEAD %s\n", sendsize, outbuf);
+
+  tmp = outbuf;
+
+  ret = send(sockfd, tmp, sendsize, 0);
+  if (ret < 0)
+    {
+      printf("client: send failure: %d\n", errno);
+      goto errout_with_socket;
+    }
+
+  tmp = inbuf;
+  if (nonblock)
+    {
+      memset(&pfd, 0, sizeof(struct pollfd));
+      pfd.fd = sockfd;
+      pfd.events = POLLIN;
+
+      ret = poll(&pfd, 1, -1);
+      if (ret < 0)
+        {
+          printf("client: poll failure: %d\n", errno);
+          goto errout_with_socket;
+        }
+    }
+
+  act = recv(sockfd, tmp, SYNCSIZE, 0);
+  if (act < 0)
+    {
+      printf("client recv data failed %zd\n", act);
+      goto errout_with_socket;
+    }
+
+  printf("client: Terminating\n");
+
+  if (delayflag)
+    {
+      sleep(1);
+    }
+
+errout_with_socket:
+  close(sockfd);
+
+errout_with_buffers:
+  free(inbuf);
+  return -errno;
+}
+
+static int rpsock_dgram_client(char *argv[])
 {
   struct sockaddr_rpmsg myaddr;
   struct rpsock_arg_s args;
@@ -481,6 +770,7 @@ static int rpsock_dgram_client(FAR char *argv[])
   if (ret < 0 && errno == EINPROGRESS)
     {
       struct pollfd pfd;
+
       memset(&pfd, 0, sizeof(struct pollfd));
       pfd.fd = sockfd;
       pfd.events = POLLOUT;
@@ -534,10 +824,14 @@ errout_with_buffers:
 
 int main(int argc, FAR char *argv[])
 {
+  int times = 0;
+  int ret = 0;
+  int num = 0;
+
   if (argc < 4)
     {
-      printf("Usage: rpsock_client stream/dgram"
-             " block/nonblock rp_name rp_cpu\n");
+      printf("Usage: rpsock_client stream/dgram/conn_multi_times/delay"
+             "/latency block/nonblock rp_name rp_cpu times\n");
       return -EINVAL;
     }
 
@@ -548,6 +842,37 @@ int main(int argc, FAR char *argv[])
   else if (!strcmp(argv[1], "dgram"))
     {
       return rpsock_dgram_client(argv);
+    }
+  else if (!strcmp(argv[1], "latency"))
+    {
+      if (argc != 6 || atoi(argv[4]) <= 0 || atoi(argv[5]) <= 0)
+        {
+          printf("Usage: rpsock_client latency"
+                 " rp_name rp_cpu times length\n");
+          return -EINVAL;
+        }
+
+      return rpsock_stream_client_latency(argv, argc);
+    }
+  else if (!strcmp(argv[1], "conn_multi_times"))
+    {
+      if (argc < 6 || atoi(argv[5]) <= 0)
+        {
+          printf("Usage: rpsock_client conn_multi_times"
+                 " block/nonblock rp_name rp_cpu times (delay)\n");
+          return -EINVAL;
+        }
+
+      for (times = atoi(argv[5]); times > 0; times--)
+        {
+          printf("client conn_multi_times: %d\n", num++);
+          ret = rpsock_stream_conn_multi_times_client(argv, argc);
+          if (ret < 0 && ret != -EINPROGRESS)
+            {
+              printf("client socket failure %d\n", ret);
+              return ret;
+            }
+        }
     }
 
   return -EINVAL;

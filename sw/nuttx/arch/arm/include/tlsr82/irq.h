@@ -127,11 +127,11 @@
 #define REG_LR              REG_R14
 #define REG_PC              REG_R15
 
-/* The PIC register is usually R10. It can be R9 is stack checking is enabled
- * or if the user changes it with -mpic-register on the GCC command line.
+/* The PIC base register is R9, the AAPCS platform register.  See PIC_REG
+ * in arch/arm/include/arch.h; every PIC binary format uses the same one.
  */
 
-#define REG_PIC             REG_R10
+#define REG_PIC             REG_R9
 
 /****************************************************************************
  * Public Types
@@ -160,12 +160,13 @@
 #ifndef __ASSEMBLY__
 struct xcptcontext
 {
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
   /* These are saved register array pointer used during
    * signal processing.
    */
 
   uint32_t *saved_regs;
-
+#endif /* CONFIG_ENABLE_ALL_SIGNALS */
   /* Register save area */
 
   uint32_t *regs;
@@ -249,6 +250,21 @@ static inline_function uint32_t getcontrol(void)
 int up_cpu_index(void) noinstrument_function;
 #endif /* CONFIG_ARCH_HAVE_MULTICPU */
 
+/* Return program counter */
+
+static inline_function uint32_t up_getpc(void)
+{
+  register uint32_t pc;
+
+  __asm__ __volatile__
+  (
+    "tmov %0, pc\n"
+    : "=r" (pc)
+  );
+
+  return pc;
+}
+
 static inline_function uint32_t up_getsp(void)
 {
   register uint32_t sp;
@@ -304,14 +320,10 @@ static inline_function void up_set_interrupt_context(bool flag)
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

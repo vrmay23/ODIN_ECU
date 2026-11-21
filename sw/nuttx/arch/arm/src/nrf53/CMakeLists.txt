@@ -75,6 +75,24 @@ if(CONFIG_NRF53_I2C_MASTER)
   list(APPEND SRCS nrf53_i2c.c)
 endif()
 
+if(CONFIG_NRF53_RADIO)
+  list(APPEND SRCS nrf53_radio.c)
+
+  if(CONFIG_NRF53_RADIO_IEEE802154)
+    list(APPEND SRCS nrf53_ieee802154_radio.c)
+    list(APPEND SRCS nrf53_ieee802154_tim.c)
+    list(APPEND SRCS nrf53_ieee802154.c)
+
+    if(CONFIG_NRF53_RADIO_IEEE802154_SUPERFRAME)
+      list(APPEND SRCS nrf53_ieee802154_rtc.c)
+    endif()
+
+    if(CONFIG_NRF53_RADIO_IEEE802154_TRACE)
+      list(APPEND SRCS nrf53_ieee802154_trace.c)
+    endif()
+  endif()
+endif()
+
 if(CONFIG_NRF53_TIMER)
   list(APPEND SRCS nrf53_tim.c)
 
@@ -107,6 +125,14 @@ if(CONFIG_NRF53_QSPI)
   list(APPEND SRCS nrf53_qspi.c)
 endif()
 
+if(CONFIG_NRF53_QDEC)
+  list(APPEND SRCS nrf53_qdec.c)
+endif()
+
+if(CONFIG_SENSORS_QENCODER)
+  list(APPEND SRCS nrf53_qdec.c)
+endif()
+
 if(CONFIG_NRF53_SOFTDEVICE_CONTROLLER)
 
   set(NRFXLIB_VER "2.3.0")
@@ -121,7 +147,7 @@ if(CONFIG_NRF53_SOFTDEVICE_CONTROLLER)
           SOURCE_DIR
           ${CMAKE_CURRENT_LIST_DIR}/sdk-nrfxlib
           BINARY_DIR
-          ${CMAKE_BINARY_DIR}/arch/sdk-nrfxlib
+          ${NUTTX_BINARY_DIR}/arch/sdk-nrfxlib
           CONFIGURE_COMMAND
           ""
           BUILD_COMMAND

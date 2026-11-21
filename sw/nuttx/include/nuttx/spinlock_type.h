@@ -28,22 +28,19 @@
  ****************************************************************************/
 
 #include <nuttx/config.h>
+#include <nuttx/atomic.h>
 
 /****************************************************************************
  * Public Type Definitions
  ****************************************************************************/
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 #if defined(CONFIG_RW_SPINLOCK)
-typedef uint32_t rwlock_t;
+typedef atomic_t rwlock_t;
 #  define RW_SP_UNLOCKED      0
 #  define RW_SP_READ_LOCKED   1
 #  define RW_SP_WRITE_LOCKED -1
@@ -53,13 +50,13 @@ typedef uint32_t rwlock_t;
 #  define SP_UNLOCKED 0  /* The Un-locked state */
 #  define SP_LOCKED   1  /* The Locked state */
 
-typedef uint8_t spinlock_t;
+typedef atomic_t spinlock_t;
 #elif defined(CONFIG_TICKET_SPINLOCK)
 
 typedef struct spinlock_s
 {
-  uint32_t owner;
-  uint32_t next;
+  atomic_t owner;
+  atomic_t next;
 } spinlock_t;
 
 #  define SP_UNLOCKED (spinlock_t){0, 0}
@@ -67,17 +64,10 @@ typedef struct spinlock_s
 
 #else
 
-/* The architecture specific spinlock.h header file must also provide the
- * following:
- *
- *   SP_LOCKED   - A definition of the locked state value (usually 1)
- *   SP_UNLOCKED - A definition of the unlocked state value (usually 0)
- *   spinlock_t  - The type of a spinlock memory object.
- *
- * SP_LOCKED and SP_UNLOCKED must be constants of type spinlock_t.
- */
+typedef atomic_t spinlock_t;
 
-#include <arch/spinlock.h>
+#  define SP_UNLOCKED 0
+#  define SP_LOCKED   1
 
 #endif /* CONFIG_SPINLOCK */
 
@@ -88,13 +78,13 @@ typedef union rspinlock_u
 {
   /* Which cpu is holding spinlock, and taking recursive count */
 
-  uint32_t val;
-  struct
-    {
-      uint16_t owner;
-      uint16_t count;
-    };
+  atomic_t val;       /* Shared lock value. */
+  uint32_t local_val; /* Local copy to avoid atomic read/write. */
 } rspinlock_t;
+
+#define RSPINLOCK_OWNER(val)          ((uint32_t)(val) >> 16u)    /* The high 16 bits are the owner */
+#define RSPINLOCK_COUNT(val)          ((uint32_t)(val) & 0xffffu) /* The low 16 bits are the count */
+#define RSPINLOCK_VALUE(owner, count) (((uint32_t)(owner) << 16u) | (count))
 
 #define SEQLOCK_INITIALIZER { 0u }
 
@@ -103,7 +93,6 @@ typedef struct seqcount_s
   uint32_t sequence;
 } seqcount_t;
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

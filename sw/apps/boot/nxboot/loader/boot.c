@@ -34,6 +34,8 @@
 
 #include <nuttx/crc32.h>
 #include <nxboot.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 #include "flash.h"
 
@@ -55,6 +57,7 @@
 static inline void get_image_header(int fd, struct nxboot_img_header *header)
 {
   int ret;
+
   ret = flash_partition_read(fd, header, sizeof *header, 0);
   if (ret < 0)
     {
@@ -100,6 +103,7 @@ static uint32_t calculate_crc(int fd, struct nxboot_img_header *header)
 #ifdef CONFIG_NXBOOT_PRINTF_PROGRESS_PERCENT
   total_size = remain;
 #endif
+  nxboot_ping_watchdog();
   while (remain > 0)
     {
       readsiz = remain > info.blocksize ? info.blocksize : remain;
@@ -208,6 +212,7 @@ static int copy_partition(int from, int where, struct nxboot_state *state,
 
   while (remain > 0)
     {
+      nxboot_ping_watchdog();
       readsiz = remain > blocksize ? blocksize : remain;
       if (flash_partition_read(from, buf, readsiz, off) < 0)
         {
@@ -242,6 +247,8 @@ static bool validate_image(int fd)
 {
   struct nxboot_img_header header;
 
+  nxboot_ping_watchdog();
+
   get_image_header(fd, &header);
   if (!validate_image_header(&header))
     {
@@ -257,6 +264,7 @@ static bool compare_versions(struct nxboot_img_version *v1,
 {
 #ifndef CONFIG_NXBOOT_PREVENT_DOWNGRADE
   int i;
+
   if (v1->major != v2->major ||
       v1->minor != v2->minor ||
       v1->patch != v2->patch)
@@ -301,6 +309,7 @@ static enum nxboot_update_type
 {
   nxboot_progress(nxboot_progress_start, validate_primary);
   bool primary_valid = validate_image(primary);
+
   nxboot_progress(nxboot_progress_end);
 
   nxboot_progress(nxboot_progress_start, validate_update);
@@ -314,7 +323,7 @@ static enum nxboot_update_type
           return NXBOOT_UPDATE_TYPE_UPDATE;
         }
 
-        flash_partition_erase_first_sector(update);
+      flash_partition_erase_first_sector(update);
     }
 
   nxboot_progress(nxboot_progress_end);
@@ -338,6 +347,8 @@ static int perform_update(struct nxboot_state *state, bool check_only)
   int secondary;
   int tertiary;
   bool primary_valid;
+
+  nxboot_ping_watchdog();
 
   primary = flash_partition_open(CONFIG_NXBOOT_PRIMARY_SLOT_PATH);
   if (primary < 0)
@@ -417,6 +428,7 @@ static int perform_update(struct nxboot_state *state, bool check_only)
           syslog(LOG_INFO, "Creating recovery image.\n");
           nxboot_progress(nxboot_progress_start, recovery_create);
           copy_partition(primary, recovery, state, false);
+          flash_partition_flush(recovery);
           nxboot_progress(nxboot_progress_end);
           nxboot_progress(nxboot_progress_start, validate_recovery);
           successful = validate_image(recovery);
@@ -444,6 +456,8 @@ static int perform_update(struct nxboot_state *state, bool check_only)
           nxboot_progress(nxboot_progress_start, update_from_update);
           if (copy_partition(update, primary, state, true) >= 0)
             {
+              flash_partition_flush(primary);
+
               /* Erase the first sector of update partition. This marks the
                * partition as updated so we don't end up in an update loop.
                * The sector is written back again during the image
@@ -540,6 +554,12 @@ int nxboot_get_state(struct nxboot_state *state)
   struct nxboot_img_header *recovery_header;
 
   memset(state, 0, sizeof *state);
+
+  /* Getting the state should be fast enough to avoid the need of pinging
+   * the watchdog in it multiple times
+   */
+
+  nxboot_ping_watchdog();
 
   primary = flash_partition_open(CONFIG_NXBOOT_PRIMARY_SLOT_PATH);
   if (primary < 0)
@@ -884,7 +904,6 @@ int nxboot_perform_update(bool check_only)
   int ret;
   int primary;
   struct nxboot_state state;
-  struct nxboot_img_header header;
 
   ret = nxboot_get_state(&state);
   if (ret < 0)
@@ -908,9 +927,9 @@ int nxboot_perform_update(bool check_only)
         }
     }
 
-  /* Check whether there is a valid image in the primary slot. This just
-   * checks whether the header is valid, but does not calculate the CRC
-   * of the image as this would prolong the boot process.
+  /* Check whether there is a valid image in the primary slot. Validates
+   * both the header and the full image CRC to ensure integrity before
+   * booting.
    */
 
   primary = flash_partition_open(CONFIG_NXBOOT_PRIMARY_SLOT_PATH);
@@ -919,8 +938,7 @@ int nxboot_perform_update(bool check_only)
       return ERROR;
     }
 
-  get_image_header(primary, &header);
-  if (!validate_image_header(&header))
+  if (!validate_image(primary))
     {
       ret = ERROR;
     }

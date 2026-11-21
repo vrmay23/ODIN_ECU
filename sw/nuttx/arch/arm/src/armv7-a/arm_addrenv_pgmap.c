@@ -31,10 +31,82 @@
 #include <nuttx/pgalloc.h>
 
 #include "pgalloc.h"
+#include "mmu.h"
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
+
+/****************************************************************************
+ * Name: up_addrenv_find_page
+ *
+ * Description:
+ *   Find physical page mapped to user virtual address from the address
+ *   environment page directory.
+ *
+ * Input Parameters:
+ *   addrenv - The user address environment.
+ *   vaddr   - The user virtual address
+ *
+ * Returned Value:
+ *   Page physical address on success; NULL on failure.
+ *
+ ****************************************************************************/
+
+uintptr_t up_addrenv_find_page(arch_addrenv_t *addrenv, uintptr_t vaddr)
+{
+  uintptr_t entry;
+  uintptr_t l2table;
+
+  if (!arm_uservaddr(vaddr) || addrenv->l1table == NULL)
+    {
+      return 0;
+    }
+
+  entry = mmu_l1table_getentry(addrenv->l1table, vaddr);
+  if ((entry & PMD_TYPE_MASK) != PMD_TYPE_PTE)
+    {
+      return 0;
+    }
+
+  l2table = arm_pgvaddr(entry & PMD_PTE_PADDR_MASK);
+  if (l2table == 0)
+    {
+      return 0;
+    }
+
+  entry = mmu_l2_getentry(l2table, vaddr);
+  if ((entry & PTE_TYPE_SMALL) != 0)
+    {
+      return entry & PTE_SMALL_PADDR_MASK;
+    }
+
+  if ((entry & PTE_TYPE_MASK) == PTE_TYPE_LARGE)
+    {
+      return (entry & PTE_LARGE_PADDR_MASK) | (vaddr & 0xf000);
+    }
+
+  return 0;
+}
+
+/****************************************************************************
+ * Name: up_addrenv_user_vaddr
+ *
+ * Description:
+ *   Check if a virtual address is in user virtual address space.
+ *
+ * Input Parameters:
+ *   vaddr - The virtual address.
+ *
+ * Returned Value:
+ *   True if it is; false if it's not
+ *
+ ****************************************************************************/
+
+bool up_addrenv_user_vaddr(uintptr_t vaddr)
+{
+  return arm_uservaddr(vaddr);
+}
 
 /****************************************************************************
  * Name: up_addrenv_page_vaddr
@@ -73,5 +145,6 @@ uintptr_t up_addrenv_page_vaddr(uintptr_t page)
 void up_addrenv_page_wipe(uintptr_t page)
 {
   uintptr_t vaddr = arm_pgvaddr(page);
+
   memset((void *)vaddr, 0, MM_PGSIZE);
 }

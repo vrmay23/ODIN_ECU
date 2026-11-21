@@ -24,7 +24,9 @@
  * Included Files
  ****************************************************************************/
 
+#include <inttypes.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <signal.h>
@@ -35,8 +37,9 @@
  ****************************************************************************/
 
 #define DEFAULT_CLOCKID   CLOCK_REALTIME
-#define DEFAULT_INTERVAL  1000
-#define DEFAULT_ITERATION 1000
+#define DEFAULT_INTERVAL  (1000 * USEC_PER_TICK)
+#define DEFAULT_ITERATION (USEC_PER_SEC / DEFAULT_INTERVAL > 0 ? \
+                           USEC_PER_SEC / DEFAULT_INTERVAL : 1)
 
 /* Fix compilation error for Non-NuttX OS */
 #ifndef FAR
@@ -62,8 +65,8 @@ struct timerjitter_param_s
   unsigned long max_cnt;
   unsigned long cur_cnt;
   double        avg;
-  unsigned long max;
-  unsigned long min;
+  int64_t       max;
+  int64_t       min;
   int           print;
   unsigned int  missed;
 };
@@ -137,12 +140,15 @@ static FAR void *timerjitter(FAR void *arg)
   struct timespec   next;
   struct timespec   intv;
   struct itimerspec tspec;
-  struct sigevent   sigev;
   sigset_t          sigset;
   timer_t           timer;
   int64_t           diff;
   int               sigs;
   int               ret;
+  struct sigevent   sigev =
+  {
+    0
+  };
 
   sigemptyset(&sigset);
   sigaddset(&sigset, SIGALRM);
@@ -154,8 +160,20 @@ static FAR void *timerjitter(FAR void *arg)
   sigev.sigev_notify = SIGEV_SIGNAL;
   sigev.sigev_signo  = SIGALRM;
 
-  timer_create(param->clockid, &sigev, &timer);
-  clock_gettime(param->clockid, &now);
+  ret = timer_create(param->clockid, &sigev, &timer);
+
+  if (ret != 0)
+    {
+      printf("timer_create failed %d\n", ret);
+      return NULL;
+    }
+
+  ret = clock_gettime(param->clockid, &now);
+
+  if (ret)
+    {
+      printf("clock_gettime failed %d\n", ret);
+    }
 
   next = now;
   calc_next(&next, &intv);
@@ -167,13 +185,19 @@ static FAR void *timerjitter(FAR void *arg)
   /* Using TIMER_ABSTIME */
 
   tspec.it_value = next;
-  timer_settime(timer, TIMER_ABSTIME, &tspec, NULL);
+  ret = timer_settime(timer, TIMER_ABSTIME, &tspec, NULL);
+
+  if (ret)
+    {
+      printf("timer_settime failed %d\n", ret);
+      return NULL;
+    }
 
   param->avg = 0;
-  param->max = 0;
-  param->min = (unsigned long)-1;
+  param->max = INT64_MIN;
+  param->min = INT64_MAX;
 
-  while (param->cur_cnt++ < param->max_cnt)
+  while (param->cur_cnt < param->max_cnt)
     {
       /* Wait for SIGALRM */
 
@@ -182,6 +206,8 @@ static FAR void *timerjitter(FAR void *arg)
           printf("sig wait failed\n");
           break;
         }
+
+      param->cur_cnt++;
 
       ret = clock_gettime(param->clockid, &now);
       if (ret)
@@ -192,7 +218,8 @@ static FAR void *timerjitter(FAR void *arg)
       diff = calc_diff(&now, &next);
       if (param->print)
         {
-          printf("diff %lu, now %lu.%lu\n", diff, now.tv_sec, now.tv_nsec);
+          printf("diff %"PRId64", now %jd.%09ld\n", diff,
+                  (intmax_t)now.tv_sec, now.tv_nsec);
         }
 
       if (diff > param->max)
@@ -220,7 +247,12 @@ static FAR void *timerjitter(FAR void *arg)
         }
     }
 
-  param->avg = param->avg / param->cur_cnt;
+  timer_delete(timer);
+  if (param->cur_cnt > 0)
+    {
+      param->avg = param->avg / param->cur_cnt;
+    }
+
   return NULL;
 }
 
@@ -333,8 +365,15 @@ int main(int argc, FAR char *argv[])
     }
 
   printf("timer jitter in %lu run:\n", param.max_cnt);
-  printf("(latency/us) min: %lu, avg: %.0lf, max %lu\n",
-         param.min, param.avg, param.max);
+  if (param.cur_cnt == 0)
+    {
+      printf("(latency/us) no samples\n");
+    }
+  else
+    {
+      printf("(latency/us) min: %" PRId64 ", avg: %.0lf, max %" PRId64 "\n",
+             param.min, param.avg, param.max);
+    }
 
   return 0;
 }

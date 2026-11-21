@@ -166,8 +166,13 @@ static int open_pseudodir(FAR struct inode *inode,
 
   *dir              = &pdir->dir;
   pdir->dir.fd_root = inode;          /* Save the inode where we start */
+
+  /* A concurrent unlink may free i_child between the read and the addref */
+
+  inode_lock();
   pdir->next        = inode->i_child; /* This next node for readdir */
-  inode_addref(inode->i_child);
+  inode_addref(pdir->next);
+  inode_unlock();
   return 0;
 }
 
@@ -188,6 +193,8 @@ static off_t seek_pseudodir(FAR struct file *filep, off_t offset)
    * "rewind" to the root dir.
    */
 
+  inode_lock();
+
   if (offset < filep->f_pos)
     {
       pos  = 0;
@@ -205,8 +212,6 @@ static off_t seek_pseudodir(FAR struct file *filep, off_t offset)
    * be a very unpredictable operation.
    */
 
-  inode_lock();
-
   for (; curr != NULL && pos != offset; pos++, curr = curr->i_peer);
 
   /* Now get the inode to visit next time that readdir() is called */
@@ -220,7 +225,7 @@ static off_t seek_pseudodir(FAR struct file *filep, off_t offset)
     {
       /* Increment the reference count on this next node */
 
-      atomic_fetch_add(&curr->i_crefs, 1);
+      atomic_add(&curr->i_crefs, 1);
     }
 
   inode_unlock();
@@ -299,67 +304,90 @@ static int read_pseudodir(FAR struct fs_dirent_s *dir,
                           FAR struct dirent *entry)
 {
   FAR struct fs_pseudodir_s *pdir = (FAR struct fs_pseudodir_s *)dir;
+  FAR struct inode *next;
   FAR struct inode *prev;
+
+  /* Hold the lock while the entry is used: a concurrent unregister may
+   * unlink and free it.
+   */
+
+  inode_lock();
+
+  next = pdir->next;
 
   /* Check if we are at the end of the list */
 
-  if (pdir->next == NULL)
+  if (next == NULL)
     {
       /* End of file and error conditions are not distinguishable with
        * readdir. Here we return -ENOENT to signal the end of the directory.
        */
 
+      inode_unlock();
       return -ENOENT;
     }
 
-  /* Copy the inode name into the dirent structure */
+  /* Copy the inode name into the dirent structure.
+   * If it's a hardlink, we should get the name of hardlink itself,
+   * not the target file name.
+   * But other information like type should be based on the target file.
+   * So we put this line before the INODE_IS_HARDLINK() check.
+   */
 
-  strlcpy(entry->d_name, pdir->next->i_name, sizeof(entry->d_name));
+  strlcpy(entry->d_name, next->i_name, sizeof(entry->d_name));
+
+#ifdef CONFIG_FS_LINKS
+  if (INODE_IS_HARDLINK(next))
+    {
+      DEBUGASSERT(next->i_private != NULL);
+      next = next->i_private;
+    }
+#endif
 
   /* If the node has file operations, we will say that it is a file. */
 
   entry->d_type = DTYPE_UNKNOWN;
-  if (pdir->next->u.i_ops != NULL)
+  if (next->u.i_ops != NULL)
     {
 #ifndef CONFIG_DISABLE_MOUNTPOINT
-      if (INODE_IS_BLOCK(pdir->next))
+      if (INODE_IS_BLOCK(next))
         {
           entry->d_type = DTYPE_BLK;
         }
-      else if (INODE_IS_MTD(pdir->next))
+      else if (INODE_IS_MTD(next))
         {
           entry->d_type = DTYPE_MTD;
         }
-      else if (INODE_IS_MOUNTPT(pdir->next))
+      else if (INODE_IS_MOUNTPT(next))
         {
           entry->d_type = DTYPE_DIRECTORY;
         }
       else
 #endif
-#ifdef CONFIG_PSEUDOFS_SOFTLINKS
-      if (INODE_IS_SOFTLINK(pdir->next))
+#ifdef CONFIG_FS_LINKS
+      if (INODE_IS_SOFTLINK(next))
         {
           entry->d_type = DTYPE_LINK;
         }
       else
 #endif
-      if (INODE_IS_DRIVER(pdir->next))
+      if (INODE_IS_DRIVER(next))
         {
           entry->d_type = DTYPE_CHR;
         }
-      else if (INODE_IS_NAMEDSEM(pdir->next))
+      else if (INODE_IS_NAMEDSEM(next))
         {
           entry->d_type = DTYPE_SEM;
         }
-      else if (INODE_IS_MQUEUE(pdir->next))
+      else if (INODE_IS_MQUEUE(next))
         {
           entry->d_type = DTYPE_MQ;
         }
-      else if (INODE_IS_SHM(pdir->next))
+      else if (INODE_IS_SHM(next))
         {
           entry->d_type = DTYPE_SHM;
         }
-      else if (INODE_IS_PIPE(pdir->next))
+      else if (INODE_IS_PIPE(next))
         {
           entry->d_type = DTYPE_FIFO;
         }
@@ -370,15 +398,15 @@ static int read_pseudodir(FAR struct fs_dirent_s *dir,
    * be both!
    */
 
-  if (pdir->next->i_child != NULL ||
-      pdir->next->u.i_ops == NULL)
+  if (next->i_child != NULL ||
+      next->u.i_ops == NULL)
     {
       entry->d_type = DTYPE_DIRECTORY;
     }
 
-  /* Now get the inode to visit next time that readdir() is called */
+  entry->d_ino = pdir->next->i_ino;
 
-  inode_lock();
+  /* Now get the inode to visit next time that readdir() is called */
 
   prev       = pdir->next;
   pdir->next = prev->i_peer; /* The next node to visit */
@@ -387,7 +415,7 @@ static int read_pseudodir(FAR struct fs_dirent_s *dir,
     {
       /* Increment the reference count on this next node */
 
-      atomic_fetch_add(&pdir->next->i_crefs, 1);
+      atomic_add(&pdir->next->i_crefs, 1);
     }
 
   inode_unlock();
@@ -465,6 +493,7 @@ static ssize_t dir_read(FAR struct file *filep, FAR char *buffer,
                         size_t buflen)
 {
   FAR struct fs_dirent_s *dir = filep->f_priv;
+  FAR struct dirent *entry = (FAR struct dirent *)buffer;
 #ifndef CONFIG_DISABLE_MOUNTPOINT
   FAR struct inode *inode = dir->fd_root;
 #endif
@@ -477,6 +506,10 @@ static ssize_t dir_read(FAR struct file *filep, FAR char *buffer,
       return -EINVAL;
     }
 
+  /* A file system that has no file serial numbers leaves d_ino alone */
+
+  entry->d_ino = 0;
+
   /* The way we handle the readdir depends on the type of inode
    * that we are dealing with.
    */
@@ -484,15 +517,14 @@ static ssize_t dir_read(FAR struct file *filep, FAR char *buffer,
 #ifndef CONFIG_DISABLE_MOUNTPOINT
   if (INODE_IS_MOUNTPT(inode))
     {
-      ret = inode->u.i_mops->readdir(inode, dir,
-                                     (FAR struct dirent *)buffer);
+      ret = inode->u.i_mops->readdir(inode, dir, entry);
     }
   else
 #endif
     {
       /* The node is part of the root pseudo file system */
 
-      ret = read_pseudodir(dir, (FAR struct dirent *)buffer);
+      ret = read_pseudodir(dir, entry);
     }
 
   /* ret < 0 is an error. Special case: ret = -ENOENT is end of file */
@@ -505,6 +537,16 @@ static ssize_t dir_read(FAR struct file *filep, FAR char *buffer,
         }
 
       return ret;
+    }
+
+  /* Programs skip an entry with d_ino 0 as a deleted one.  Give it a hash
+   * of its path instead.
+   */
+
+  if (entry->d_ino == 0)
+    {
+      entry->d_ino = inode_hash(inode_hash(INODE_HASH_INIT, dir->fd_path),
+                                entry->d_name);
     }
 
   filep->f_pos++;
@@ -554,15 +596,34 @@ static off_t dir_seek(FAR struct file *filep, off_t offset, int whence)
 static int dir_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
 {
   FAR struct fs_dirent_s *dir = filep->f_priv;
-  int ret = OK;
+  int ret = -ENOTTY;
 
-  if (cmd == FIOC_FILEPATH)
+#ifndef CONFIG_DISABLE_MOUNTPOINT
+  /* If this directory belongs to a mounted volume whose file system offers
+   * volume-wide commands, give it the first chance:  it is the one route to
+   * them that does not require an unrelated file to be open.  Anything the
+   * file system does not recognize falls through to the VFS defaults.
+   */
+
+  if (INODE_IS_MOUNTPT(dir->fd_root) &&
+      dir->fd_root->u.i_mops != NULL &&
+      dir->fd_root->u.i_mops->ioctldir != NULL)
     {
-      strlcpy((FAR char *)(uintptr_t)arg, dir->fd_path, PATH_MAX);
+      ret = dir->fd_root->u.i_mops->ioctldir(dir->fd_root, dir, cmd, arg);
     }
-  else if (cmd != BIOC_FLUSH)
+#endif
+
+  if (ret == -ENOTTY)
     {
-      ret = -ENOTTY;
+      if (cmd == FIOC_FILEPATH)
+        {
+          strlcpy((FAR char *)(uintptr_t)arg, dir->fd_path, PATH_MAX);
+          ret = OK;
+        }
+      else if (cmd == BIOC_FLUSH)
+        {
+          ret = OK;
+        }
     }
 
   return ret;
@@ -584,7 +645,9 @@ int dir_allocate(FAR struct file *filep, FAR const char *relpath)
 {
   FAR struct fs_dirent_s *dir;
   FAR struct inode *inode = filep->f_inode;
+  FAR const char *last;
   FAR char *path_prefix;
+  size_t len;
   int ret;
 
   path_prefix = lib_get_pathbuffer();
@@ -618,8 +681,15 @@ int dir_allocate(FAR struct file *filep, FAR const char *relpath)
         }
     }
 
+  /* inode_getpath() already ends a mountpoint with '/', so only add the
+   * separator when the path does not end with one.
+   */
+
   inode_getpath(inode, path_prefix, PATH_MAX);
-  ret = fs_heap_asprintf(&dir->fd_path, "%s%s/", path_prefix, relpath);
+  last = *relpath != '\0' ? relpath : path_prefix;
+  len  = strlen(last);
+  ret  = fs_heap_asprintf(&dir->fd_path, "%s%s%s", path_prefix, relpath,
+                          len > 0 && last[len - 1] == '/' ? "" : "/");
   if (ret < 0)
     {
       dir->fd_path = NULL;
@@ -632,4 +702,31 @@ int dir_allocate(FAR struct file *filep, FAR const char *relpath)
   inode_addref(&g_dir_inode);
   lib_put_pathbuffer(path_prefix);
   return ret;
+}
+
+/****************************************************************************
+ * Name: dir_fstat
+ *
+ * Description:
+ *   fstat() of a file descriptor that open() returned for a directory.
+ *   Such a descriptor has a stand-in inode, so stat the directory itself
+ *   by its path.
+ *
+ * Returned Value:
+ *   Zero (OK) on success, a negated errno value on failure, or -ENOTTY if
+ *   filep is not a directory opened with open().
+ *
+ ****************************************************************************/
+
+int dir_fstat(FAR struct file *filep, FAR struct stat *buf)
+{
+  FAR struct fs_dirent_s *dir;
+
+  if (filep->f_inode != &g_dir_inode)
+    {
+      return -ENOTTY;
+    }
+
+  dir = filep->f_priv;
+  return nx_stat(dir->fd_path, buf, 1);
 }

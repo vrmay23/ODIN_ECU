@@ -36,16 +36,13 @@
 #include <fcntl.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/mutex.h>
-#include <nuttx/semaphore.h>
 #include <nuttx/fs/fs.h>
 #include <nuttx/timers/pwm.h>
-
-#include <nuttx/irq.h>
 
 #ifdef CONFIG_PWM
 
@@ -61,15 +58,7 @@ struct pwm_upperhalf_s
                                      * been opened */
   volatile bool     started;        /* True: pulsed output is being
                                      * generated */
-#ifdef CONFIG_PWM_PULSECOUNT
-  volatile bool     waiting;        /* True: Caller is waiting for the pulse
-                                     * count to expire */
-#endif
   mutex_t           lock;           /* Supports mutual exclusion */
-#ifdef CONFIG_PWM_PULSECOUNT
-  sem_t             waitsem;        /* Used to wait for the pulse count to
-                                     * expire */
-#endif
   struct pwm_info_s info;           /* Pulsed output characteristics */
   FAR struct pwm_lowerhalf_s *dev;  /* lower-half state */
 };
@@ -116,25 +105,21 @@ static const struct file_operations g_pwmops =
 static void pwm_dump(FAR const char *msg, FAR const struct pwm_info_s *info,
                      bool started)
 {
-#ifdef CONFIG_PWM_MULTICHAN
   int i;
+
+  pwminfo("%s: frequency: "
+#ifdef CONFIG_PWM_FREQUENCY_FIXED
+          "%016" PRIx64
+#else
+          "%" PRId32
 #endif
+          "\n", msg, info->frequency);
 
-  pwminfo("%s: frequency: %" PRId32 "\n", msg, info->frequency);
-
-#ifdef CONFIG_PWM_MULTICHAN
   for (i = 0; i < CONFIG_PWM_NCHANNELS; i++)
     {
       pwminfo(" channel: %d duty: %08" PRIx32 "\n",
               info->channels[i].channel, info->channels[i].duty);
     }
-#else
-  pwminfo(" duty: %08" PRIx32 "\n", info->duty);
-#endif
-
-#ifdef CONFIG_PWM_PULSECOUNT
-  pwminfo(" count: %" PRIx32 "\n", info->count);
-#endif
 
   pwminfo(" started: %d\n", started);
 }
@@ -301,85 +286,12 @@ static ssize_t pwm_write(FAR struct file *filep, FAR const char *buffer,
  *
  ****************************************************************************/
 
-#ifdef CONFIG_PWM_PULSECOUNT
-static int pwm_start(FAR struct pwm_upperhalf_s *upper, unsigned int oflags)
-{
-  FAR struct pwm_lowerhalf_s *lower;
-  irqstate_t flags;
-  int ret = OK;
-
-  DEBUGASSERT(upper != NULL);
-  lower = upper->dev;
-  DEBUGASSERT(lower != NULL && lower->ops->start != NULL);
-
-  /* Verify that the PWM is not already running */
-
-  if (!upper->started)
-    {
-      /* Disable interrupts to avoid race conditions */
-
-      flags = enter_critical_section();
-
-      /* Indicate that if will be waiting for the pulse count to complete.
-       * Note that we will only wait if a non-zero pulse count is specified
-       * and if the PWM driver was opened in normal, blocking mode.  Also
-       * assume for now that the pulse train will be successfully started.
-       *
-       * We do these things before starting the PWM to avoid race conditions.
-       */
-
-      upper->waiting = (upper->info.count > 0) &&
-                       ((oflags & O_NONBLOCK) == 0);
-      upper->started = true;
-
-      /* Invoke the bottom half method to start the pulse train */
-
-      ret = lower->ops->start(lower, &upper->info, upper);
-
-      /* A return value of zero means that the pulse train was started
-       * successfully.
-       */
-
-      if (ret == OK)
-        {
-          /* Should we wait for the pulse output to complete?  Loop in
-           * in case the wakeup form nxsem_wait() is a false alarm.
-           */
-
-          while (upper->waiting)
-            {
-              /* Wait until we are awakened by pwm_expired().  When
-               * pwm_expired is called, it will post the waitsem and
-               * clear the waiting flag.
-               */
-
-              ret = nxsem_wait_uninterruptible(&upper->waitsem);
-              if (ret < 0)
-                {
-                  upper->started = false;
-                  upper->waiting = false;
-                }
-            }
-        }
-      else
-        {
-          /* Looks like we won't be waiting after all */
-
-          pwminfo("start failed: %d\n", ret);
-          upper->started = false;
-          upper->waiting = false;
-        }
-
-      leave_critical_section(flags);
-    }
-
-  return ret;
-}
-#else
 static int pwm_start(FAR struct pwm_upperhalf_s *upper, unsigned int oflags)
 {
   FAR struct pwm_lowerhalf_s *lower;
   int ret = OK;
+
+  UNUSED(oflags);
 
   DEBUGASSERT(upper != NULL);
   lower = upper->dev;
@@ -407,7 +319,6 @@ static int pwm_start(FAR struct pwm_upperhalf_s *upper, unsigned int oflags)
 
   return ret;
 }
-#endif
 
 /****************************************************************************
  * Name: pwm_ioctl
@@ -451,6 +362,7 @@ static int pwm_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
         {
           FAR const struct pwm_info_s *info =
             (FAR const struct pwm_info_s *)((uintptr_t)arg);
+
           DEBUGASSERT(info != NULL && lower->ops->start != NULL);
 
           pwm_dump("PWMIOC_SETCHARACTERISTICS", info, upper->started);
@@ -465,11 +377,7 @@ static int pwm_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
 
           if (upper->started)
             {
-#ifdef CONFIG_PWM_PULSECOUNT
-              ret = lower->ops->start(lower, &upper->info, upper);
-#else
               ret = lower->ops->start(lower, &upper->info);
-#endif
             }
         }
         break;
@@ -486,6 +394,7 @@ static int pwm_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
         {
           FAR struct pwm_info_s *info =
             (FAR struct pwm_info_s *)((uintptr_t)arg);
+
           DEBUGASSERT(info != NULL);
 
           memcpy(info, &upper->info, sizeof(struct pwm_info_s));
@@ -525,13 +434,105 @@ static int pwm_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
             {
               ret = lower->ops->stop(lower);
               upper->started = false;
-#ifdef CONFIG_PWM_PULSECOUNT
-              if (upper->waiting)
-                {
-                  upper->waiting = false;
-                }
-#endif
             }
+        }
+        break;
+
+      case PWMIOC_SETOUTPUTIDLE:
+        {
+          if (lower->ops->set_output_idle == NULL)
+            {
+              ret = -ENOSYS;
+              break;
+            }
+
+          ret = lower->ops->set_output_idle(lower, (int)arg);
+        }
+        break;
+
+      case PWMIOC_GETOUTPUTSTATE:
+        {
+          FAR struct pwm_output_state_s *p =
+            (FAR struct pwm_output_state_s *)((uintptr_t)arg);
+
+          if (lower->ops->get_output_state == NULL)
+            {
+              ret = -ENOSYS;
+            }
+          else if (p == NULL)
+            {
+              ret = -EINVAL;
+            }
+          else
+            {
+              ret = lower->ops->get_output_state(lower,
+                                                 p->channel, &p->state);
+            }
+        }
+        break;
+
+      case PWMIOC_ENABLENOTIFY:
+        {
+          FAR const struct pwm_notify_s *p =
+            (FAR const struct pwm_notify_s *)((uintptr_t)arg);
+
+          if (lower->ops->enable_notify == NULL)
+            {
+              ret = -ENOSYS;
+            }
+          else if (p == NULL)
+            {
+              ret = -EINVAL;
+            }
+          else
+            {
+              ret = lower->ops->enable_notify(lower,
+                                              p->channel, p->edge);
+            }
+        }
+        break;
+
+      case PWMIOC_DISABLENOTIFY:
+        {
+          if (lower->ops->disable_notify == NULL)
+            {
+              ret = -ENOSYS;
+              break;
+            }
+
+          ret = lower->ops->disable_notify(lower, (int)arg);
+        }
+        break;
+
+      case PWMIOC_GETPOWERSTATE:
+        {
+          FAR uint8_t *state =
+            (FAR uint8_t *)((uintptr_t)arg);
+
+          if (lower->ops->get_power_state == NULL)
+            {
+              ret = -ENOSYS;
+            }
+          else if (state == NULL)
+            {
+              ret = -EINVAL;
+            }
+          else
+            {
+              ret = lower->ops->get_power_state(lower, state);
+            }
+        }
+        break;
+
+      case PWMIOC_SETPOWERSTATE:
+        {
+          if (lower->ops->set_power_state == NULL)
+            {
+              ret = -ENOSYS;
+              break;
+            }
+
+          ret = lower->ops->set_power_state(lower, (uint8_t)arg);
         }
         break;
 
@@ -600,81 +601,13 @@ int pwm_register(FAR const char *path, FAR struct pwm_lowerhalf_s *dev)
    */
 
   nxmutex_init(&upper->lock);
-#ifdef CONFIG_PWM_PULSECOUNT
-  nxsem_init(&upper->waitsem, 0, 0);
-#endif
 
   upper->dev = dev;
 
   /* Register the PWM device */
 
   pwminfo("Registering %s\n", path);
-  return register_driver(path, &g_pwmops, 0666, upper);
+  return register_driver(path, &g_pwmops, 0600, upper);
 }
-
-/****************************************************************************
- * Name: pwm_expired
- *
- * Description:
- *   If CONFIG_PWM_PULSECOUNT is defined and the pulse count was configured
- *   to a non-zero value, then the "upper half" driver will wait for the
- *   pulse count to expire.  The sequence of expected events is as follows:
- *
- *   1. The upper half driver calls the start method, providing the lower
- *      half driver with the pulse train characteristics.  If a fixed
- *      number of pulses is required, the 'count' value will be nonzero.
- *   2. The lower half driver's start() method must verify that it can
- *      support the request pulse train (frequency, duty, AND pulse count).
- *      If it cannot, it should return an error.  If the pulse count is
- *      non-zero, it should set up the hardware for that number of pulses
- *      and return success.  NOTE:  That is CONFIG_PWM_PULSECOUNT is
- *      defined, the start() method receives an additional parameter
- *      that must be used in this callback.
- *   3. When the start() method returns success, the upper half driver
- *      will "sleep" until the pwm_expired method is called.
- *   4. When the lower half detects that the pulse count has expired
- *      (probably through an interrupt), it must call the pwm_expired
- *      interface using the handle that was previously passed to the
- *      start() method
- *
- * Input Parameters:
- *   handle - This is the handle that was provided to the lower-half
- *     start() method.
- *
- * Returned Value:
- *   None
- *
- * Assumptions:
- *   This function may be called from an interrupt handler.
- *
- ****************************************************************************/
-
-#ifdef CONFIG_PWM_PULSECOUNT
-void pwm_expired(FAR void *handle)
-{
-  FAR struct pwm_upperhalf_s *upper = (FAR struct pwm_upperhalf_s *)handle;
-
-  pwminfo("started: %d waiting: %d\n", upper->started, upper->waiting);
-
-  /* Make sure that the PWM is started */
-
-  if (upper->started)
-    {
-      /* Is there a thread waiting for the pulse train to complete? */
-
-      if (upper->waiting)
-        {
-          /* Yes.. clear the waiting flag and awakened the waiting thread */
-
-          upper->waiting = false;
-          nxsem_post(&upper->waitsem);
-        }
-
-      /* The PWM is now stopped */
-
-      upper->started = false;
-    }
-}
-#endif
 
 #endif /* CONFIG_PWM */

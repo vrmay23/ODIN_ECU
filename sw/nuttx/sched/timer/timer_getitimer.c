@@ -28,6 +28,7 @@
 
 #include <errno.h>
 #include <time.h>
+#include <sys/param.h>
 #include <sys/time.h>
 
 #include "sched/sched.h"
@@ -79,21 +80,23 @@ int getitimer(int which, FAR struct itimerval *value)
 
   int ret = OK;
 
-  if (which != ITIMER_REAL || !value)
+  if (which < 0 || which >= nitems(rtcb->group->itimer) || !value)
     {
       set_errno(EINVAL);
-      return ERROR;
+      ret = ERROR;
     }
-
-  if (rtcb->group->itimer)
+  else
     {
-      ret = timer_gettime(rtcb->group->itimer, &spec);
-    }
+      if (rtcb->group->itimer[which])
+        {
+          ret = timer_gettime(rtcb->group->itimer[which], &spec);
+        }
 
-  if (ret == OK)
-    {
-      TIMESPEC_TO_TIMEVAL(&value->it_value, &spec.it_value);
-      TIMESPEC_TO_TIMEVAL(&value->it_interval, &spec.it_interval);
+      if (ret == OK)
+        {
+          TIMESPEC_TO_TIMEVAL(&value->it_value, &spec.it_value);
+          TIMESPEC_TO_TIMEVAL(&value->it_interval, &spec.it_interval);
+        }
     }
 
   return ret;

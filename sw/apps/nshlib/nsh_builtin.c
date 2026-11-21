@@ -34,7 +34,6 @@
 #include <stdbool.h>
 #include <errno.h>
 #include <sched.h>
-#include <signal.h>
 #include <string.h>
 
 #include <nuttx/lib/builtin.h>
@@ -64,9 +63,9 @@
  *               and successfully started.  If CONFIG_SCHED_WAITPID is
  *               defined, this return value also indicates that the
  *               application returned successful status (EXIT_SUCCESS)
- *    1          If CONFIG_SCHED_WAITPID is defined, then this return value
- *               indicates that the application task was spawned successfully
- *               but returned failure exit status.
+ *   >0          If CONFIG_SCHED_WAITPID is defined, the application task
+ *               was spawned successfully and returned this non-zero exit
+ *               status.
  *
  ****************************************************************************/
 
@@ -74,10 +73,6 @@ int nsh_builtin(FAR struct nsh_vtbl_s *vtbl, FAR const char *cmd,
                 FAR char **argv,
                 FAR const struct nsh_param_s *param)
 {
-#if !defined(CONFIG_NSH_DISABLEBG) && defined(CONFIG_SCHED_CHILD_STATUS)
-  struct sigaction act;
-  struct sigaction old;
-#endif
   int ret = OK;
 
   /* Lock the scheduler in an attempt to prevent the application from
@@ -85,20 +80,6 @@ int nsh_builtin(FAR struct nsh_vtbl_s *vtbl, FAR const char *cmd,
    */
 
   sched_lock();
-
-#if !defined(CONFIG_NSH_DISABLEBG) && defined(CONFIG_SCHED_CHILD_STATUS)
-  /* Ignore the child status if run the application on background. */
-
-  if (vtbl->np.np_bg == true)
-    {
-      act.sa_handler = SIG_DFL;
-      act.sa_flags = SA_NOCLDWAIT;
-      sigemptyset(&act.sa_mask);
-
-      sigaction(SIGCHLD, &act, &old);
-    }
-
-#endif /* CONFIG_NSH_DISABLEBG */
 
   /* Try to find and execute the command within the list of builtin
    * applications.
@@ -123,7 +104,6 @@ int nsh_builtin(FAR struct nsh_vtbl_s *vtbl, FAR const char *cmd,
        *     foreground
        */
 
-       vtbl->np.np_lastpid = ret;
 #ifdef CONFIG_SCHED_WAITPID
 
       /* CONFIG_SCHED_WAITPID is selected, so we may run the command in
@@ -177,6 +157,7 @@ int nsh_builtin(FAR struct nsh_vtbl_s *vtbl, FAR const char *cmd,
                */
 
               int errcode = errno;
+
               if (errcode == ECHILD)
                 {
                   ret = OK;
@@ -192,17 +173,9 @@ int nsh_builtin(FAR struct nsh_vtbl_s *vtbl, FAR const char *cmd,
 
           else
             {
-              /* We can't return the exact status (nsh has nowhere to put it)
-               * so just pass back zero/nonzero in a fashion that doesn't
-               * look like an error.
-               */
+              /* Return the exit status of the application */
 
-              ret = (rc == 0) ? OK : 1;
-
-              /* TODO:  Set the environment variable '?' to a string
-               * corresponding to WEXITSTATUS(rc) so that $? will expand to
-               * the exit status of the most recently executed task.
-               */
+              ret = WIFEXITED(rc) ? WEXITSTATUS(rc) : 1;
             }
 
           if (vtbl->isctty && tc == 0)
@@ -230,19 +203,9 @@ int nsh_builtin(FAR struct nsh_vtbl_s *vtbl, FAR const char *cmd,
 
 #if !defined(CONFIG_SCHED_WAITPID) || !defined(CONFIG_NSH_DISABLEBG)
         {
-#if !defined(CONFIG_NSH_DISABLEBG) && defined(CONFIG_SCHED_CHILD_STATUS)
-
-          /* Restore the old actions */
-
-#  ifndef CONFIG_SCHED_WAITPID
-          if (vtbl->np.np_bg == true)
-#  endif
-            {
-              sigaction(SIGCHLD, &old, NULL);
-            }
-
-#  endif
           struct sched_param sched;
+
+          vtbl->np.np_lastpid = ret;
           sched_getparam(ret, &sched);
           nsh_output(vtbl, "%s [%d:%d]\n", cmd, ret, sched.sched_priority);
 

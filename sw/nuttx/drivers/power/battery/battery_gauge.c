@@ -31,7 +31,7 @@
 #include <stdbool.h>
 #include <errno.h>
 #include <string.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <poll.h>
 #include <fcntl.h>
 
@@ -63,7 +63,7 @@ struct battery_gauge_priv_s
   sem_t             wait;
   uint32_t          mask;
   clock_t           interval; /* tick unit */
-  FAR struct pollfd *fds;
+  FAR struct pollfd_s *fds;
   struct work_s     work;
 };
 
@@ -84,7 +84,7 @@ static ssize_t bat_gauge_write(FAR struct file *filep,
 static int     bat_gauge_ioctl(FAR struct file *filep, int cmd,
                                unsigned long arg);
 static int     bat_gauge_poll(FAR struct file *filep,
-                              FAR struct pollfd *fds, bool setup);
+                              FAR struct pollfd_s *fds, bool setup);
 
 /****************************************************************************
  * Private Data
@@ -111,7 +111,7 @@ static void battery_gauge_work(FAR void *arg)
 {
   FAR struct battery_gauge_priv_s *priv =
     (FAR struct battery_gauge_priv_s *)arg;
-  FAR struct pollfd *fds = priv->fds;
+  FAR struct pollfd_s *fds = priv->fds;
   int semcnt;
 
   if (priv->mask != 0)
@@ -312,80 +312,152 @@ static int bat_gauge_ioctl(FAR struct file *filep,
       case BATIOC_STATE:
         {
           FAR int *ptr = (FAR int *)((uintptr_t)arg);
-          if (ptr)
+
+          if (ptr == NULL)
             {
-              ret = dev->ops->state(dev, ptr);
+              break;
             }
+
+          if (dev->ops->state == NULL)
+            {
+              ret = -ENOTTY;
+              break;
+            }
+
+          ret = dev->ops->state(dev, ptr);
         }
         break;
 
       case BATIOC_ONLINE:
         {
           FAR bool *ptr = (FAR bool *)((uintptr_t)arg);
-          if (ptr)
+
+          if (ptr == NULL)
             {
-              ret = dev->ops->online(dev, ptr);
+              break;
             }
+
+          if (dev->ops->online == NULL)
+            {
+              ret = -ENOTTY;
+              break;
+            }
+
+          ret = dev->ops->online(dev, ptr);
         }
         break;
 
       case BATIOC_VOLTAGE:
         {
           FAR int *ptr = (FAR int *)((uintptr_t)arg);
-          if (ptr)
+
+          if (ptr == NULL)
             {
-              ret = dev->ops->voltage(dev, ptr);
+              break;
             }
+
+          if (dev->ops->voltage == NULL)
+            {
+              ret = -ENOTTY;
+              break;
+            }
+
+          ret = dev->ops->voltage(dev, ptr);
         }
         break;
 
       case BATIOC_CAPACITY:
         {
           FAR int *ptr = (FAR int *)((uintptr_t)arg);
-          if (ptr)
+
+          if (ptr == NULL)
             {
-              ret = dev->ops->capacity(dev, ptr);
+              break;
             }
+
+          if (dev->ops->capacity == NULL)
+            {
+              ret = -ENOTTY;
+              break;
+            }
+
+          ret = dev->ops->capacity(dev, ptr);
         }
         break;
 
-        case BATIOC_CURRENT:
+      case BATIOC_CURRENT:
         {
           FAR int *ptr = (FAR int *)((uintptr_t)arg);
-          if (ptr)
+
+          if (ptr == NULL)
             {
-              ret = dev->ops->current(dev, ptr);
+              break;
             }
+
+          if (dev->ops->current == NULL)
+            {
+              ret = -ENOTTY;
+              break;
+            }
+
+          ret = dev->ops->current(dev, ptr);
         }
         break;
 
-        case BATIOC_TEMPERATURE:
+      case BATIOC_TEMPERATURE:
         {
           FAR int *ptr = (FAR int *)((uintptr_t)arg);
-          if (ptr)
+
+          if (ptr == NULL)
             {
-              ret = dev->ops->temp(dev, ptr);
+              break;
             }
+
+          if (dev->ops->temp == NULL)
+            {
+              ret = -ENOTTY;
+              break;
+            }
+
+          ret = dev->ops->temp(dev, ptr);
         }
         break;
 
       case BATIOC_CHIPID:
         {
           FAR unsigned int *ptr = (FAR unsigned int *)((uintptr_t)arg);
-          if (ptr)
+
+          if (ptr == NULL)
             {
-              ret = dev->ops->chipid(dev, ptr);
+              break;
             }
+
+          if (dev->ops->chipid == NULL)
+            {
+              ret = -ENOTTY;
+              break;
+            }
+
+          ret = dev->ops->chipid(dev, ptr);
         }
         break;
 
       case BATIOC_OPERATE:
         {
           FAR int *ptr = (FAR int *)((uintptr_t)arg);
-          if (ptr)
+
+          if (ptr == NULL)
             {
-              ret = dev->ops->operate(dev, ptr);
+              break;
             }
+
+          if (dev->ops->operate == NULL)
+            {
+              ret = -ENOTTY;
+              break;
+            }
+
+          ret = dev->ops->operate(dev, ptr);
         }
         break;
 
@@ -411,7 +483,7 @@ static int bat_gauge_ioctl(FAR struct file *filep,
  ****************************************************************************/
 
 static int bat_gauge_poll(FAR struct file *filep,
-                          FAR struct pollfd *fds, bool setup)
+                          FAR struct pollfd_s *fds, bool setup)
 {
   FAR struct battery_gauge_priv_s *priv = filep->f_priv;
   int ret;
@@ -519,7 +591,7 @@ int battery_gauge_register(FAR const char *devpath,
 
   /* Register the character driver */
 
-  ret = register_driver(devpath, &g_batteryops, 0666, dev);
+  ret = register_driver(devpath, &g_batteryops, 0600, dev);
   if (ret < 0)
     {
       baterr("ERROR: Failed to register driver: %d\n", ret);

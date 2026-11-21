@@ -1,0 +1,161 @@
+############################################################################
+# boards/arm/stm32h7/nucleo-h753zi/src/Make.defs
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.  The
+# ASF licenses this file to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance with the
+# License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+############################################################################
+
+# NOTE: stm32_romfs_initialize.c, stm32_mfrc522.c, stm32_ssd1306.c,
+# stm32_nrf24l01.c and stm32_reset.c also exist in boards/arm/common/stm32.
+# When ARCH_BOARD_COMMON adds one of these names to CSRCS, it is not added
+# again here.  The board version is still the one that is compiled, because
+# the board directories come first in VPATH.
+
+CSRCS = stm32_boot.c stm32_bringup.c
+
+ifeq ($(CONFIG_ADC),y)
+  CSRCS += stm32_adc.c
+endif
+
+ifeq ($(CONFIG_ARCH_LEDS),y)
+  CSRCS += stm32_autoleds.c
+else
+  CSRCS += stm32_userleds.c
+endif
+
+ifeq ($(CONFIG_ARCH_BUTTONS),y)
+  CSRCS += stm32_buttons.c
+endif
+
+ifneq ($(CONFIG_ARCH_BOARD_COMMON)$(CONFIG_STM32_ROMFS),yy)
+  ifeq ($(CONFIG_STM32_ROMFS),y)
+    CSRCS += stm32_romfs_initialize.c
+  endif
+endif
+
+ifeq ($(CONFIG_STM32_I2C),y)
+  CSRCS += stm32_i2c.c
+endif
+
+ifeq ($(CONFIG_STM32_SPI),y)
+  CSRCS += stm32_spi.c
+endif
+
+ifneq ($(CONFIG_ARCH_BOARD_COMMON)$(CONFIG_CL_MFRC522),yy)
+  ifeq ($(CONFIG_NUCLEO_H753ZI_MFRC522_ENABLE),y)
+    CSRCS += stm32_mfrc522.c
+  endif
+endif
+
+ifeq ($(CONFIG_STM32_OTGFS),y)
+  CSRCS += stm32_usb.c
+endif
+
+ifeq ($(CONFIG_BOARDCTL_UNIQUEID),y)
+  CSRCS += stm32_uid.c
+endif
+
+ifeq ($(CONFIG_SENSORS_LSM6DSL),y)
+  CSRCS += stm32_lsm6dsl.c
+endif
+
+ifeq ($(CONFIG_SENSORS_LSM9DS1),y)
+  CSRCS += stm32_lsm9ds1.c
+endif
+
+ifeq ($(CONFIG_SENSORS_LSM303AGR),y)
+  CSRCS += stm32_lsm303agr.c
+endif
+
+ifeq ($(CONFIG_PCA9635PW),y)
+  CSRCS += stm32_pca9635.c
+endif
+
+ifneq ($(CONFIG_ARCH_BOARD_COMMON)$(CONFIG_LCD_SSD1306),yy)
+  ifeq ($(CONFIG_LCD_SSD1306),y)
+    CSRCS += stm32_ssd1306.c
+  endif
+endif
+
+ifeq ($(CONFIG_LCD_ST7796),y)
+  CSRCS += stm32_st7796.c
+endif
+
+ifeq ($(CONFIG_STM32_PROGMEM),y)
+  CSRCS += stm32_progmem.c
+endif
+
+ifneq ($(CONFIG_ARCH_BOARD_COMMON)$(CONFIG_WL_NRF24L01),yy)
+  ifeq ($(CONFIG_WL_NRF24L01),y)
+    CSRCS += stm32_nrf24l01.c
+  endif
+endif
+
+ifeq ($(CONFIG_NUCLEO_H753ZI_GPIO_DRIVER),y)
+  CSRCS += stm32_gpio.c
+endif
+
+ifeq ($(CONFIG_PWM),y)
+  CSRCS += stm32_pwm.c
+endif
+
+ifneq ($(CONFIG_ARCH_BOARD_COMMON)$(CONFIG_BOARDCTL_RESET),yy)
+  ifeq ($(CONFIG_BOARDCTL_RESET),y)
+    CSRCS += stm32_reset.c
+  endif
+endif
+
+ifeq ($(CONFIG_BOARDCTL_BOOT_IMAGE),y)
+  CSRCS += stm32_boot_image.c
+endif
+
+ifeq ($(CONFIG_USBMSC),y)
+  CSRCS += stm32_usbmsc.c
+endif
+
+ifeq ($(CONFIG_USBDEV_COMPOSITE),y)
+  CSRCS += stm32_composite.c
+endif
+
+ifeq ($(CONFIG_MMCSD),y)
+  CSRCS += stm32_mmcsd.c
+endif
+
+ifeq ($(CONFIG_ETC_ROMFS),y)
+  RCSRCS = etc/init.d/rc.sysinit etc/init.d/rcS
+endif
+
+ifeq ($(CONFIG_SENSORS_QENCODER),y)
+  CSRCS += stm32_qencoder.c
+endif
+
+# Board sources are grouped in sub-directories of src/drivers
+
+BOARD_DRVDIRS  = driver_bus driver_generic driver_middleware
+BOARD_DRVDIRS += driver_modules
+
+BOARD_SRCDIR  = $(TOPDIR)$(DELIM)arch$(DELIM)$(CONFIG_ARCH)$(DELIM)src
+BOARD_SRCDIR := $(BOARD_SRCDIR)$(DELIM)board$(DELIM)board
+
+DEPPATH += --dep-path board
+VPATH += :board
+DEPPATH += $(foreach d,$(BOARD_DRVDIRS),--dep-path board/drivers/$(d))
+VPATH += $(foreach d,$(BOARD_DRVDIRS),:board/drivers/$(d))
+CFLAGS += ${INCDIR_PREFIX}$(BOARD_SRCDIR)
+CFLAGS += $(foreach d,$(BOARD_DRVDIRS),\
+            ${INCDIR_PREFIX}$(BOARD_SRCDIR)$(DELIM)drivers$(DELIM)$(d))

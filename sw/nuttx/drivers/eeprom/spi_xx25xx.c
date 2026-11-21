@@ -30,9 +30,10 @@
 
 #include <nuttx/config.h>
 
+#include <sys/param.h>
 #include <sys/types.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 #include <stdio.h>
 
@@ -929,28 +930,43 @@ static off_t ee25xx_seek(FAR struct file *filep, off_t offset, int whence)
       return ret;
     }
 
-  /* Determine the new, requested file position */
+  /* Determine the new, requested file position
+   * For EEPROM sparse files are not allowed.
+   * "offset" can be negative, "newpos" must be between 0 and eedev->size
+   */
 
   switch (whence)
     {
-    case SEEK_CUR:
-      newpos = filep->f_pos + offset;
-      break;
+      case SEEK_CUR:
+        newpos = filep->f_pos + offset;
+        if (newpos < 0 || newpos > eedev->size)
+          {
+            return -EINVAL;
+          }
+        break;
 
-    case SEEK_SET:
-      newpos = offset;
-      break;
+      case SEEK_SET:
+        newpos = offset;
+        if (newpos < 0 || newpos > eedev->size)
+          {
+            return -EINVAL;
+          }
+        break;
 
-    case SEEK_END:
-      newpos = eedev->size + offset;
-      break;
+      case SEEK_END:
+        newpos = eedev->size + offset;
+        if (newpos < 0 || newpos > eedev->size)
+          {
+            return -EINVAL;
+          }
+        break;
 
-    default:
+      default:
 
-      /* Return EINVAL if the whence argument is invalid */
+        /* Return EINVAL if the whence argument is invalid */
 
-      nxmutex_unlock(&eedev->lock);
-      return -EINVAL;
+        nxmutex_unlock(&eedev->lock);
+        return -EINVAL;
     }
 
   /* Opengroup.org:
@@ -1070,6 +1086,7 @@ static ssize_t ee25xx_read(FAR struct ee25xx_dev_s *eedev, off_t offset,
     }
 
   const int ret = nxmutex_lock(&eedev->lock);
+
   if (ret < 0)
     {
       return ret;
@@ -1337,6 +1354,7 @@ static int ee25xx_ioctl(FAR struct ee25xx_dev_s *eedev, int cmd,
         {
           FAR struct eeprom_geometry_s *geo =
             (FAR struct eeprom_geometry_s *)arg;
+
           if (geo != NULL)
             {
               geo->npages   = 0;
@@ -1357,10 +1375,10 @@ static int ee25xx_ioctl(FAR struct ee25xx_dev_s *eedev, int cmd,
         {
           ret = nxmutex_lock(&eedev->lock);
           if (ret == OK)
-          {
-            eedev->freq = (uint32_t)arg;
-            nxmutex_unlock(&eedev->lock);
-          }
+            {
+              eedev->freq = (uint32_t)arg;
+              nxmutex_unlock(&eedev->lock);
+            }
         }
         break;
 
@@ -1435,8 +1453,8 @@ static int ee25xx_populatedev(FAR struct ee25xx_dev_s **eedev,
   /* Check the device type early */
 
   const int devtype_idx = (int)devtype;
-  if (devtype_idx >=
-      (sizeof(g_ee25xx_devices) / sizeof(g_ee25xx_devices[0])))
+
+  if (devtype_idx >= nitems(g_ee25xx_devices))
     {
       return -EINVAL;
     }
@@ -1505,7 +1523,7 @@ int ee25xx_initialize(FAR struct spi_dev_s *dev, uint16_t spi_devid,
       "readonly %d\n", devname, eedev->size, eedev->pgsize,
       eedev->addrlen, eedev->readonly);
 
-  return register_driver(devname, &g_ee25xx_fops, 0666, eedev);
+  return register_driver(devname, &g_ee25xx_fops, 0600, eedev);
 }
 
 /****************************************************************************

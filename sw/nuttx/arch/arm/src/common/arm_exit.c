@@ -27,7 +27,7 @@
 #include <nuttx/config.h>
 
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <sched.h>
 
 #include <nuttx/arch.h>
@@ -62,16 +62,7 @@ void up_exit(int status)
 
   /* Update g_running_tasks */
 
-#ifdef CONFIG_ARCH_ARMV6M
-  /* ARMV6M syscal may trigger hard fault， We use
-   * running_task != NULL to determine whether it is
-   * a context for restoration.
-   */
-
-  g_running_tasks[this_cpu()] = NULL;
-#else
   g_running_tasks[this_cpu()] = this_task();
-#endif
 
   /* Then switch contexts */
 

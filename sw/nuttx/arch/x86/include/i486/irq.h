@@ -153,6 +153,7 @@
 #ifndef __ASSEMBLY__
 struct xcptcontext
 {
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
   /* These are saved copies of instruction pointer and EFLAGS used during
    * signal processing.
    *
@@ -164,7 +165,7 @@ struct xcptcontext
 
   uint32_t saved_eip;
   uint32_t saved_eflags;
-
+#endif
   /* Register save area */
 
   uint32_t regs[XCPTCONTEXT_REGS];
@@ -176,6 +177,25 @@ struct xcptcontext
  ****************************************************************************/
 
 #ifndef __ASSEMBLY__
+
+/* Return program counter */
+
+static inline_function uint32_t up_getpc(void)
+{
+  uint32_t pc;
+
+  asm volatile
+    (
+      "call 1f\n\t"
+      "1:\n\t"
+      "pop %0\n\t"
+      : "=r"(pc)
+      :
+      :
+    );
+
+  return pc;
+}
 
 /* Return stack pointer */
 
@@ -316,14 +336,10 @@ static inline_function void system_call3(unsigned int nbr, uintptr_t parm1,
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

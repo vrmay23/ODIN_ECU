@@ -24,94 +24,87 @@ set(SRCS)
 
 # Common ARM and Cortex-M33 files
 
-if(CONFIG_STM32H5_PROGMEM)
+if(CONFIG_STM32_PROGMEM OR CONFIG_STM32_EDATA)
   list(APPEND SRCS stm32_flash.c)
+endif()
+
+if(CONFIG_STM32_EDATA)
+  list(APPEND SRCS stm32_edata.c)
 endif()
 
 # Required STM32H5 files
 
-list(
-  APPEND
-  SRCS
-  stm32_gpio.c
-  stm32_irq.c
-  stm32_lowputc.c
-  stm32_rcc.c
-  stm32_start.c
-  stm32_pwr.c
-  stm32_timerisr.c
-  stm32_lse.c
-  stm32_lsi.c
-  stm32_uid.c)
-
-if(CONFIG_STM32H5_USART)
-  list(APPEND SRCS stm32_serial.c)
-endif()
-
-if(NOT CONFIG_ARCH_IDLE_CUSTOM)
-  list(APPEND SRCS stm32_idle.c)
-endif()
-
-if(CONFIG_TIMER)
-  list(APPEND SRCS stm32_tim_lowerhalf.c)
-endif()
-
-if(CONFIG_STM32H5_I2C)
-  list(APPEND SRCS stm32_i2c.c)
-endif()
+list(APPEND SRCS stm32_rcc.c stm32_pwr.c stm32_lse.c stm32_sdmmc.c)
 
 if(CONFIG_ADC)
   list(APPEND SRCS stm32_adc.c)
 endif()
 
-if(CONFIG_STM32H5_FDCAN_CHARDRIVER)
+if(CONFIG_STM32_DAC)
+  list(APPEND SRCS stm32_dac.c)
+endif()
+
+if(CONFIG_STM32_FDCAN_CHARDRIVER)
   list(APPEND SRCS stm32_fdcan.c)
 endif()
 
-if(CONFIG_STM32H5_ICACHE)
+if(CONFIG_STM32_ICACHE)
   list(APPEND SRCS stm32_icache.c)
 endif()
 
-if(CONFIG_STM32H5_SPI)
+if(CONFIG_STM32H5_EFUSE)
+  list(APPEND SRCS stm32_efuse.c)
+endif()
+
+if(CONFIG_STM32_SPI)
   list(APPEND SRCS stm32_spi.c)
 endif()
 
-if(CONFIG_STM32H5_QSPI1)
+if(CONFIG_STM32_QSPI1)
   list(APPEND SRCS stm32_qspi.c)
 endif()
 
-if(CONFIG_STM32H5_TIM)
-  list(APPEND SRCS stm32_tim.c)
-endif()
-
-if(CONFIG_STM32H5_HAVE_HSI48)
+if(CONFIG_STM32_HAVE_HSI48)
   list(APPEND SRCS stm32_hsi48.c)
 endif()
 
-if(CONFIG_STM32H5_USBFS)
+if(CONFIG_STM32_USBFS)
   list(APPEND SRCS stm32_usbfs.c)
 endif()
 
-if(CONFIG_STM32H5_ETHMAC)
+if(CONFIG_STM32_USBFS_HOST)
+  list(APPEND SRCS stm32_usbdrdhost.c)
+endif()
+
+if(CONFIG_STM32_ETHMAC)
   list(APPEND SRCS stm32_ethernet.c)
 endif()
 
-if(CONFIG_STM32H5_DMA)
-  list(APPEND SRCS stm32_dma.c)
+if(CONFIG_MDIO_BUS)
+  list(APPEND SRCS stm32_mdio.c)
 endif()
 
-if(CONFIG_STM32H5_DTS)
+if(CONFIG_STM32_DTS)
   list(APPEND SRCS stm32_dts.c)
 endif()
 
-if(CONFIG_STM32H5_PWM)
+if(CONFIG_STM32_PWM)
   list(APPEND SRCS stm32_pwm.c)
+endif()
+
+if(CONFIG_STM32_TIMX_CAP)
+  list(APPEND SRCS stm32_capture.c)
+  if(CONFIG_CAPTURE)
+    list(APPEND SRCS stm32_capture_lowerhalf.c)
+  endif()
 endif()
 
 # Required chip type specific files
 
-if(CONFIG_STM32H5_STM32H5XXXX)
+if(CONFIG_STM32_STM32H5XXXX)
   list(APPEND SRCS stm32h5xx_rcc.c)
 endif()
 
 target_sources(arch PRIVATE ${SRCS})
+
+add_subdirectory(${NUTTX_DIR}/arch/arm/src/common/stm32 stm32_common)

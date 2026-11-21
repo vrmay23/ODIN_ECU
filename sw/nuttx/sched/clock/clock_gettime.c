@@ -30,7 +30,7 @@
 #include <time.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/fs/fs.h>
 #include <nuttx/nuttx.h>
@@ -55,23 +55,26 @@ static clock_t clock_process_runtime(FAR struct tcb_s *tcb)
 # ifdef HAVE_GROUP_MEMBERS
   FAR struct task_group_s *group;
   FAR sq_entry_t *curr;
-  clock_t runtime = 0;
+  clock_t runtime;
   irqstate_t flags;
 
   group = tcb->group;
 
+  /* The threads that left the group count too */
+
   flags = spin_lock_irqsave(&group->tg_lock);
+  runtime = group->tg_run_time;
   sq_for_every(&group->tg_members, curr)
     {
       tcb = container_of(curr, struct tcb_s, member);
 
-      runtime += tcb->run_time;
+      runtime += nxsched_critmon_runtime(tcb);
     }
 
   spin_unlock_irqrestore(&group->tg_lock, flags);
   return runtime;
 # else  /* HAVE_GROUP_MEMBERS */
-  return tcb->run_time;
+  return nxsched_critmon_runtime(tcb);
 # endif /* HAVE_GROUP_MEMBERS */
 }
 #endif
@@ -99,16 +102,9 @@ int nxclock_gettime(clockid_t clock_id, FAR struct timespec *tp)
 
   if (clock_id == CLOCK_MONOTONIC || clock_id == CLOCK_BOOTTIME)
     {
-      /* The the time elapsed since the timer was initialized at power on
-       * reset, excluding the time that the system is suspended.
-       */
-
-      clock_ticks2time(tp, clock_get_sched_ticks());
-    }
-  else if (clock_id == CLOCK_BOOTTIME)
-    {
-      /* The the time elapsed since the timer was initialized at power on
-       * reset, including the time that the system is suspended..
+      /* The time elapsed since the timer was initialized at power on
+       * reset.  Must be a live read: the sched tick counter is frozen
+       * while no timeout is armed on SCHED_TICKLESS.
        */
 
       clock_systime_timespec(tp);
@@ -145,7 +141,7 @@ int nxclock_gettime(clockid_t clock_id, FAR struct timespec *tp)
         }
 
       ret = file_ioctl(filep, PTP_CLOCK_GETTIME, tp);
-      fs_putfilep(filep);
+      file_put(filep);
     }
 #endif
   else
@@ -168,11 +164,11 @@ int nxclock_gettime(clockid_t clock_id, FAR struct timespec *tp)
         {
           if (clock_type == CLOCK_PROCESS_CPUTIME_ID)
             {
-              up_perf_convert(clock_process_runtime(tcb), tp);
+              perf_convert(clock_process_runtime(tcb), tp);
             }
           else if (clock_type == CLOCK_THREAD_CPUTIME_ID)
             {
-              up_perf_convert(tcb->run_time, tp);
+              perf_convert(nxsched_critmon_runtime(tcb), tp);
             }
           else
             {

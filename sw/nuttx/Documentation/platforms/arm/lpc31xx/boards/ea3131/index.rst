@@ -1,6 +1,8 @@
-======
-EA3131
-======
+=======================
+Embedded Artists EA3131
+=======================
+
+.. tags:: arch:arm, chip:lpc31xx, vendor:nxp
 
 This documentation discusses the port of NuttX to the Embedded Artists EA3131 board.
 
@@ -81,7 +83,7 @@ be modified to point to the correct path to the Cortex-M3 GCC toolchain (if
 different from the default in your PATH variable).
 
 If you have no Cortex-M3 toolchain, one can be downloaded from the NuttX
-Bitbucket download site (https://bitbucket.org/nuttx/buildroot/downloads/).
+buildroot repository (https://github.com/patacongo/buildroot).
 This GNU toolchain builds and executes in the Linux or Cygwin environment.
 
 1. You must have already configured NuttX in ``<some-dir>/nuttx``.
@@ -629,7 +631,7 @@ pgnsh
 -----
 
 This is the same configuration as nsh, but with On-Demand paging enabled.  See
-https://nuttx.apache.org/docs/latest/components/paging.html. This configuration
+https://nuttx.apache.org/docs/latest/os/memory/paging.html. This configuration
 is an experiment for the purposes of test and debug.  At present, this does not
 produce functioning, usable system
 

@@ -29,13 +29,15 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <mqueue.h>
+#include <pthread.h>
+#include <unistd.h>
 #include <sys/ioctl.h>
 #include <sys/boardctl.h>
 
 #include "ofloader.h"
 
 /****************************************************************************
- * Private Typess
+ * Private Types
  ****************************************************************************/
 
 struct devinfo_s
@@ -163,6 +165,7 @@ static ssize_t read_safe(int fd, FAR uint8_t *buff, size_t size)
   while (i < size)
     {
       ssize_t ret = read(fd, buff + i, size - i);
+
       if (ret < 0)
         {
           return -errno;
@@ -181,6 +184,7 @@ static ssize_t write_safe(int fd, FAR uint8_t *buff, size_t size)
   while (i < size)
     {
       ssize_t ret = write(fd, buff + i, size - i);
+
       if (ret < 0)
         {
           return -errno;
@@ -320,16 +324,10 @@ int main(int argc, FAR char *argv[])
   size_t i;
   mqd_t mq;
 
-#if defined(CONFIG_BOARDCTL) && !defined(CONFIG_NSH_ARCHINIT)
-  /* Perform architecture-specific initialization (if configured) */
-
-  boardctl(BOARDIOC_INIT, 0);
-
-#  ifdef CONFIG_BOARDCTL_FINALINIT
+#ifdef CONFIG_BOARDCTL_FINALINIT
   /* Perform architecture-specific final-initialization (if configured) */
 
   boardctl(BOARDIOC_FINALINIT, 0);
-#  endif
 #endif
 
   memset(&mqattr, 0, sizeof(struct mq_attr));

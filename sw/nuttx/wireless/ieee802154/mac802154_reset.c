@@ -29,7 +29,7 @@
 #include <stdlib.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <string.h>
 
 #include "mac802154.h"
@@ -130,6 +130,7 @@ int mac802154_req_reset(MACHANDLE mac, bool resetattr)
     }
 
   priv->nrxusers = 0;
+  priv->oprx = false;
 
   return OK;
 }

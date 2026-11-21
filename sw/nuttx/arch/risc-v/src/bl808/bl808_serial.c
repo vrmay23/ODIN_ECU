@@ -27,14 +27,15 @@
 #include <nuttx/config.h>
 #include <nuttx/arch.h>
 
+#include <sys/param.h>
 #include <sys/types.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <unistd.h>
 #include <string.h>
 #include <errno.h>
-#include <debug.h>
 
+#include <nuttx/debug.h>
 #include <nuttx/irq.h>
 #include <nuttx/serial/serial.h>
 #include <nuttx/fs/ioctl.h>
@@ -517,7 +518,7 @@ static void bl808_shutdown(struct uart_dev_s *dev)
  * Description:
  *   Configure the UART to operation in interrupt driven mode.  This method
  *   is called when the serial port is opened.  Normally, this is just after
- *   the the setup() method is called, however, the serial console may
+ *   the setup() method is called, however, the serial console may
  *   operate in a non-interrupt driven mode during the boot phase.
  *
  *   RX and TX interrupts are not enabled by the attach method (unless the
@@ -977,7 +978,7 @@ void bl808_serialinit(void)
   /* Register all UARTs */
 
   strlcpy(devname, "/dev/ttySx", sizeof(devname));
-  for (i = 0; i < sizeof(g_uart_devs) / sizeof(g_uart_devs[0]); i++)
+  for (i = 0; i < nitems(g_uart_devs); i++)
     {
       if (g_uart_devs[i] == 0)
         {

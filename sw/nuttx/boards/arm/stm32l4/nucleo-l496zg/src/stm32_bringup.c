@@ -27,31 +27,14 @@
 #include <nuttx/config.h>
 
 #include <sys/types.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <syslog.h>
 
 #include "nucleo-144.h"
 #include <nuttx/fs/fs.h>
 #include <nuttx/leds/userled.h>
 
-#include "stm32l4_i2c.h"
-
-/****************************************************************************
- * Private Data
- ****************************************************************************/
-
-#if defined(CONFIG_STM32L4_I2C1)
-struct i2c_master_s *i2c1;
-#endif
-#if defined(CONFIG_STM32L4_I2C2)
-struct i2c_master_s *i2c2;
-#endif
-#if defined(CONFIG_STM32L4_I2C3)
-struct i2c_master_s *i2c3;
-#endif
-#if defined(CONFIG_STM32L4_I2C4)
-struct i2c_master_s *i2c4;
-#endif
+#include "board_common.h"
 
 /****************************************************************************
  * Public Functions
@@ -66,25 +49,20 @@ struct i2c_master_s *i2c4;
  *   CONFIG_BOARD_LATE_INITIALIZE=y :
  *     Called from board_late_initialize().
  *
- *   CONFIG_BOARD_LATE_INITIALIZE=n && CONFIG_BOARDCTL=y :
- *     Called from the NSH library
- *
  ****************************************************************************/
 
 int stm32_bringup(void)
 {
   int ret;
 
-#ifdef CONFIG_FS_PROCFS
-  /* Mount the procfs file system */
+  /* Initialize the board features common to all STM32 boards */
 
-  ret = nx_mount(NULL, STM32_PROCFS_MOUNTPOINT, "procfs", 0, NULL);
+  ret = stm32_common_initialize();
   if (ret < 0)
     {
-      syslog(LOG_ERR, "ERROR: Failed to mount procfs at %s: %d\n",
-             STM32_PROCFS_MOUNTPOINT, ret);
+      syslog(LOG_ERR, "ERROR: stm32_common_initialize() failed: %d\n",
+             ret);
     }
-#endif
 
 #if !defined(CONFIG_ARCH_LEDS) && defined(CONFIG_USERLED_LOWER)
   /* Register the LED driver */
@@ -105,7 +83,7 @@ int stm32_bringup(void)
       syslog(LOG_ERR, "ERROR: stm32_adc_setup failed: %d\n", ret);
     }
 
-#ifdef CONFIG_STM32L4_DFSDM
+#ifdef CONFIG_STM32_DFSDM
   /* Initialize DFSDM and register its filters as additional ADC devices. */
 
   ret = stm32_dfsdm_setup();
@@ -151,46 +129,13 @@ int stm32_bringup(void)
 
   /* Initialize the SDIO block driver */
 
-  ret = stm32l4_sdio_initialize();
+  ret = stm32_sdio_initialize();
   if (ret != OK)
     {
       ferr("ERROR: Failed to initialize MMC/SD driver: %d\n", ret);
       return ret;
     }
 #endif
-
-#if defined(CONFIG_I2C)
-  /* Configure I2C */
-
-  /* REVISIT: this is ugly! */
-
-#if defined(CONFIG_STM32L4_I2C1)
-  i2c1 = stm32l4_i2cbus_initialize(1);
-#endif
-#if defined(CONFIG_STM32L4_I2C2)
-  i2c2 = stm32l4_i2cbus_initialize(2);
-#endif
-#if defined(CONFIG_STM32L4_I2C3)
-  i2c3 = stm32l4_i2cbus_initialize(3);
-#endif
-#if defined(CONFIG_STM32L4_I2C4)
-  i2c4 = stm32l4_i2cbus_initialize(4);
-#endif
-#ifdef CONFIG_I2C_DRIVER
-#if defined(CONFIG_STM32L4_I2C1)
-  i2c_register(i2c1, 1);
-#endif
-#if defined(CONFIG_STM32L4_I2C2)
-  i2c_register(i2c2, 2);
-#endif
-#if defined(CONFIG_STM32L4_I2C3)
-  i2c_register(i2c3, 3);
-#endif
-#if defined(CONFIG_STM32L4_I2C4)
-  i2c_register(i2c4, 4);
-#endif
-#endif
-#endif /* CONFIG_I2C */
 
   UNUSED(ret);
   return OK;

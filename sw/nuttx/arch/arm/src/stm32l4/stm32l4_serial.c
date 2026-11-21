@@ -33,8 +33,8 @@
 #include <string.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
 
+#include <nuttx/debug.h>
 #include <nuttx/irq.h>
 #include <nuttx/arch.h>
 #include <nuttx/fs/ioctl.h>
@@ -79,14 +79,14 @@
  */
 
 #  if defined(CONFIG_USART2_RXDMA) || defined(CONFIG_USART3_RXDMA)
-#    if !defined(CONFIG_STM32L4_DMA1) && !defined(CONFIG_STM32L4_DMAMUX)
-#      error STM32L4 USART2/3 receive DMA requires CONFIG_STM32L4_DMA1
+#    if !defined(CONFIG_STM32_DMA1) && !defined(CONFIG_STM32_DMAMUX)
+#      error STM32L4 USART2/3 receive DMA requires CONFIG_STM32_DMA1
 #    endif
 #  endif
 
 #  if defined(CONFIG_UART4_RXDMA) || defined(CONFIG_UART5_RXDMA)
-#    if !defined(CONFIG_STM32L4_DMA2) && !defined(CONFIG_STM32L4_DMAMUX)
-#      error STM32L4 UART4/5 receive DMA requires CONFIG_STM32L4_DMA2
+#    if !defined(CONFIG_STM32_DMA2) && !defined(CONFIG_STM32_DMAMUX)
+#      error STM32L4 UART4/5 receive DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 
@@ -113,7 +113,7 @@
 
 /* UART2-5 have no alternate channels without DMAMUX */
 
-#  ifndef CONFIG_STM32L4_HAVE_DMAMUX
+#  ifndef CONFIG_STM32_HAVE_DMAMUX
 #    define DMAMAP_USART2_RX  DMACHAN_USART2_RX
 #    define DMAMAP_USART3_RX  DMACHAN_USART3_RX
 #    define DMAMAP_UART4_RX   DMACHAN_UART4_RX
@@ -146,11 +146,11 @@
  * can be individually invalidated.
  */
 
-#  if !defined(CONFIG_STM32L4_SERIAL_RXDMA_BUFFER_SIZE) || \
-      CONFIG_STM32L4_SERIAL_RXDMA_BUFFER_SIZE == 0
+#  if !defined(CONFIG_STM32_SERIAL_RXDMA_BUFFER_SIZE) || \
+      CONFIG_STM32_SERIAL_RXDMA_BUFFER_SIZE == 0
 #    define RXDMA_BUFFER_SIZE 32
 #  else
-#    define RXDMA_BUFFER_SIZE ((CONFIG_STM32L4_SERIAL_RXDMA_BUFFER_SIZE + 31) & ~31)
+#    define RXDMA_BUFFER_SIZE ((CONFIG_STM32_SERIAL_RXDMA_BUFFER_SIZE + 31) & ~31)
 #  endif
 
 /* DMA priority */
@@ -182,8 +182,8 @@
 
 /* Power management definitions */
 
-#if defined(CONFIG_PM) && !defined(CONFIG_STM32L4_PM_SERIAL_ACTIVITY)
-#  define CONFIG_STM32L4_PM_SERIAL_ACTIVITY  10
+#if defined(CONFIG_PM) && !defined(CONFIG_STM32_PM_SERIAL_ACTIVITY)
+#  define CONFIG_STM32_PM_SERIAL_ACTIVITY  10
 #endif
 
 /* Keep track if a Break was set
@@ -197,7 +197,7 @@
  * See stm32l4serial_restoreusartint where the masking is done.
  */
 
-#ifdef CONFIG_STM32L4_SERIALBRK_BSDCOMPAT
+#ifdef CONFIG_STM32_SERIALBRK_BSDCOMPAT
 #  define USART_CR1_IE_BREAK_INPROGRESS_SHFTS 15
 #  define USART_CR1_IE_BREAK_INPROGRESS (1 << USART_CR1_IE_BREAK_INPROGRESS_SHFTS)
 #endif
@@ -209,7 +209,7 @@
  * Private Types
  ****************************************************************************/
 
-struct stm32l4_serial_s
+struct stm32_serial_s
 {
   struct uart_dev_s dev;       /* Generic UART device */
   uint16_t          ie;        /* Saved interrupt mask bits value */
@@ -323,9 +323,9 @@ static int  stm32l4serial_dmasetup(struct uart_dev_s *dev);
 static void stm32l4serial_dmashutdown(struct uart_dev_s *dev);
 static int  stm32l4serial_dmareceive(struct uart_dev_s *dev,
                                      unsigned int *status);
-static void stm32l4serial_dmareenable(struct stm32l4_serial_s *priv);
+static void stm32l4serial_dmareenable(struct stm32_serial_s *priv);
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
-static bool stm32l4serial_dmaiflowrestart(struct stm32l4_serial_s *priv);
+static bool stm32l4serial_dmaiflowrestart(struct stm32_serial_s *priv);
 #endif
 static void stm32l4serial_dmarxint(struct uart_dev_s *dev, bool enable);
 static bool stm32l4serial_dmarxavailable(struct uart_dev_s *dev);
@@ -391,7 +391,7 @@ static const struct uart_ops_s g_uart_dma_ops =
 
 /* I/O buffers */
 
-#ifdef CONFIG_STM32L4_LPUART1_SERIALDRIVER
+#ifdef CONFIG_STM32_LPUART1_SERIALDRIVER
 static char g_lpuart1rxbuffer[CONFIG_LPUART1_RXBUFSIZE];
 static char g_lpuart1txbuffer[CONFIG_LPUART1_TXBUFSIZE];
 #  ifdef CONFIG_LPUART1_RXDMA
@@ -399,7 +399,7 @@ static char g_lpuart1rxfifo[RXDMA_BUFFER_SIZE];
 #  endif
 #endif
 
-#ifdef CONFIG_STM32L4_USART1_SERIALDRIVER
+#ifdef CONFIG_STM32_USART1_SERIALDRIVER
 static char g_usart1rxbuffer[CONFIG_USART1_RXBUFSIZE];
 static char g_usart1txbuffer[CONFIG_USART1_TXBUFSIZE];
 #  ifdef CONFIG_USART1_RXDMA
@@ -407,7 +407,7 @@ static char g_usart1rxfifo[RXDMA_BUFFER_SIZE];
 #  endif
 #endif
 
-#ifdef CONFIG_STM32L4_USART2_SERIALDRIVER
+#ifdef CONFIG_STM32_USART2_SERIALDRIVER
 static char g_usart2rxbuffer[CONFIG_USART2_RXBUFSIZE];
 static char g_usart2txbuffer[CONFIG_USART2_TXBUFSIZE];
 #  ifdef CONFIG_USART2_RXDMA
@@ -415,7 +415,7 @@ static char g_usart2rxfifo[RXDMA_BUFFER_SIZE];
 #  endif
 #endif
 
-#ifdef CONFIG_STM32L4_USART3_SERIALDRIVER
+#ifdef CONFIG_STM32_USART3_SERIALDRIVER
 static char g_usart3rxbuffer[CONFIG_USART3_RXBUFSIZE];
 static char g_usart3txbuffer[CONFIG_USART3_TXBUFSIZE];
 #  ifdef CONFIG_USART3_RXDMA
@@ -423,7 +423,7 @@ static char g_usart3rxfifo[RXDMA_BUFFER_SIZE];
 #  endif
 #endif
 
-#ifdef CONFIG_STM32L4_UART4_SERIALDRIVER
+#ifdef CONFIG_STM32_UART4_SERIALDRIVER
 static char g_uart4rxbuffer[CONFIG_UART4_RXBUFSIZE];
 static char g_uart4txbuffer[CONFIG_UART4_TXBUFSIZE];
 #  ifdef CONFIG_UART4_RXDMA
@@ -431,7 +431,7 @@ static char g_uart4rxfifo[RXDMA_BUFFER_SIZE];
 #  endif
 #endif
 
-#ifdef CONFIG_STM32L4_UART5_SERIALDRIVER
+#ifdef CONFIG_STM32_UART5_SERIALDRIVER
 static char g_uart5rxbuffer[CONFIG_UART5_RXBUFSIZE];
 static char g_uart5txbuffer[CONFIG_UART5_TXBUFSIZE];
 #  ifdef CONFIG_UART5_RXDMA
@@ -441,8 +441,8 @@ static char g_uart5rxfifo[RXDMA_BUFFER_SIZE];
 
 /* This describes the state of the STM32 LPUART1 port. */
 
-#ifdef CONFIG_STM32L4_LPUART1_SERIALDRIVER
-static struct stm32l4_serial_s g_lpuart1priv =
+#ifdef CONFIG_STM32_LPUART1_SERIALDRIVER
+static struct stm32_serial_s g_lpuart1priv =
 {
   .dev =
     {
@@ -467,13 +467,13 @@ static struct stm32l4_serial_s g_lpuart1priv =
       .priv      = &g_lpuart1priv,
     },
 
-  .irq           = STM32L4_IRQ_LPUART1,
+  .irq           = STM32_IRQ_LPUART1,
   .parity        = CONFIG_LPUART1_PARITY,
   .bits          = CONFIG_LPUART1_BITS,
   .stopbits2     = CONFIG_LPUART1_2STOP,
   .baud          = CONFIG_LPUART1_BAUD,
-  .apbclock      = STM32L4_PCLK1_FREQUENCY,
-  .usartbase     = STM32L4_LPUART1_BASE,
+  .apbclock      = STM32_PCLK1_FREQUENCY,
+  .usartbase     = STM32_LPUART1_BASE,
   .tx_gpio       = GPIO_LPUART1_TX,
   .rx_gpio       = GPIO_LPUART1_RX,
 #  if defined(CONFIG_SERIAL_OFLOWCONTROL) && defined(CONFIG_LPUART1_OFLOWCONTROL)
@@ -503,8 +503,8 @@ static struct stm32l4_serial_s g_lpuart1priv =
 
 /* This describes the state of the STM32 USART1 port. */
 
-#ifdef CONFIG_STM32L4_USART1_SERIALDRIVER
-static struct stm32l4_serial_s g_usart1priv =
+#ifdef CONFIG_STM32_USART1_SERIALDRIVER
+static struct stm32_serial_s g_usart1priv =
 {
   .dev =
     {
@@ -529,13 +529,13 @@ static struct stm32l4_serial_s g_usart1priv =
       .priv      = &g_usart1priv,
     },
 
-  .irq           = STM32L4_IRQ_USART1,
+  .irq           = STM32_IRQ_USART1,
   .parity        = CONFIG_USART1_PARITY,
   .bits          = CONFIG_USART1_BITS,
   .stopbits2     = CONFIG_USART1_2STOP,
   .baud          = CONFIG_USART1_BAUD,
-  .apbclock      = STM32L4_PCLK2_FREQUENCY,
-  .usartbase     = STM32L4_USART1_BASE,
+  .apbclock      = STM32_PCLK2_FREQUENCY,
+  .usartbase     = STM32_USART1_BASE,
   .tx_gpio       = GPIO_USART1_TX,
   .rx_gpio       = GPIO_USART1_RX,
 #  if defined(CONFIG_SERIAL_OFLOWCONTROL) && defined(CONFIG_USART1_OFLOWCONTROL)
@@ -565,8 +565,8 @@ static struct stm32l4_serial_s g_usart1priv =
 
 /* This describes the state of the STM32 USART2 port. */
 
-#ifdef CONFIG_STM32L4_USART2_SERIALDRIVER
-static struct stm32l4_serial_s g_usart2priv =
+#ifdef CONFIG_STM32_USART2_SERIALDRIVER
+static struct stm32_serial_s g_usart2priv =
 {
   .dev =
     {
@@ -591,13 +591,13 @@ static struct stm32l4_serial_s g_usart2priv =
       .priv      = &g_usart2priv,
     },
 
-  .irq           = STM32L4_IRQ_USART2,
+  .irq           = STM32_IRQ_USART2,
   .parity        = CONFIG_USART2_PARITY,
   .bits          = CONFIG_USART2_BITS,
   .stopbits2     = CONFIG_USART2_2STOP,
   .baud          = CONFIG_USART2_BAUD,
-  .apbclock      = STM32L4_PCLK1_FREQUENCY,
-  .usartbase     = STM32L4_USART2_BASE,
+  .apbclock      = STM32_PCLK1_FREQUENCY,
+  .usartbase     = STM32_USART2_BASE,
   .tx_gpio       = GPIO_USART2_TX,
   .rx_gpio       = GPIO_USART2_RX,
 #  if defined(CONFIG_SERIAL_OFLOWCONTROL) && defined(CONFIG_USART2_OFLOWCONTROL)
@@ -627,8 +627,8 @@ static struct stm32l4_serial_s g_usart2priv =
 
 /* This describes the state of the STM32 USART3 port. */
 
-#ifdef CONFIG_STM32L4_USART3_SERIALDRIVER
-static struct stm32l4_serial_s g_usart3priv =
+#ifdef CONFIG_STM32_USART3_SERIALDRIVER
+static struct stm32_serial_s g_usart3priv =
 {
   .dev =
     {
@@ -653,13 +653,13 @@ static struct stm32l4_serial_s g_usart3priv =
       .priv      = &g_usart3priv,
     },
 
-  .irq           = STM32L4_IRQ_USART3,
+  .irq           = STM32_IRQ_USART3,
   .parity        = CONFIG_USART3_PARITY,
   .bits          = CONFIG_USART3_BITS,
   .stopbits2     = CONFIG_USART3_2STOP,
   .baud          = CONFIG_USART3_BAUD,
-  .apbclock      = STM32L4_PCLK1_FREQUENCY,
-  .usartbase     = STM32L4_USART3_BASE,
+  .apbclock      = STM32_PCLK1_FREQUENCY,
+  .usartbase     = STM32_USART3_BASE,
   .tx_gpio       = GPIO_USART3_TX,
   .rx_gpio       = GPIO_USART3_RX,
 #  if defined(CONFIG_SERIAL_OFLOWCONTROL) && defined(CONFIG_USART3_OFLOWCONTROL)
@@ -689,8 +689,8 @@ static struct stm32l4_serial_s g_usart3priv =
 
 /* This describes the state of the STM32 UART4 port. */
 
-#ifdef CONFIG_STM32L4_UART4_SERIALDRIVER
-static struct stm32l4_serial_s g_uart4priv =
+#ifdef CONFIG_STM32_UART4_SERIALDRIVER
+static struct stm32_serial_s g_uart4priv =
 {
   .dev =
     {
@@ -715,7 +715,7 @@ static struct stm32l4_serial_s g_uart4priv =
       .priv      = &g_uart4priv,
     },
 
-  .irq           = STM32L4_IRQ_UART4,
+  .irq           = STM32_IRQ_UART4,
   .parity        = CONFIG_UART4_PARITY,
   .bits          = CONFIG_UART4_BITS,
   .stopbits2     = CONFIG_UART4_2STOP,
@@ -728,8 +728,8 @@ static struct stm32l4_serial_s g_uart4priv =
   .rts_gpio      = GPIO_UART4_RTS,
 #  endif
   .baud          = CONFIG_UART4_BAUD,
-  .apbclock      = STM32L4_PCLK1_FREQUENCY,
-  .usartbase     = STM32L4_UART4_BASE,
+  .apbclock      = STM32_PCLK1_FREQUENCY,
+  .usartbase     = STM32_UART4_BASE,
   .tx_gpio       = GPIO_UART4_TX,
   .rx_gpio       = GPIO_UART4_RX,
 #  ifdef CONFIG_UART4_RXDMA
@@ -751,8 +751,8 @@ static struct stm32l4_serial_s g_uart4priv =
 
 /* This describes the state of the STM32 UART5 port. */
 
-#ifdef CONFIG_STM32L4_UART5_SERIALDRIVER
-static struct stm32l4_serial_s g_uart5priv =
+#ifdef CONFIG_STM32_UART5_SERIALDRIVER
+static struct stm32_serial_s g_uart5priv =
 {
   .dev =
     {
@@ -777,7 +777,7 @@ static struct stm32l4_serial_s g_uart5priv =
       .priv     = &g_uart5priv,
     },
 
-  .irq            = STM32L4_IRQ_UART5,
+  .irq            = STM32_IRQ_UART5,
   .parity         = CONFIG_UART5_PARITY,
   .bits           = CONFIG_UART5_BITS,
   .stopbits2      = CONFIG_UART5_2STOP,
@@ -790,8 +790,8 @@ static struct stm32l4_serial_s g_uart5priv =
   .rts_gpio      = GPIO_UART5_RTS,
 #  endif
   .baud           = CONFIG_UART5_BAUD,
-  .apbclock       = STM32L4_PCLK1_FREQUENCY,
-  .usartbase      = STM32L4_UART5_BASE,
+  .apbclock       = STM32_PCLK1_FREQUENCY,
+  .usartbase      = STM32_UART5_BASE,
   .tx_gpio        = GPIO_UART5_TX,
   .rx_gpio        = GPIO_UART5_RX,
 #  ifdef CONFIG_UART5_RXDMA
@@ -813,25 +813,25 @@ static struct stm32l4_serial_s g_uart5priv =
 
 /* This table lets us iterate over the configured USARTs */
 
-static struct stm32l4_serial_s *
-const g_uart_devs[STM32L4_NLPUART + STM32L4_NUSART + STM32L4_NUART] =
+static struct stm32_serial_s *
+const g_uart_devs[STM32_NLPUART + STM32_NUSART + STM32_NUART] =
 {
-#ifdef CONFIG_STM32L4_LPUART1_SERIALDRIVER
+#ifdef CONFIG_STM32_LPUART1_SERIALDRIVER
   [0] = &g_lpuart1priv,
 #endif
-#ifdef CONFIG_STM32L4_USART1_SERIALDRIVER
+#ifdef CONFIG_STM32_USART1_SERIALDRIVER
   [1] = &g_usart1priv,
 #endif
-#ifdef CONFIG_STM32L4_USART2_SERIALDRIVER
+#ifdef CONFIG_STM32_USART2_SERIALDRIVER
   [2] = &g_usart2priv,
 #endif
-#ifdef CONFIG_STM32L4_USART3_SERIALDRIVER
+#ifdef CONFIG_STM32_USART3_SERIALDRIVER
   [3] = &g_usart3priv,
 #endif
-#ifdef CONFIG_STM32L4_UART4_SERIALDRIVER
+#ifdef CONFIG_STM32_UART4_SERIALDRIVER
   [4] = &g_uart4priv,
 #endif
-#ifdef CONFIG_STM32L4_UART5_SERIALDRIVER
+#ifdef CONFIG_STM32_UART5_SERIALDRIVER
   [5] = &g_uart5priv,
 #endif
 };
@@ -858,7 +858,7 @@ static struct
  ****************************************************************************/
 
 static inline
-uint32_t stm32l4serial_getreg(struct stm32l4_serial_s *priv, int offset)
+uint32_t stm32l4serial_getreg(struct stm32_serial_s *priv, int offset)
 {
   return getreg32(priv->usartbase + offset);
 }
@@ -867,7 +867,7 @@ uint32_t stm32l4serial_getreg(struct stm32l4_serial_s *priv, int offset)
  * Name: stm32l4serial_putreg
  ****************************************************************************/
 
-static inline void stm32l4serial_putreg(struct stm32l4_serial_s *priv,
+static inline void stm32l4serial_putreg(struct stm32_serial_s *priv,
                                         int offset, uint32_t value)
 {
   putreg32(value, priv->usartbase + offset);
@@ -878,7 +878,7 @@ static inline void stm32l4serial_putreg(struct stm32l4_serial_s *priv,
  ****************************************************************************/
 
 static inline
-void stm32l4serial_setusartint(struct stm32l4_serial_s *priv,
+void stm32l4serial_setusartint(struct stm32_serial_s *priv,
                                uint16_t ie)
 {
   uint32_t cr;
@@ -891,22 +891,22 @@ void stm32l4serial_setusartint(struct stm32l4_serial_s *priv,
    * enable/usage table above)
    */
 
-  cr = stm32l4serial_getreg(priv, STM32L4_USART_CR1_OFFSET);
+  cr = stm32l4serial_getreg(priv, STM32_USART_CR1_OFFSET);
   cr &= ~(USART_CR1_USED_INTS);
   cr |= (ie & (USART_CR1_USED_INTS));
-  stm32l4serial_putreg(priv, STM32L4_USART_CR1_OFFSET, cr);
+  stm32l4serial_putreg(priv, STM32_USART_CR1_OFFSET, cr);
 
-  cr = stm32l4serial_getreg(priv, STM32L4_USART_CR3_OFFSET);
+  cr = stm32l4serial_getreg(priv, STM32_USART_CR3_OFFSET);
   cr &= ~USART_CR3_EIE;
   cr |= (ie & USART_CR3_EIE);
-  stm32l4serial_putreg(priv, STM32L4_USART_CR3_OFFSET, cr);
+  stm32l4serial_putreg(priv, STM32_USART_CR3_OFFSET, cr);
 }
 
 /****************************************************************************
  * Name: up_restoreusartint
  ****************************************************************************/
 
-static void stm32l4serial_restoreusartint(struct stm32l4_serial_s *priv,
+static void stm32l4serial_restoreusartint(struct stm32_serial_s *priv,
                                           uint16_t ie)
 {
   irqstate_t flags;
@@ -922,7 +922,7 @@ static void stm32l4serial_restoreusartint(struct stm32l4_serial_s *priv,
  * Name: stm32l4serial_disableusartint
  ****************************************************************************/
 
-static void stm32l4serial_disableusartint(struct stm32l4_serial_s *priv,
+static void stm32l4serial_disableusartint(struct stm32_serial_s *priv,
                                           uint16_t *ie)
 {
   irqstate_t flags;
@@ -959,8 +959,8 @@ static void stm32l4serial_disableusartint(struct stm32l4_serial_s *priv,
        * USART_CR3_CTSIE    USART_ISR_CTS    CTS flag          (not used)
        */
 
-      cr1 = stm32l4serial_getreg(priv, STM32L4_USART_CR1_OFFSET);
-      cr3 = stm32l4serial_getreg(priv, STM32L4_USART_CR3_OFFSET);
+      cr1 = stm32l4serial_getreg(priv, STM32_USART_CR1_OFFSET);
+      cr3 = stm32l4serial_getreg(priv, STM32_USART_CR3_OFFSET);
 
       /* Return the current interrupt mask value for the used interrupts.
        * Notice that this depends on the fact that none of the used interrupt
@@ -988,11 +988,11 @@ static void stm32l4serial_disableusartint(struct stm32l4_serial_s *priv,
  ****************************************************************************/
 
 #ifdef SERIAL_HAVE_RXDMA
-static int stm32l4serial_dmanextrx(struct stm32l4_serial_s *priv)
+static int stm32l4serial_dmanextrx(struct stm32_serial_s *priv)
 {
   size_t dmaresidual;
 
-  dmaresidual = stm32l4_dmaresidual(priv->rxdma);
+  dmaresidual = stm32_dmaresidual(priv->rxdma);
 
   return (RXDMA_BUFFER_SIZE - (int)dmaresidual);
 }
@@ -1007,7 +1007,7 @@ static int stm32l4serial_dmanextrx(struct stm32l4_serial_s *priv)
  ****************************************************************************/
 
 #ifndef CONFIG_SUPPRESS_UART_CONFIG
-static void stm32l4serial_setbaud_usart(struct stm32l4_serial_s *priv)
+static void stm32l4serial_setbaud_usart(struct stm32_serial_s *priv)
 {
   /* This first implementation is for U[S]ARTs that support oversampling
    * by 8 in additional to the standard oversampling by 16.
@@ -1035,8 +1035,8 @@ static void stm32l4serial_setbaud_usart(struct stm32l4_serial_s *priv)
 
   /* Use oversamply by 8 only if the divisor is small.  But what is small? */
 
-  cr1 = stm32l4serial_getreg(priv, STM32L4_USART_CR1_OFFSET);
-  brr = stm32l4serial_getreg(priv, STM32L4_USART_BRR_OFFSET);
+  cr1 = stm32l4serial_getreg(priv, STM32_USART_CR1_OFFSET);
+  brr = stm32l4serial_getreg(priv, STM32_USART_BRR_OFFSET);
   brr &= ~(USART_BRR_MANT_MASK | USART_BRR_FRAC_MASK);
 
   if (usartdiv8 > 100)
@@ -1062,8 +1062,8 @@ static void stm32l4serial_setbaud_usart(struct stm32l4_serial_s *priv)
       cr1 |= USART_CR1_OVER8;
     }
 
-  stm32l4serial_putreg(priv, STM32L4_USART_CR1_OFFSET, cr1);
-  stm32l4serial_putreg(priv, STM32L4_USART_BRR_OFFSET, brr);
+  stm32l4serial_putreg(priv, STM32_USART_CR1_OFFSET, cr1);
+  stm32l4serial_putreg(priv, STM32_USART_BRR_OFFSET, brr);
 }
 #endif
 
@@ -1076,8 +1076,8 @@ static void stm32l4serial_setbaud_usart(struct stm32l4_serial_s *priv)
  ****************************************************************************/
 
 #ifndef CONFIG_SUPPRESS_UART_CONFIG
-#ifdef CONFIG_STM32L4_LPUART1_SERIALDRIVER
-static void stm32l4serial_setbaud_lpuart(struct stm32l4_serial_s *priv)
+#ifdef CONFIG_STM32_LPUART1_SERIALDRIVER
+static void stm32l4serial_setbaud_lpuart(struct stm32_serial_s *priv)
 {
   uint32_t brr;
 
@@ -1099,7 +1099,7 @@ static void stm32l4serial_setbaud_lpuart(struct stm32l4_serial_s *priv)
       brr = LPUART_BRR_MIN;
     }
 
-  stm32l4serial_putreg(priv, STM32L4_USART_BRR_OFFSET, brr);
+  stm32l4serial_putreg(priv, STM32_USART_BRR_OFFSET, brr);
 }
 #endif
 #endif
@@ -1115,14 +1115,27 @@ static void stm32l4serial_setbaud_lpuart(struct stm32l4_serial_s *priv)
 #ifndef CONFIG_SUPPRESS_UART_CONFIG
 static void stm32l4serial_setformat(struct uart_dev_s *dev)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
   uint32_t regval;
+  uint32_t cr1_ue;
+  irqstate_t flags;
+
+  flags = enter_critical_section();
+
+  /* Disable UE: the baud rate, parity and word length bits can not be
+   * written while UE = 1.
+   */
+
+  regval = stm32l4serial_getreg(priv, STM32_USART_CR1_OFFSET);
+  cr1_ue = regval & USART_CR1_UE;
+  stm32l4serial_putreg(priv, STM32_USART_CR1_OFFSET,
+                       regval & ~USART_CR1_UE);
 
   /* Set baud rate */
 
-#ifdef CONFIG_STM32L4_LPUART1_SERIALDRIVER
-  if (priv->usartbase == STM32L4_LPUART1_BASE)
+#ifdef CONFIG_STM32_LPUART1_SERIALDRIVER
+  if (priv->usartbase == STM32_LPUART1_BASE)
     {
       stm32l4serial_setbaud_lpuart(priv);
     }
@@ -1134,7 +1147,7 @@ static void stm32l4serial_setformat(struct uart_dev_s *dev)
 
   /* Configure parity mode */
 
-  regval  = stm32l4serial_getreg(priv, STM32L4_USART_CR1_OFFSET);
+  regval  = stm32l4serial_getreg(priv, STM32_USART_CR1_OFFSET);
   regval &= ~(USART_CR1_PCE | USART_CR1_PS | USART_CR1_M0 | USART_CR1_M1);
 
   if (priv->parity == 1)       /* Odd parity */
@@ -1172,11 +1185,11 @@ static void stm32l4serial_setformat(struct uart_dev_s *dev)
    *              1 start, 8 data (no parity), n stop.
    */
 
-  stm32l4serial_putreg(priv, STM32L4_USART_CR1_OFFSET, regval);
+  stm32l4serial_putreg(priv, STM32_USART_CR1_OFFSET, regval);
 
   /* Configure STOP bits */
 
-  regval = stm32l4serial_getreg(priv, STM32L4_USART_CR2_OFFSET);
+  regval = stm32l4serial_getreg(priv, STM32_USART_CR2_OFFSET);
   regval &= ~(USART_CR2_STOP_MASK);
 
   if (priv->stopbits2)
@@ -1184,14 +1197,14 @@ static void stm32l4serial_setformat(struct uart_dev_s *dev)
       regval |= USART_CR2_STOP2;
     }
 
-  stm32l4serial_putreg(priv, STM32L4_USART_CR2_OFFSET, regval);
+  stm32l4serial_putreg(priv, STM32_USART_CR2_OFFSET, regval);
 
   /* Configure hardware flow control */
 
-  regval  = stm32l4serial_getreg(priv, STM32L4_USART_CR3_OFFSET);
+  regval  = stm32l4serial_getreg(priv, STM32_USART_CR3_OFFSET);
   regval &= ~(USART_CR3_CTSE | USART_CR3_RTSE);
 
-#if defined(CONFIG_SERIAL_IFLOWCONTROL) && !defined(CONFIG_STM32L4_FLOWCONTROL_BROKEN)
+#if defined(CONFIG_SERIAL_IFLOWCONTROL) && !defined(CONFIG_STM32_FLOWCONTROL_BROKEN)
   if (priv->iflow && (priv->rts_gpio != 0))
     {
       regval |= USART_CR3_RTSE;
@@ -1205,7 +1218,14 @@ static void stm32l4serial_setformat(struct uart_dev_s *dev)
     }
 #endif
 
-  stm32l4serial_putreg(priv, STM32L4_USART_CR3_OFFSET, regval);
+  stm32l4serial_putreg(priv, STM32_USART_CR3_OFFSET, regval);
+
+  /* Restore UE */
+
+  regval = stm32l4serial_getreg(priv, STM32_USART_CR1_OFFSET);
+  stm32l4serial_putreg(priv, STM32_USART_CR1_OFFSET, regval | cr1_ue);
+
+  leave_critical_section(flags);
 }
 #endif /* CONFIG_SUPPRESS_UART_CONFIG */
 
@@ -1220,7 +1240,7 @@ static void stm32l4serial_setformat(struct uart_dev_s *dev)
 #ifdef CONFIG_PM
 static void stm32l4serial_setsuspend(struct uart_dev_s *dev, bool suspend)
 {
-  struct stm32l4_serial_s *priv = (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv = (struct stm32_serial_s *)dev->priv;
 #ifdef SERIAL_HAVE_RXDMA
   bool dmarestored = false;
 #endif
@@ -1239,7 +1259,7 @@ static void stm32l4serial_setsuspend(struct uart_dev_s *dev, bool suspend)
         {
           /* Force RTS high to prevent further Rx. */
 
-          stm32l4_configgpio((priv->rts_gpio & ~GPIO_MODE_MASK)
+          stm32_configgpio((priv->rts_gpio & ~GPIO_MODE_MASK)
                              | (GPIO_OUTPUT | GPIO_OUTPUT_SET));
         }
 #endif
@@ -1250,7 +1270,7 @@ static void stm32l4serial_setsuspend(struct uart_dev_s *dev, bool suspend)
 
       /* Wait last Tx to complete. */
 
-      while ((stm32l4serial_getreg(priv, STM32L4_USART_ISR_OFFSET) &
+      while ((stm32l4serial_getreg(priv, STM32_USART_ISR_OFFSET) &
               USART_ISR_TC) == 0);
 
 #ifdef SERIAL_HAVE_RXDMA
@@ -1268,7 +1288,7 @@ static void stm32l4serial_setsuspend(struct uart_dev_s *dev, bool suspend)
             {
               /* Suspend Rx DMA. */
 
-              stm32l4_dmastop(priv->rxdma);
+              stm32_dmastop(priv->rxdma);
               priv->rxdmasusp = true;
             }
         }
@@ -1309,7 +1329,7 @@ static void stm32l4serial_setsuspend(struct uart_dev_s *dev, bool suspend)
         {
           /* Restore peripheral RTS control. */
 
-          stm32l4_configgpio(priv->rts_gpio);
+          stm32_configgpio(priv->rts_gpio);
         }
 #endif
     }
@@ -1352,13 +1372,15 @@ static void stm32l4serial_pm_setsuspend(bool suspend)
   /* Already in desired state? */
 
   if (suspend == g_serialpm.serial_suspended)
-    return;
+    {
+      return;
+    }
 
   g_serialpm.serial_suspended = suspend;
 
-  for (n = 0; n < STM32L4_NLPUART + STM32L4_NUSART + STM32L4_NUART; n++)
+  for (n = 0; n < STM32_NLPUART + STM32_NUSART + STM32_NUART; n++)
     {
-      struct stm32l4_serial_s *priv = g_uart_devs[n];
+      struct stm32_serial_s *priv = g_uart_devs[n];
 
       if (!priv || !priv->initialized)
         {
@@ -1384,8 +1406,8 @@ static void stm32l4serial_pm_setsuspend(bool suspend)
 
 static void stm32l4serial_setapbclock(struct uart_dev_s *dev, bool on)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
   uint32_t rcc_en;
   uint32_t regaddr;
 
@@ -1393,43 +1415,43 @@ static void stm32l4serial_setapbclock(struct uart_dev_s *dev, bool on)
 
   switch (priv->usartbase)
     {
-    default:
-      return;
-#ifdef CONFIG_STM32L4_LPUART1_SERIALDRIVER
-    case STM32L4_LPUART1_BASE:
-      rcc_en = RCC_APB1ENR2_LPUART1EN;
-      regaddr = STM32L4_RCC_APB1ENR2;
-      break;
+      default:
+        return;
+#ifdef CONFIG_STM32_LPUART1_SERIALDRIVER
+      case STM32_LPUART1_BASE:
+        rcc_en = RCC_APB1ENR2_LPUART1EN;
+        regaddr = STM32_RCC_APB1ENR2;
+        break;
 #endif
-#ifdef CONFIG_STM32L4_USART1_SERIALDRIVER
-    case STM32L4_USART1_BASE:
-      rcc_en = RCC_APB2ENR_USART1EN;
-      regaddr = STM32L4_RCC_APB2ENR;
-      break;
+#ifdef CONFIG_STM32_USART1_SERIALDRIVER
+      case STM32_USART1_BASE:
+        rcc_en = RCC_APB2ENR_USART1EN;
+        regaddr = STM32_RCC_APB2ENR;
+        break;
 #endif
-#ifdef CONFIG_STM32L4_USART2_SERIALDRIVER
-    case STM32L4_USART2_BASE:
-      rcc_en = RCC_APB1ENR1_USART2EN;
-      regaddr = STM32L4_RCC_APB1ENR1;
-      break;
+#ifdef CONFIG_STM32_USART2_SERIALDRIVER
+      case STM32_USART2_BASE:
+        rcc_en = RCC_APB1ENR1_USART2EN;
+        regaddr = STM32_RCC_APB1ENR1;
+        break;
 #endif
-#ifdef CONFIG_STM32L4_USART3_SERIALDRIVER
-    case STM32L4_USART3_BASE:
-      rcc_en = RCC_APB1ENR1_USART3EN;
-      regaddr = STM32L4_RCC_APB1ENR1;
-      break;
+#ifdef CONFIG_STM32_USART3_SERIALDRIVER
+      case STM32_USART3_BASE:
+        rcc_en = RCC_APB1ENR1_USART3EN;
+        regaddr = STM32_RCC_APB1ENR1;
+        break;
 #endif
-#ifdef CONFIG_STM32L4_UART4_SERIALDRIVER
-    case STM32L4_UART4_BASE:
-      rcc_en = RCC_APB1ENR1_UART4EN;
-      regaddr = STM32L4_RCC_APB1ENR1;
-      break;
+#ifdef CONFIG_STM32_UART4_SERIALDRIVER
+      case STM32_UART4_BASE:
+        rcc_en = RCC_APB1ENR1_UART4EN;
+        regaddr = STM32_RCC_APB1ENR1;
+        break;
 #endif
-#ifdef CONFIG_STM32L4_UART5_SERIALDRIVER
-    case STM32L4_UART5_BASE:
-      rcc_en = RCC_APB1ENR1_UART5EN;
-      regaddr = STM32L4_RCC_APB1ENR1;
-      break;
+#ifdef CONFIG_STM32_UART5_SERIALDRIVER
+      case STM32_UART5_BASE:
+        rcc_en = RCC_APB1ENR1_UART5EN;
+        regaddr = STM32_RCC_APB1ENR1;
+        break;
 #endif
     }
 
@@ -1456,14 +1478,14 @@ static void stm32l4serial_setapbclock(struct uart_dev_s *dev, bool on)
 
 static int stm32l4serial_setup(struct uart_dev_s *dev)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
 
 #ifndef CONFIG_SUPPRESS_UART_CONFIG
   uint32_t regval;
 
   /* Note: The logic here depends on the fact that that the USART module
-   * was enabled in stm32l4_lowsetup().
+   * was enabled in stm32_lowsetup().
    */
 
   /* Enable USART APB1/2 clock */
@@ -1472,13 +1494,20 @@ static int stm32l4serial_setup(struct uart_dev_s *dev)
 
   /* Configure pins for USART use */
 
-  stm32l4_configgpio(priv->tx_gpio);
-  stm32l4_configgpio(priv->rx_gpio);
+  if (priv->tx_gpio != 0)
+    {
+      stm32_configgpio(priv->tx_gpio);
+    }
+
+  if (priv->rx_gpio != 0)
+    {
+      stm32_configgpio(priv->rx_gpio);
+    }
 
 #ifdef CONFIG_SERIAL_OFLOWCONTROL
   if (priv->cts_gpio != 0)
     {
-      stm32l4_configgpio(priv->cts_gpio);
+      stm32_configgpio(priv->cts_gpio);
     }
 #endif
 
@@ -1487,20 +1516,20 @@ static int stm32l4serial_setup(struct uart_dev_s *dev)
     {
       uint32_t config = priv->rts_gpio;
 
-#ifdef CONFIG_STM32L4_FLOWCONTROL_BROKEN
+#ifdef CONFIG_STM32_FLOWCONTROL_BROKEN
       /* Instead of letting hw manage this pin, we will bitbang */
 
       config = (config & ~GPIO_MODE_MASK) | GPIO_OUTPUT;
 #endif
-      stm32l4_configgpio(config);
+      stm32_configgpio(config);
     }
 #endif
 
 #ifdef HAVE_RS485
   if (priv->rs485_dir_gpio != 0)
     {
-      stm32l4_configgpio(priv->rs485_dir_gpio);
-      stm32l4_gpiowrite(priv->rs485_dir_gpio, !priv->rs485_dir_polarity);
+      stm32_configgpio(priv->rs485_dir_gpio);
+      stm32_gpiowrite(priv->rs485_dir_gpio, !priv->rs485_dir_polarity);
     }
 #endif
 
@@ -1508,7 +1537,7 @@ static int stm32l4serial_setup(struct uart_dev_s *dev)
 
   /* Clear STOP, CLKEN, CPOL, CPHA, LBCL, and interrupt enable bits */
 
-  regval  = stm32l4serial_getreg(priv, STM32L4_USART_CR2_OFFSET);
+  regval  = stm32l4serial_getreg(priv, STM32_USART_CR2_OFFSET);
   regval &= ~(USART_CR2_STOP_MASK | USART_CR2_CLKEN | USART_CR2_CPOL |
               USART_CR2_CPHA | USART_CR2_LBCL | USART_CR2_LBDIE);
 
@@ -1519,26 +1548,26 @@ static int stm32l4serial_setup(struct uart_dev_s *dev)
       regval |= USART_CR2_STOP2;
     }
 
-  stm32l4serial_putreg(priv, STM32L4_USART_CR2_OFFSET, regval);
+  stm32l4serial_putreg(priv, STM32_USART_CR2_OFFSET, regval);
 
   /* Configure CR1 */
 
   /* Clear TE, REm and all interrupt enable bits */
 
-  regval  = stm32l4serial_getreg(priv, STM32L4_USART_CR1_OFFSET);
+  regval  = stm32l4serial_getreg(priv, STM32_USART_CR1_OFFSET);
   regval &= ~(USART_CR1_TE | USART_CR1_RE | USART_CR1_ALLINTS);
 
-  stm32l4serial_putreg(priv, STM32L4_USART_CR1_OFFSET, regval);
+  stm32l4serial_putreg(priv, STM32_USART_CR1_OFFSET, regval);
 
   /* Configure CR3 */
 
   /* Clear CTSE, RTSE, and all interrupt enable bits */
 
-  regval  = stm32l4serial_getreg(priv, STM32L4_USART_CR3_OFFSET);
+  regval  = stm32l4serial_getreg(priv, STM32_USART_CR3_OFFSET);
   regval &= ~(USART_CR3_CTSIE | USART_CR3_CTSE | USART_CR3_RTSE |
               USART_CR3_EIE);
 
-  stm32l4serial_putreg(priv, STM32L4_USART_CR3_OFFSET, regval);
+  stm32l4serial_putreg(priv, STM32_USART_CR3_OFFSET, regval);
 
   /* Configure the USART line format and speed. */
 
@@ -1546,9 +1575,9 @@ static int stm32l4serial_setup(struct uart_dev_s *dev)
 
   /* Enable Rx, Tx, and the USART */
 
-  regval      = stm32l4serial_getreg(priv, STM32L4_USART_CR1_OFFSET);
+  regval      = stm32l4serial_getreg(priv, STM32_USART_CR1_OFFSET);
   regval     |= (USART_CR1_UE | USART_CR1_TE | USART_CR1_RE);
-  stm32l4serial_putreg(priv, STM32L4_USART_CR1_OFFSET, regval);
+  stm32l4serial_putreg(priv, STM32_USART_CR1_OFFSET, regval);
 
 #endif /* CONFIG_SUPPRESS_UART_CONFIG */
 
@@ -1575,8 +1604,8 @@ static int stm32l4serial_setup(struct uart_dev_s *dev)
 #ifdef SERIAL_HAVE_RXDMA
 static int stm32l4serial_dmasetup(struct uart_dev_s *dev)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
   int result;
   uint32_t regval;
 
@@ -1593,15 +1622,15 @@ static int stm32l4serial_dmasetup(struct uart_dev_s *dev)
 
   /* Acquire the DMA channel.  This should always succeed. */
 
-  priv->rxdma = stm32l4_dmachannel(priv->rxdma_channel);
+  priv->rxdma = stm32_dmachannel(priv->rxdma_channel);
 
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
   if (priv->iflow)
     {
       /* Configure for non-circular DMA reception into the RX FIFO */
 
-      stm32l4_dmasetup(priv->rxdma,
-                     priv->usartbase + STM32L4_USART_RDR_OFFSET,
+      stm32_dmasetup(priv->rxdma,
+                     priv->usartbase + STM32_USART_RDR_OFFSET,
                      (uint32_t)priv->rxfifo,
                      RXDMA_BUFFER_SIZE,
                      SERIAL_DMA_IFLOW_CONTROL_WORD);
@@ -1611,8 +1640,8 @@ static int stm32l4serial_dmasetup(struct uart_dev_s *dev)
     {
       /* Configure for circular DMA reception into the RX FIFO */
 
-      stm32l4_dmasetup(priv->rxdma,
-                     priv->usartbase + STM32L4_USART_RDR_OFFSET,
+      stm32_dmasetup(priv->rxdma,
+                     priv->usartbase + STM32_USART_RDR_OFFSET,
                      (uint32_t)priv->rxfifo,
                      RXDMA_BUFFER_SIZE,
                      SERIAL_DMA_CONTROL_WORD);
@@ -1626,9 +1655,9 @@ static int stm32l4serial_dmasetup(struct uart_dev_s *dev)
 
   /* Enable receive DMA for the UART */
 
-  regval  = stm32l4serial_getreg(priv, STM32L4_USART_CR3_OFFSET);
+  regval  = stm32l4serial_getreg(priv, STM32_USART_CR3_OFFSET);
   regval |= USART_CR3_DMAR;
-  stm32l4serial_putreg(priv, STM32L4_USART_CR3_OFFSET, regval);
+  stm32l4serial_putreg(priv, STM32_USART_CR3_OFFSET, regval);
 
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
   if (priv->iflow)
@@ -1638,7 +1667,7 @@ static int stm32l4serial_dmasetup(struct uart_dev_s *dev)
        * in and DMA transfer is stopped.
        */
 
-      stm32l4_dmastart(priv->rxdma, stm32l4serial_dmarxcallback,
+      stm32_dmastart(priv->rxdma, stm32l4serial_dmarxcallback,
                        (void *)priv, false);
     }
   else
@@ -1649,7 +1678,7 @@ static int stm32l4serial_dmasetup(struct uart_dev_s *dev)
        * worth of time to claim bytes before they are overwritten.
        */
 
-      stm32l4_dmastart(priv->rxdma, stm32l4serial_dmarxcallback,
+      stm32_dmastart(priv->rxdma, stm32l4serial_dmarxcallback,
                        (void *)priv, true);
     }
 
@@ -1668,8 +1697,8 @@ static int stm32l4serial_dmasetup(struct uart_dev_s *dev)
 
 static void stm32l4serial_shutdown(struct uart_dev_s *dev)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
   uint32_t regval;
 
   /* Mark device as uninitialized. */
@@ -1686,9 +1715,9 @@ static void stm32l4serial_shutdown(struct uart_dev_s *dev)
 
   /* Disable Rx, Tx, and the UART */
 
-  regval  = stm32l4serial_getreg(priv, STM32L4_USART_CR1_OFFSET);
+  regval  = stm32l4serial_getreg(priv, STM32_USART_CR1_OFFSET);
   regval &= ~(USART_CR1_UE | USART_CR1_TE | USART_CR1_RE);
-  stm32l4serial_putreg(priv, STM32L4_USART_CR1_OFFSET, regval);
+  stm32l4serial_putreg(priv, STM32_USART_CR1_OFFSET, regval);
 
   /* Release pins. "If the serial-attached device is powered down, the TX
    * pin causes back-powering, potentially confusing the device to the point
@@ -1698,27 +1727,34 @@ static void stm32l4serial_shutdown(struct uart_dev_s *dev)
    * then this may need to be a configuration option.
    */
 
-  stm32l4_unconfiggpio(priv->tx_gpio);
-  stm32l4_unconfiggpio(priv->rx_gpio);
+  if (priv->tx_gpio != 0)
+    {
+      stm32_unconfiggpio(priv->tx_gpio);
+    }
+
+  if (priv->rx_gpio != 0)
+    {
+      stm32_unconfiggpio(priv->rx_gpio);
+    }
 
 #ifdef CONFIG_SERIAL_OFLOWCONTROL
   if (priv->cts_gpio != 0)
     {
-      stm32l4_unconfiggpio(priv->cts_gpio);
+      stm32_unconfiggpio(priv->cts_gpio);
     }
 #endif
 
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
   if (priv->rts_gpio != 0)
     {
-      stm32l4_unconfiggpio(priv->rts_gpio);
+      stm32_unconfiggpio(priv->rts_gpio);
     }
 #endif
 
 #ifdef HAVE_RS485
   if (priv->rs485_dir_gpio != 0)
     {
-      stm32l4_unconfiggpio(priv->rs485_dir_gpio);
+      stm32_unconfiggpio(priv->rs485_dir_gpio);
     }
 #endif
 }
@@ -1735,8 +1771,8 @@ static void stm32l4serial_shutdown(struct uart_dev_s *dev)
 #ifdef SERIAL_HAVE_RXDMA
 static void stm32l4serial_dmashutdown(struct uart_dev_s *dev)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
 
   /* Perform the normal UART shutdown */
 
@@ -1744,11 +1780,11 @@ static void stm32l4serial_dmashutdown(struct uart_dev_s *dev)
 
   /* Stop the DMA channel */
 
-  stm32l4_dmastop(priv->rxdma);
+  stm32_dmastop(priv->rxdma);
 
   /* Release the DMA channel */
 
-  stm32l4_dmafree(priv->rxdma);
+  stm32_dmafree(priv->rxdma);
   priv->rxdma = NULL;
 }
 #endif
@@ -1759,7 +1795,7 @@ static void stm32l4serial_dmashutdown(struct uart_dev_s *dev)
  * Description:
  *   Configure the USART to operation in interrupt driven mode.  This method
  *   is called when the serial port is opened.  Normally, this is just after
- *   the the setup() method is called, however, the serial console may
+ *   the setup() method is called, however, the serial console may
  *   operate in a non-interrupt driven mode during the boot phase.
  *
  *   RX and TX interrupts are not enabled when by the attach method (unless
@@ -1771,8 +1807,8 @@ static void stm32l4serial_dmashutdown(struct uart_dev_s *dev)
 
 static int stm32l4serial_attach(struct uart_dev_s *dev)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
   int ret;
 
   /* Attach and enable the IRQ */
@@ -1802,8 +1838,9 @@ static int stm32l4serial_attach(struct uart_dev_s *dev)
 
 static void stm32l4serial_detach(struct uart_dev_s *dev)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
+
   up_disable_irq(priv->irq);
   irq_detach(priv->irq);
 }
@@ -1822,7 +1859,7 @@ static void stm32l4serial_detach(struct uart_dev_s *dev)
 
 static int up_interrupt(int irq, void *context, void *arg)
 {
-  struct stm32l4_serial_s *priv = (struct stm32l4_serial_s *)arg;
+  struct stm32_serial_s *priv = (struct stm32_serial_s *)arg;
   int  passes;
   bool handled;
 
@@ -1830,8 +1867,8 @@ static int up_interrupt(int irq, void *context, void *arg)
 
   /* Report serial activity to the power management logic */
 
-#if defined(CONFIG_PM) && CONFIG_STM32L4_PM_SERIAL_ACTIVITY > 0
-  pm_activity(PM_IDLE_DOMAIN, CONFIG_STM32L4_PM_SERIAL_ACTIVITY);
+#if defined(CONFIG_PM) && CONFIG_STM32_PM_SERIAL_ACTIVITY > 0
+  pm_activity(PM_IDLE_DOMAIN, CONFIG_STM32_PM_SERIAL_ACTIVITY);
 #endif
 
   /* Loop until there are no characters to be transferred or,
@@ -1845,7 +1882,7 @@ static int up_interrupt(int irq, void *context, void *arg)
 
       /* Get the masked USART status word. */
 
-      priv->sr = stm32l4serial_getreg(priv, STM32L4_USART_ISR_OFFSET);
+      priv->sr = stm32l4serial_getreg(priv, STM32_USART_ISR_OFFSET);
 
       /* USART interrupts:
        *
@@ -1887,7 +1924,7 @@ static int up_interrupt(int irq, void *context, void *arg)
           (priv->ie & USART_CR1_TCIE) != 0 &&
           (priv->ie & USART_CR1_TXEIE) == 0)
         {
-          stm32l4_gpiowrite(priv->rs485_dir_gpio, !priv->rs485_dir_polarity);
+          stm32_gpiowrite(priv->rs485_dir_gpio, !priv->rs485_dir_polarity);
           stm32l4serial_restoreusartint(priv, priv->ie & ~USART_CR1_TCIE);
         }
 #endif
@@ -1917,7 +1954,7 @@ static int up_interrupt(int irq, void *context, void *arg)
            * interrupt clear register (ICR).
            */
 
-          stm32l4serial_putreg(priv, STM32L4_USART_ICR_OFFSET,
+          stm32l4serial_putreg(priv, STM32_USART_ICR_OFFSET,
                                (USART_ICR_NCF | USART_ICR_ORECF |
                                 USART_ICR_FECF));
         }
@@ -1948,362 +1985,375 @@ static int up_interrupt(int irq, void *context, void *arg)
 static int stm32l4serial_ioctl(struct file *filep, int cmd,
                                unsigned long arg)
 {
-#if defined(CONFIG_SERIAL_TERMIOS) || defined(CONFIG_SERIAL_TIOCSERGSTRUCT)
-  struct inode      *inode = filep->f_inode;
-  struct uart_dev_s *dev   = inode->i_private;
-#endif
-#if defined(CONFIG_SERIAL_TERMIOS)
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
-#endif
-  int                ret    = OK;
+  struct inode          *inode = filep->f_inode;
+  struct uart_dev_s     *dev   = inode->i_private;
+  struct stm32_serial_s *priv  = (struct stm32_serial_s *)dev->priv;
+  int                    ret   = OK;
+
+  UNUSED(inode);
+  UNUSED(dev);
+  UNUSED(priv);
 
   switch (cmd)
     {
 #ifdef CONFIG_SERIAL_TIOCSERGSTRUCT
-    case TIOCSERGSTRUCT:
-      {
-        struct stm32l4_serial_s *user =
-            (struct stm32l4_serial_s *)arg;
-        if (!user)
-          {
-            ret = -EINVAL;
-          }
-        else
-          {
-            memcpy(user, dev, sizeof(struct stm32l4_serial_s));
-          }
-      }
-      break;
+      case TIOCSERGSTRUCT:
+        {
+          struct stm32_serial_s *user =
+              (struct stm32_serial_s *)arg;
+
+          if (!user)
+            {
+              ret = -EINVAL;
+            }
+          else
+            {
+              memcpy(user, dev, sizeof(struct stm32_serial_s));
+            }
+        }
+        break;
 #endif
 
-#ifdef CONFIG_STM32L4_USART_SINGLEWIRE
-    case TIOCSSINGLEWIRE:
-      {
-        uint32_t cr1;
-        uint32_t cr1_ue;
-        irqstate_t flags;
+#ifdef CONFIG_STM32_USART_SINGLEWIRE
+      case TIOCSSINGLEWIRE:
+        {
+          uint32_t cr1;
+          uint32_t cr1_ue;
+          irqstate_t flags;
 
-        flags = enter_critical_section();
+          flags = enter_critical_section();
 
-        /* Get the original state of UE */
+          /* Get the original state of UE */
 
-        cr1    = stm32l4serial_getreg(priv, STM32L4_USART_CR1_OFFSET);
-        cr1_ue = cr1 & USART_CR1_UE;
-        cr1   &= ~USART_CR1_UE;
+          cr1    = stm32l4serial_getreg(priv, STM32_USART_CR1_OFFSET);
+          cr1_ue = cr1 & USART_CR1_UE;
+          cr1   &= ~USART_CR1_UE;
 
-        /* Disable UE, HDSEL can only be written when UE=0 */
+          /* Disable UE, HDSEL can only be written when UE=0 */
 
-        stm32l4serial_putreg(priv, STM32L4_USART_CR1_OFFSET, cr1);
+          stm32l4serial_putreg(priv, STM32_USART_CR1_OFFSET, cr1);
 
-        /* Change the TX port to be open-drain/push-pull and enable/disable
-         * half-duplex mode.
-         */
+          /* Change the TX port to be open-drain/push-pull and enable/disable
+           * half-duplex mode.
+           */
 
-        uint32_t cr = stm32l4serial_getreg(priv, STM32L4_USART_CR3_OFFSET);
+          uint32_t cr = stm32l4serial_getreg(priv, STM32_USART_CR3_OFFSET);
 
-        if ((arg & SER_SINGLEWIRE_ENABLED) != 0)
-          {
-            uint32_t gpio_val = (arg & SER_SINGLEWIRE_PUSHPULL) ==
-                                 SER_SINGLEWIRE_PUSHPULL ?
-                                 GPIO_PUSHPULL : GPIO_OPENDRAIN;
-            gpio_val |=
-              (arg & SER_SINGLEWIRE_PULL_MASK) == SER_SINGLEWIRE_PULLUP ?
-                                                  GPIO_PULLUP : GPIO_FLOAT;
+          if ((arg & SER_SINGLEWIRE_ENABLED) != 0)
+            {
+              uint32_t gpio_val = (arg & SER_SINGLEWIRE_PUSHPULL) ==
+                                   SER_SINGLEWIRE_PUSHPULL ?
+                                   GPIO_PUSHPULL : GPIO_OPENDRAIN;
 
-            gpio_val |=
-              (arg & SER_SINGLEWIRE_PULL_MASK) == SER_SINGLEWIRE_PULLDOWN ?
-                                                  GPIO_PULLDOWN : GPIO_FLOAT;
+              gpio_val |=
+                (arg & SER_SINGLEWIRE_PULL_MASK) == SER_SINGLEWIRE_PULLUP ?
+                  GPIO_PULLUP : GPIO_FLOAT;
 
-            stm32l4_configgpio((priv->tx_gpio & ~(GPIO_PUPD_MASK |
-                                                  GPIO_OPENDRAIN)) |
-                                                  gpio_val);
+              gpio_val |=
+                (arg & SER_SINGLEWIRE_PULL_MASK) == SER_SINGLEWIRE_PULLDOWN ?
+                  GPIO_PULLDOWN : GPIO_FLOAT;
 
-            cr |= USART_CR3_HDSEL;
-          }
-        else
-          {
-            stm32l4_configgpio((priv->tx_gpio & ~(GPIO_PUPD_MASK |
-                                                  GPIO_OPENDRAIN)) |
-                                                  GPIO_PUSHPULL);
+              if (priv->tx_gpio != 0)
+                {
+                  stm32_configgpio((priv->tx_gpio & ~(GPIO_PUPD_MASK |
+                                                        GPIO_OPENDRAIN)) |
+                                                        gpio_val);
+                }
 
-            cr &= ~USART_CR3_HDSEL;
-          }
+              cr |= USART_CR3_HDSEL;
+            }
+          else
+            {
+              if (priv->tx_gpio != 0)
+                {
+                  stm32_configgpio((priv->tx_gpio & ~(GPIO_PUPD_MASK |
+                                                        GPIO_OPENDRAIN)) |
+                                                        GPIO_PUSHPULL);
+                }
 
-        stm32l4serial_putreg(priv, STM32L4_USART_CR3_OFFSET, cr);
+              cr &= ~USART_CR3_HDSEL;
+            }
 
-        /* Re-enable UE if appropriate */
+          stm32l4serial_putreg(priv, STM32_USART_CR3_OFFSET, cr);
 
-        stm32l4serial_putreg(priv, STM32L4_USART_CR1_OFFSET, cr1 | cr1_ue);
-        leave_critical_section(flags);
-      }
-     break;
+          /* Re-enable UE if appropriate */
+
+          stm32l4serial_putreg(priv, STM32_USART_CR1_OFFSET, cr1 | cr1_ue);
+          leave_critical_section(flags);
+        }
+        break;
 #endif
 
-#ifdef CONFIG_STM32L4_USART_INVERT
-    case TIOCSINVERT:
-      {
-        uint32_t cr1;
-        uint32_t cr1_ue;
-        irqstate_t flags;
+#ifdef CONFIG_STM32_USART_INVERT
+      case TIOCSINVERT:
+        {
+          uint32_t cr1;
+          uint32_t cr1_ue;
+          irqstate_t flags;
 
-        flags = enter_critical_section();
+          flags = enter_critical_section();
 
-        /* Get the original state of UE */
+          /* Get the original state of UE */
 
-        cr1    = stm32l4serial_getreg(priv, STM32L4_USART_CR1_OFFSET);
-        cr1_ue = cr1 & USART_CR1_UE;
-        cr1   &= ~USART_CR1_UE;
+          cr1    = stm32l4serial_getreg(priv, STM32_USART_CR1_OFFSET);
+          cr1_ue = cr1 & USART_CR1_UE;
+          cr1   &= ~USART_CR1_UE;
 
-        /* Disable UE, {R,T}XINV can only be written when UE=0 */
+          /* Disable UE, {R,T}XINV can only be written when UE=0 */
 
-        stm32l4serial_putreg(priv, STM32L4_USART_CR1_OFFSET, cr1);
+          stm32l4serial_putreg(priv, STM32_USART_CR1_OFFSET, cr1);
 
-        /* Enable/disable signal inversion. */
+          /* Enable/disable signal inversion. */
 
-        uint32_t cr = stm32l4serial_getreg(priv, STM32L4_USART_CR2_OFFSET);
+          uint32_t cr = stm32l4serial_getreg(priv, STM32_USART_CR2_OFFSET);
 
-        if (arg & SER_INVERT_ENABLED_RX)
-          {
-            cr |= USART_CR2_RXINV;
-          }
-        else
-          {
-            cr &= ~USART_CR2_RXINV;
-          }
+          if (arg & SER_INVERT_ENABLED_RX)
+            {
+              cr |= USART_CR2_RXINV;
+            }
+          else
+            {
+              cr &= ~USART_CR2_RXINV;
+            }
 
-        if (arg & SER_INVERT_ENABLED_TX)
-          {
-            cr |= USART_CR2_TXINV;
-          }
-        else
-          {
-            cr &= ~USART_CR2_TXINV;
-          }
+          if (arg & SER_INVERT_ENABLED_TX)
+            {
+              cr |= USART_CR2_TXINV;
+            }
+          else
+            {
+              cr &= ~USART_CR2_TXINV;
+            }
 
-        stm32l4serial_putreg(priv, STM32L4_USART_CR2_OFFSET, cr);
+          stm32l4serial_putreg(priv, STM32_USART_CR2_OFFSET, cr);
 
-        /* Re-enable UE if appropriate */
+          /* Re-enable UE if appropriate */
 
-        stm32l4serial_putreg(priv, STM32L4_USART_CR1_OFFSET, cr1 | cr1_ue);
-        leave_critical_section(flags);
-      }
-     break;
+          stm32l4serial_putreg(priv, STM32_USART_CR1_OFFSET, cr1 | cr1_ue);
+          leave_critical_section(flags);
+        }
+        break;
 #endif
 
-#ifdef CONFIG_STM32L4_USART_SWAP
-    case TIOCSSWAP:
-      {
-        uint32_t cr1;
-        uint32_t cr1_ue;
-        irqstate_t flags;
+#ifdef CONFIG_STM32_USART_SWAP
+      case TIOCSSWAP:
+        {
+          uint32_t cr1;
+          uint32_t cr1_ue;
+          irqstate_t flags;
 
-        flags = enter_critical_section();
+          flags = enter_critical_section();
 
-        /* Get the original state of UE */
+          /* Get the original state of UE */
 
-        cr1    = stm32l4serial_getreg(priv, STM32L4_USART_CR1_OFFSET);
-        cr1_ue = cr1 & USART_CR1_UE;
-        cr1   &= ~USART_CR1_UE;
+          cr1    = stm32l4serial_getreg(priv, STM32_USART_CR1_OFFSET);
+          cr1_ue = cr1 & USART_CR1_UE;
+          cr1   &= ~USART_CR1_UE;
 
-        /* Disable UE, SWAP can only be written when UE=0 */
+          /* Disable UE, SWAP can only be written when UE=0 */
 
-        stm32l4serial_putreg(priv, STM32L4_USART_CR1_OFFSET, cr1);
+          stm32l4serial_putreg(priv, STM32_USART_CR1_OFFSET, cr1);
 
-        /* Enable/disable Swap mode. */
+          /* Enable/disable Swap mode. */
 
-        uint32_t cr = stm32l4serial_getreg(priv, STM32L4_USART_CR2_OFFSET);
+          uint32_t cr = stm32l4serial_getreg(priv, STM32_USART_CR2_OFFSET);
 
-        if (arg == SER_SWAP_ENABLED)
-          {
-            cr |= USART_CR2_SWAP;
-          }
-        else
-          {
-            cr &= ~USART_CR2_SWAP;
-          }
+          if (arg == SER_SWAP_ENABLED)
+            {
+              cr |= USART_CR2_SWAP;
+            }
+          else
+            {
+              cr &= ~USART_CR2_SWAP;
+            }
 
-        stm32l4serial_putreg(priv, STM32L4_USART_CR2_OFFSET, cr);
+          stm32l4serial_putreg(priv, STM32_USART_CR2_OFFSET, cr);
 
-        /* Re-enable UE if appropriate */
+          /* Re-enable UE if appropriate */
 
-        stm32l4serial_putreg(priv, STM32L4_USART_CR1_OFFSET, cr1 | cr1_ue);
-        leave_critical_section(flags);
-      }
-     break;
+          stm32l4serial_putreg(priv, STM32_USART_CR1_OFFSET, cr1 | cr1_ue);
+          leave_critical_section(flags);
+        }
+        break;
 #endif
 
 #ifdef CONFIG_SERIAL_TERMIOS
-    case TCGETS:
-      {
-        struct termios *termiosp = (struct termios *)arg;
+      case TCGETS:
+        {
+          struct termios *termiosp = (struct termios *)arg;
 
-        if (!termiosp)
-          {
-            ret = -EINVAL;
-            break;
-          }
+          if (!termiosp)
+            {
+              ret = -EINVAL;
+              break;
+            }
 
-        /* Note that since we only support 8/9 bit modes and
-         * there is no way to report 9-bit mode, we always claim 8.
-         */
+          /* Note that since we only support 8/9 bit modes and
+           * there is no way to report 9-bit mode, we always claim 8.
+           */
 
-        termiosp->c_cflag =
-          ((priv->parity != 0) ? PARENB : 0) |
-          ((priv->parity == 1) ? PARODD : 0) |
-          ((priv->stopbits2) ? CSTOPB : 0) |
+          termiosp->c_cflag =
+            ((priv->parity != 0) ? PARENB : 0) |
+            ((priv->parity == 1) ? PARODD : 0) |
+            ((priv->stopbits2) ? CSTOPB : 0) |
 #ifdef CONFIG_SERIAL_OFLOWCONTROL
-          ((priv->oflow) ? CCTS_OFLOW : 0) |
+            ((priv->oflow) ? CCTS_OFLOW : 0) |
 #endif
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
-          ((priv->iflow) ? CRTS_IFLOW : 0) |
+            ((priv->iflow) ? CRTS_IFLOW : 0) |
 #endif
-          CS8;
+            CS8;
 
-        cfsetispeed(termiosp, priv->baud);
+          cfsetispeed(termiosp, priv->baud);
 
-        /* TODO: CRTS_IFLOW, CCTS_OFLOW */
-      }
-      break;
+          /* TODO: CRTS_IFLOW, CCTS_OFLOW */
+        }
+        break;
 
-    case TCSETS:
-      {
-        struct termios *termiosp = (struct termios *)arg;
+      case TCSETS:
+        {
+          struct termios *termiosp = (struct termios *)arg;
 
-        if (!termiosp)
-          {
-            ret = -EINVAL;
-            break;
-          }
+          if (!termiosp)
+            {
+              ret = -EINVAL;
+              break;
+            }
 
-        /* Perform some sanity checks before accepting any changes */
+          /* Perform some sanity checks before accepting any changes */
 
-        if (((termiosp->c_cflag & CSIZE) != CS8)
+          if (((termiosp->c_cflag & CSIZE) != CS8)
 #ifdef CONFIG_SERIAL_OFLOWCONTROL
-            || ((termiosp->c_cflag & CCTS_OFLOW) && (priv->cts_gpio == 0))
+              || ((termiosp->c_cflag & CCTS_OFLOW) && (priv->cts_gpio == 0))
 #endif
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
-            || ((termiosp->c_cflag & CRTS_IFLOW) && (priv->rts_gpio == 0))
+              || ((termiosp->c_cflag & CRTS_IFLOW) && (priv->rts_gpio == 0))
 #endif
-           )
-          {
-            ret = -EINVAL;
-            break;
-          }
+             )
+            {
+              ret = -EINVAL;
+              break;
+            }
 
-        if (termiosp->c_cflag & PARENB)
-          {
-            priv->parity = (termiosp->c_cflag & PARODD) ? 1 : 2;
-          }
-        else
-          {
-            priv->parity = 0;
-          }
+          if (termiosp->c_cflag & PARENB)
+            {
+              priv->parity = (termiosp->c_cflag & PARODD) ? 1 : 2;
+            }
+          else
+            {
+              priv->parity = 0;
+            }
 
-        priv->stopbits2 = (termiosp->c_cflag & CSTOPB) != 0;
+          priv->stopbits2 = (termiosp->c_cflag & CSTOPB) != 0;
 #ifdef CONFIG_SERIAL_OFLOWCONTROL
-        priv->oflow = (termiosp->c_cflag & CCTS_OFLOW) != 0;
+          priv->oflow = (termiosp->c_cflag & CCTS_OFLOW) != 0;
 #endif
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
-        priv->iflow = (termiosp->c_cflag & CRTS_IFLOW) != 0;
+          priv->iflow = (termiosp->c_cflag & CRTS_IFLOW) != 0;
 #endif
 
-        /* Note that since there is no way to request 9-bit mode
-         * and no way to support 5/6/7-bit modes, we ignore them
-         * all here.
-         */
+          /* Note that since there is no way to request 9-bit mode
+           * and no way to support 5/6/7-bit modes, we ignore them
+           * all here.
+           */
 
-        /* Note that only cfgetispeed is used because we have knowledge
-         * that only one speed is supported.
-         */
+          /* Note that only cfgetispeed is used because we have knowledge
+           * that only one speed is supported.
+           */
 
-        priv->baud = cfgetispeed(termiosp);
+          priv->baud = cfgetispeed(termiosp);
 
-        /* Effect the changes immediately - note that we do not implement
-         * TCSADRAIN / TCSAFLUSH
-         */
+          /* Effect the changes immediately - note that we do not implement
+           * TCSADRAIN / TCSAFLUSH
+           */
 
-        stm32l4serial_setformat(dev);
-      }
-      break;
+          stm32l4serial_setformat(dev);
+        }
+        break;
 #endif /* CONFIG_SERIAL_TERMIOS */
 
-#ifdef CONFIG_STM32L4_USART_BREAKS
-#  ifdef CONFIG_STM32L4_SERIALBRK_BSDCOMPAT
-    case TIOCSBRK:  /* BSD compatibility: Turn break on, unconditionally */
-      {
-        irqstate_t flags;
-        uint32_t tx_break;
+#ifdef CONFIG_STM32_USART_BREAKS
+#  ifdef CONFIG_STM32_SERIALBRK_BSDCOMPAT
+      case TIOCSBRK:  /* BSD compatibility: Turn break on, unconditionally */
+        {
+          irqstate_t flags;
 
-        flags = enter_critical_section();
+          flags = enter_critical_section();
 
-        /* Disable any further tx activity */
+          /* Disable any further tx activity */
 
-        priv->ie |= USART_CR1_IE_BREAK_INPROGRESS;
+          priv->ie |= USART_CR1_IE_BREAK_INPROGRESS;
 
-        stm32l4serial_txint(dev, false);
+          stm32l4serial_txint(dev, false);
 
-        /* Configure TX as a GPIO output pin and Send a break signal */
+          /* Configure TX as a GPIO output pin and Send a break signal */
 
-        tx_break = GPIO_OUTPUT |
-                   (~(GPIO_MODE_MASK | GPIO_OUTPUT_SET) & priv->tx_gpio);
-        stm32l4_configgpio(tx_break);
+          if (priv->tx_gpio != 0)
+            {
+              uint32_t tx_break = GPIO_OUTPUT |
+                      (~(GPIO_MODE_MASK | GPIO_OUTPUT_SET) & priv->tx_gpio);
 
-        leave_critical_section(flags);
-      }
-      break;
+              stm32_configgpio(tx_break);
+            }
 
-    case TIOCCBRK:  /* BSD compatibility: Turn break off, unconditionally */
-      {
-        irqstate_t flags;
+          leave_critical_section(flags);
+        }
+        break;
 
-        flags = enter_critical_section();
+      case TIOCCBRK:  /* BSD compatibility: Turn break off, unconditionally */
+        {
+          irqstate_t flags;
 
-        /* Configure TX back to U(S)ART */
+          flags = enter_critical_section();
 
-        stm32l4_configgpio(priv->tx_gpio);
+          /* Configure TX back to U(S)ART */
 
-        priv->ie &= ~USART_CR1_IE_BREAK_INPROGRESS;
+          if (priv->tx_gpio != 0)
+            {
+              stm32_configgpio(priv->tx_gpio);
+            }
 
-        /* Enable further tx activity */
+          priv->ie &= ~USART_CR1_IE_BREAK_INPROGRESS;
 
-        stm32l4serial_txint(dev, true);
+          /* Enable further tx activity */
 
-        leave_critical_section(flags);
-      }
-      break;
+          stm32l4serial_txint(dev, true);
+
+          leave_critical_section(flags);
+        }
+        break;
 #  else
-    case TIOCSBRK:  /* No BSD compatibility: Turn break on for M bit times */
-      {
-        uint32_t cr1;
-        irqstate_t flags;
+      case TIOCSBRK:  /* No BSD compatibility: Turn break on for M bit times */
+        {
+          uint32_t cr1;
+          irqstate_t flags;
 
-        flags = enter_critical_section();
-        cr1   = stm32l4serial_getreg(priv, STM32L4_USART_CR1_OFFSET);
-        stm32l4serial_putreg(priv, STM32L4_USART_CR1_OFFSET,
-                             cr1 | USART_CR1_SBK);
-        leave_critical_section(flags);
-      }
-      break;
+          flags = enter_critical_section();
+          cr1   = stm32l4serial_getreg(priv, STM32_USART_CR1_OFFSET);
+          stm32l4serial_putreg(priv, STM32_USART_CR1_OFFSET,
+                               cr1 | USART_CR1_SBK);
+          leave_critical_section(flags);
+        }
+        break;
 
-    case TIOCCBRK:  /* No BSD compatibility: May turn off break too soon */
-      {
-        uint32_t cr1;
-        irqstate_t flags;
+      case TIOCCBRK:  /* No BSD compatibility: May turn off break too soon */
+        {
+          uint32_t cr1;
+          irqstate_t flags;
 
-        flags = enter_critical_section();
-        cr1   = stm32l4serial_getreg(priv, STM32L4_USART_CR1_OFFSET);
-        stm32l4serial_putreg(priv, STM32L4_USART_CR1_OFFSET,
-                             cr1 & ~USART_CR1_SBK);
-        leave_critical_section(flags);
-      }
-      break;
+          flags = enter_critical_section();
+          cr1   = stm32l4serial_getreg(priv, STM32_USART_CR1_OFFSET);
+          stm32l4serial_putreg(priv, STM32_USART_CR1_OFFSET,
+                               cr1 & ~USART_CR1_SBK);
+          leave_critical_section(flags);
+        }
+        break;
 #  endif
 #endif
 
-    default:
-      ret = -ENOTTY;
-      break;
+      default:
+        ret = -ENOTTY;
+        break;
     }
 
   return ret;
@@ -2323,13 +2373,13 @@ static int stm32l4serial_ioctl(struct file *filep, int cmd,
 static int stm32l4serial_receive(struct uart_dev_s *dev,
                                  unsigned int *status)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
   uint32_t rdr;
 
   /* Get the Rx byte */
 
-  rdr      = stm32l4serial_getreg(priv, STM32L4_USART_RDR_OFFSET);
+  rdr      = stm32l4serial_getreg(priv, STM32_USART_RDR_OFFSET);
 
   /* Get the Rx byte plux error information.  Return those in status */
 
@@ -2353,8 +2403,8 @@ static int stm32l4serial_receive(struct uart_dev_s *dev,
 #ifndef SERIAL_HAVE_ONLY_DMA
 static void stm32l4serial_rxint(struct uart_dev_s *dev, bool enable)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
   irqstate_t flags;
   uint16_t ie;
 
@@ -2416,10 +2466,10 @@ static void stm32l4serial_rxint(struct uart_dev_s *dev, bool enable)
 #ifndef SERIAL_HAVE_ONLY_DMA
 static bool stm32l4serial_rxavailable(struct uart_dev_s *dev)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
 
-  return ((stm32l4serial_getreg(priv, STM32L4_USART_ISR_OFFSET) &
+  return ((stm32l4serial_getreg(priv, STM32_USART_ISR_OFFSET) &
            USART_ISR_RXNE) != 0);
 }
 #endif
@@ -2451,16 +2501,16 @@ static bool stm32l4serial_rxavailable(struct uart_dev_s *dev)
 static bool stm32l4serial_rxflowcontrol(struct uart_dev_s *dev,
                                         unsigned int nbuffered, bool upper)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
 
 #if defined(CONFIG_SERIAL_IFLOWCONTROL_WATERMARKS) && \
-    defined(CONFIG_STM32L4_FLOWCONTROL_BROKEN)
+    defined(CONFIG_STM32_FLOWCONTROL_BROKEN)
   if (priv->iflow && (priv->rts_gpio != 0))
     {
       /* Assert/de-assert nRTS set it high resume/stop sending */
 
-      stm32l4_gpiowrite(priv->rts_gpio, upper);
+      stm32_gpiowrite(priv->rts_gpio, upper);
 
       if (upper)
         {
@@ -2535,8 +2585,8 @@ static bool stm32l4serial_rxflowcontrol(struct uart_dev_s *dev,
 static int stm32l4serial_dmareceive(struct uart_dev_s *dev,
                                     unsigned int *status)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
   int c = 0;
 
   if (stm32l4serial_dmanextrx(priv) != priv->rxdmanext)
@@ -2574,15 +2624,15 @@ static int stm32l4serial_dmareceive(struct uart_dev_s *dev,
  ****************************************************************************/
 
 #if defined(SERIAL_HAVE_RXDMA)
-static void stm32l4serial_dmareenable(struct stm32l4_serial_s *priv)
+static void stm32l4serial_dmareenable(struct stm32_serial_s *priv)
 {
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
   if (priv->iflow)
     {
       /* Configure for non-circular DMA reception into the RX FIFO */
 
-      stm32l4_dmasetup(priv->rxdma,
-                       priv->usartbase + STM32L4_USART_RDR_OFFSET,
+      stm32_dmasetup(priv->rxdma,
+                       priv->usartbase + STM32_USART_RDR_OFFSET,
                        (uint32_t)priv->rxfifo,
                        RXDMA_BUFFER_SIZE,
                        SERIAL_DMA_IFLOW_CONTROL_WORD);
@@ -2592,8 +2642,8 @@ static void stm32l4serial_dmareenable(struct stm32l4_serial_s *priv)
     {
       /* Configure for circular DMA reception into the RX FIFO */
 
-      stm32l4_dmasetup(priv->rxdma,
-                       priv->usartbase + STM32L4_USART_RDR_OFFSET,
+      stm32_dmasetup(priv->rxdma,
+                       priv->usartbase + STM32_USART_RDR_OFFSET,
                        (uint32_t)priv->rxfifo,
                        RXDMA_BUFFER_SIZE,
                        SERIAL_DMA_CONTROL_WORD);
@@ -2613,7 +2663,7 @@ static void stm32l4serial_dmareenable(struct stm32l4_serial_s *priv)
        * in and DMA transfer is stopped.
        */
 
-      stm32l4_dmastart(priv->rxdma, stm32l4serial_dmarxcallback,
+      stm32_dmastart(priv->rxdma, stm32l4serial_dmarxcallback,
                        (void *)priv, false);
     }
   else
@@ -2624,7 +2674,7 @@ static void stm32l4serial_dmareenable(struct stm32l4_serial_s *priv)
        * worth of time to claim bytes before they are overwritten.
        */
 
-      stm32l4_dmastart(priv->rxdma, stm32l4serial_dmarxcallback,
+      stm32_dmastart(priv->rxdma, stm32l4serial_dmarxcallback,
                        (void *)priv, true);
     }
 
@@ -2645,7 +2695,7 @@ static void stm32l4serial_dmareenable(struct stm32l4_serial_s *priv)
  ****************************************************************************/
 
 #if defined(SERIAL_HAVE_RXDMA) && defined(CONFIG_SERIAL_IFLOWCONTROL)
-static bool stm32l4serial_dmaiflowrestart(struct stm32l4_serial_s *priv)
+static bool stm32l4serial_dmaiflowrestart(struct stm32_serial_s *priv)
 {
   if (!priv->rxenable)
     {
@@ -2696,8 +2746,8 @@ static bool stm32l4serial_dmaiflowrestart(struct stm32l4_serial_s *priv)
 #ifdef SERIAL_HAVE_RXDMA
 static void stm32l4serial_dmarxint(struct uart_dev_s *dev, bool enable)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
 
   /* En/disable DMA reception.
    *
@@ -2731,8 +2781,8 @@ static void stm32l4serial_dmarxint(struct uart_dev_s *dev, bool enable)
 #ifdef SERIAL_HAVE_RXDMA
 static bool stm32l4serial_dmarxavailable(struct uart_dev_s *dev)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
 
   /* Compare our receive pointer to the current DMA pointer, if they
    * do not match, then there are bytes to be received.
@@ -2752,17 +2802,17 @@ static bool stm32l4serial_dmarxavailable(struct uart_dev_s *dev)
 
 static void stm32l4serial_send(struct uart_dev_s *dev, int ch)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
 
 #ifdef HAVE_RS485
   if (priv->rs485_dir_gpio != 0)
     {
-      stm32l4_gpiowrite(priv->rs485_dir_gpio, priv->rs485_dir_polarity);
+      stm32_gpiowrite(priv->rs485_dir_gpio, priv->rs485_dir_polarity);
     }
 #endif
 
-  stm32l4serial_putreg(priv, STM32L4_USART_TDR_OFFSET, (uint32_t)ch);
+  stm32l4serial_putreg(priv, STM32_USART_TDR_OFFSET, (uint32_t)ch);
 }
 
 /****************************************************************************
@@ -2775,8 +2825,8 @@ static void stm32l4serial_send(struct uart_dev_s *dev, int ch)
 
 static void stm32l4serial_txint(struct uart_dev_s *dev, bool enable)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
 
   irqstate_t flags;
 
@@ -2811,7 +2861,7 @@ static void stm32l4serial_txint(struct uart_dev_s *dev, bool enable)
         }
 #  endif
 
-#  ifdef CONFIG_STM32L4_SERIALBRK_BSDCOMPAT
+#  ifdef CONFIG_STM32_SERIALBRK_BSDCOMPAT
       if (priv->ie & USART_CR1_IE_BREAK_INPROGRESS)
         {
           leave_critical_section(flags);
@@ -2848,9 +2898,10 @@ static void stm32l4serial_txint(struct uart_dev_s *dev, bool enable)
 
 static bool stm32l4serial_txready(struct uart_dev_s *dev)
 {
-  struct stm32l4_serial_s *priv =
-      (struct stm32l4_serial_s *)dev->priv;
-  return ((stm32l4serial_getreg(priv, STM32L4_USART_ISR_OFFSET) &
+  struct stm32_serial_s *priv =
+      (struct stm32_serial_s *)dev->priv;
+
+  return ((stm32l4serial_getreg(priv, STM32_USART_ISR_OFFSET) &
            USART_ISR_TXE) != 0);
 }
 
@@ -2867,7 +2918,7 @@ static bool stm32l4serial_txready(struct uart_dev_s *dev)
 static void stm32l4serial_dmarxcallback(DMA_HANDLE handle, uint8_t status,
                                         void *arg)
 {
-  struct stm32l4_serial_s *priv = (struct stm32l4_serial_s *)arg;
+  struct stm32_serial_s *priv = (struct stm32_serial_s *)arg;
 
   if (priv->rxenable && stm32l4serial_dmarxavailable(&priv->dev))
     {
@@ -2893,11 +2944,11 @@ static void stm32l4serial_dmarxcallback(DMA_HANDLE handle, uint8_t status,
    * will release Rx DMA.
    */
 
-  priv->sr = stm32l4serial_getreg(priv, STM32L4_USART_ISR_OFFSET);
+  priv->sr = stm32l4serial_getreg(priv, STM32_USART_ISR_OFFSET);
 
   if ((priv->sr & (USART_ISR_ORE | USART_ISR_NF | USART_ISR_FE)) != 0)
     {
-      stm32l4serial_putreg(priv, STM32L4_USART_ICR_OFFSET,
+      stm32l4serial_putreg(priv, STM32_USART_ICR_OFFSET,
                            (USART_ICR_NCF | USART_ICR_ORECF |
                             USART_ICR_FECF));
     }
@@ -3014,62 +3065,62 @@ static int stm32l4serial_pmprepare(struct pm_callback_s *cb, int domain,
 
   switch (pmstate)
     {
-    case PM_NORMAL:
-    case PM_IDLE:
-      break;
+      case PM_NORMAL:
+      case PM_IDLE:
+        break;
 
-    case PM_STANDBY:
-    case PM_SLEEP:
+      case PM_STANDBY:
+      case PM_SLEEP:
 
 #ifdef SERIAL_HAVE_RXDMA
-      /* Flush Rx DMA buffers before checking state of serial device
-       * buffers.
-       */
+        /* Flush Rx DMA buffers before checking state of serial device
+         * buffers.
+         */
 
-      stm32l4_serial_dma_poll();
+        stm32_serial_dma_poll();
 #endif
 
-      /* Check if any of the active ports have data pending on Tx/Rx
-       * buffers.
-       */
+        /* Check if any of the active ports have data pending on Tx/Rx
+         * buffers.
+         */
 
-      for (n = 0; n < STM32L4_NLPUART + STM32L4_NUSART + STM32L4_NUART; n++)
-        {
-          struct stm32l4_serial_s *priv = g_uart_devs[n];
+        for (n = 0; n < STM32_NLPUART + STM32_NUSART + STM32_NUART; n++)
+          {
+            struct stm32_serial_s *priv = g_uart_devs[n];
 
-          if (!priv || !priv->initialized)
-            {
-              /* Not active, skip. */
+            if (!priv || !priv->initialized)
+              {
+                /* Not active, skip. */
 
-              continue;
-            }
+                continue;
+              }
 
-          if (priv->suspended)
-            {
-              /* Port already suspended, skip. */
+            if (priv->suspended)
+              {
+                /* Port already suspended, skip. */
 
-              continue;
-            }
+                continue;
+              }
 
-          /* Check if port has data pending (Rx & Tx). */
+            /* Check if port has data pending (Rx & Tx). */
 
-          if (priv->dev.xmit.head != priv->dev.xmit.tail)
-            {
-              return ERROR;
-            }
+            if (priv->dev.xmit.head != priv->dev.xmit.tail)
+              {
+                return ERROR;
+              }
 
-          if (priv->dev.recv.head != priv->dev.recv.tail)
-            {
-              return ERROR;
-            }
-        }
-      break;
+            if (priv->dev.recv.head != priv->dev.recv.tail)
+              {
+                return ERROR;
+              }
+          }
+        break;
 
-    default:
+      default:
 
-      /* Should not get here */
+        /* Should not get here */
 
-      break;
+        break;
     }
 
   return OK;
@@ -3103,7 +3154,7 @@ void arm_earlyserialinit(void)
 
   /* Disable all USART interrupts */
 
-  for (i = 0; i < STM32L4_NLPUART + STM32L4_NUSART + STM32L4_NUART; i++)
+  for (i = 0; i < STM32_NLPUART + STM32_NUSART + STM32_NUART; i++)
     {
       if (g_uart_devs[i])
         {
@@ -3152,7 +3203,7 @@ void arm_serialinit(void)
 #if CONSOLE_UART > 0
   uart_register("/dev/console", &g_uart_devs[CONSOLE_UART - 1]->dev);
 
-#ifndef CONFIG_STM32L4_SERIAL_DISABLE_REORDERING
+#ifndef CONFIG_STM32_SERIAL_DISABLE_REORDERING
   /* If not disabled, register the console UART to ttyS0 and exclude
    * it from initializing it further down
    */
@@ -3172,7 +3223,7 @@ void arm_serialinit(void)
 
   strlcpy(devname, "/dev/ttySx", sizeof(devname));
 
-  for (i = 0; i < STM32L4_NLPUART + STM32L4_NUSART + STM32L4_NUART; i++)
+  for (i = 0; i < STM32_NLPUART + STM32_NUSART + STM32_NUART; i++)
     {
       /* Don't create a device for non-configured ports. */
 
@@ -3181,7 +3232,7 @@ void arm_serialinit(void)
           continue;
         }
 
-#ifndef CONFIG_STM32L4_SERIAL_DISABLE_REORDERING
+#ifndef CONFIG_STM32_SERIAL_DISABLE_REORDERING
       /* Don't create a device for the console - we did that above */
 
       if (g_uart_devs[i]->dev.isconsole)
@@ -3199,7 +3250,7 @@ void arm_serialinit(void)
 }
 
 /****************************************************************************
- * Name: stm32l4_serial_dma_poll
+ * Name: stm32_serial_dma_poll
  *
  * Description:
  *   Checks receive DMA buffers for received bytes that have not accumulated
@@ -3210,11 +3261,11 @@ void arm_serialinit(void)
  ****************************************************************************/
 
 #ifdef SERIAL_HAVE_RXDMA
-void stm32l4_serial_dma_poll(void)
+void stm32_serial_dma_poll(void)
 {
-    irqstate_t flags;
+  irqstate_t flags;
 
-    flags = enter_critical_section();
+  flags = enter_critical_section();
 
 #ifdef CONFIG_LPUART1_RXDMA
   if (g_lpuart1priv.rxdma != NULL)
@@ -3273,7 +3324,7 @@ void stm32l4_serial_dma_poll(void)
 void up_putc(int ch)
 {
 #if CONSOLE_UART > 0
-  struct stm32l4_serial_s *priv = g_uart_devs[CONSOLE_UART - 1];
+  struct stm32_serial_s *priv = g_uart_devs[CONSOLE_UART - 1];
   uint16_t ie;
 
   stm32l4serial_disableusartint(priv, &ie);

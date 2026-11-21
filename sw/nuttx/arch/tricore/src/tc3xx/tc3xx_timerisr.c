@@ -31,8 +31,7 @@
 #include <nuttx/timers/arch_alarm.h>
 
 #include "tricore_internal.h"
-
-#include "IfxStm.h"
+#include "tricore_stm.h"
 
 /****************************************************************************
  * Public Functions
@@ -51,7 +50,8 @@ void up_timer_initialize(void)
 {
   struct oneshot_lowerhalf_s *lower;
 
-  lower = tricore_systimer_initialize(&MODULE_STM0, 192, SCU_FREQUENCY);
+  lower = tricore_systimer_initialize(TRICORE_STM0_BASE, TRICORE_STM0_IRQ,
+                                      SCU_FREQUENCY);
 
   DEBUGASSERT(lower != NULL);
 

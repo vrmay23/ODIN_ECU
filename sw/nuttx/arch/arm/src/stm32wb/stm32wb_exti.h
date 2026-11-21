@@ -40,13 +40,9 @@
 
 #ifndef __ASSEMBLY__
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -54,7 +50,7 @@ extern "C"
  ****************************************************************************/
 
 /****************************************************************************
- * Name: stm32wb_gpiosetevent
+ * Name: stm32_gpiosetevent
  *
  * Description:
  *   Sets/clears GPIO based event and interrupt triggers.
@@ -73,11 +69,11 @@ extern "C"
  *
  ****************************************************************************/
 
-int stm32wb_gpiosetevent(uint32_t pinset, bool risingedge, bool fallingedge,
+int stm32_gpiosetevent(uint32_t pinset, bool risingedge, bool fallingedge,
                          bool event, xcpt_t func, void *arg);
 
 /****************************************************************************
- * Name: stm32wb_exti_alarm
+ * Name: stm32_exti_alarm
  *
  * Description:
  *   Sets/clears EXTI alarm interrupt.
@@ -95,12 +91,12 @@ int stm32wb_gpiosetevent(uint32_t pinset, bool risingedge, bool fallingedge,
  ****************************************************************************/
 
 #ifdef CONFIG_RTC_ALARM
-int stm32wb_exti_alarm(bool risingedge, bool fallingedge, bool event,
+int stm32_exti_alarm(bool risingedge, bool fallingedge, bool event,
                        xcpt_t func, void *arg);
 #endif
 
 /****************************************************************************
- * Name: stm32wb_exti_wakeup
+ * Name: stm32_exti_wakeup
  *
  * Description:
  *   Sets/clears EXTI wakeup interrupt.
@@ -118,11 +114,10 @@ int stm32wb_exti_alarm(bool risingedge, bool fallingedge, bool event,
  ****************************************************************************/
 
 #ifdef CONFIG_RTC_PERIODIC
-int stm32wb_exti_wakeup(bool risingedge, bool fallingedge, bool event,
+int stm32_exti_wakeup(bool risingedge, bool fallingedge, bool event,
                         xcpt_t func, void *arg);
 #endif
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

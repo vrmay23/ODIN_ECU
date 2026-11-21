@@ -64,9 +64,13 @@
 #define STM32_AXISRAM_BASE   0x24000000     /* 0x24000000-0x247fffff: System AXI SRAM */
 
 #ifdef CONFIG_ARCH_CHIP_STM32H7_CORTEXM7
-#  define STM32_SRAM1_BASE   0x30000000     /* 0x30000000-0x3001ffff: System SRAM1 */
+#  define STM32_SRAM1_BASE   0x30000000     /* 0x30000000-0x30003fff: System SRAM1 */
+#  ifdef CONFIG_STM32_STM32H72XXX_OR_STM32H73XXX
+#  define STM32_SRAM2_BASE   0x30004000     /* 0x30004000-0x30007fff: System SRAM2 */
+#  else /* STM32H74XXX or STM32H75XXX with full SRAM configuration  */
 #  define STM32_SRAM2_BASE   0x30020000     /* 0x30020000-0x3003ffff: System SRAM2 */
 #  define STM32_SRAM3_BASE   0x30040000     /* 0x30040000-0x30047fff: System SRAM3 */
+#  endif /* STM32H72XXX or STM32H73XXX / STM32H74XXX or STM32H75XXX */
 #  define STM32_SRAM123_BASE 0x30000000     /* 0x30000000-0x30047fff: System SRAM123 */
 #else
 
@@ -191,9 +195,12 @@
 #define STM32_NANDC_BASE       0x52004000     /*                       NAND Flash controller */
 #define STM32_SDRAMC_BASE      0x52004000     /*                       SDRAM controller */
 #define STM32_QUADSPI_BASE     0x52005000     /* 0x52005000-0x52005fff QUADSPI control */
+#define STM32_OCTOSPI1_BASE    0x52005000     /*                       OCTOSPI1 control */
 #define STM32_DLYBQUADSPI_BASE 0x52006000     /* 0x52006000-0x52006fff QUADSPI Delay Block */
 #define STM32_SDMMC1_BASE      0x52007000     /* 0x52007000-0x52007fff SDMMC1 */
 #define STM32_DLYBSDMMC1_BASE  0x52008000     /* 0x52008000-0x52008fff Delay Block SDMMC1 */
+#define STM32_OCTOSPI2_BASE    0x5200a000     /* 0x5200a000-0x5200afff OCTOSPI2 control */
+#define STM32_OCTOSPIM_BASE    0x5200b400     /* 0x5200b400-0x5200b7ff OCTOSPI I/O manager */
 
 /* APB4 Base Addresses ******************************************************/
 

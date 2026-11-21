@@ -27,9 +27,10 @@
 #include <nuttx/config.h>
 
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/mm/mm.h>
+#include <nuttx/mm/kasan.h>
 
 #include "mm_heap/mm.h"
 
@@ -69,10 +70,12 @@ static void mallinfo_handler(FAR struct mm_allocnode_s *node, FAR void *arg)
       FAR struct mm_freenode_s *fnode = (FAR void *)node;
 
       DEBUGASSERT(nodesize >= MM_MIN_CHUNK);
-      DEBUGASSERT(fnode->blink->flink == fnode);
+      DEBUGASSERT(kasan_clear_tag(fnode->blink->flink) ==
+                  kasan_clear_tag(fnode));
       DEBUGASSERT(MM_SIZEOF_NODE(fnode->blink) <= nodesize);
       DEBUGASSERT(fnode->flink == NULL ||
-                  fnode->flink->blink == fnode);
+                  kasan_clear_tag(fnode->flink->blink) ==
+                  kasan_clear_tag(fnode));
       DEBUGASSERT(fnode->flink == NULL ||
                   MM_SIZEOF_NODE(fnode->flink) == 0 ||
                   MM_SIZEOF_NODE(fnode->flink) >= nodesize);
@@ -190,6 +193,7 @@ struct mallinfo_task mm_mallinfo_task(FAR struct mm_heap_s *heap,
 
 size_t mm_heapfree(FAR struct mm_heap_s *heap)
 {
+  mm_free_delaylist(heap);
   return heap->mm_heapsize - heap->mm_curused;
 }
 
@@ -204,10 +208,14 @@ size_t mm_heapfree(FAR struct mm_heap_s *heap)
 size_t mm_heapfree_largest(FAR struct mm_heap_s *heap)
 {
   FAR struct mm_freenode_s *node;
+
+  mm_free_delaylist(heap);
+
   for (node = heap->mm_nodelist[MM_NNODES - 1].blink; node;
        node = node->blink)
     {
       size_t nodesize = MM_SIZEOF_NODE(node);
+
       if (nodesize != 0)
         {
           return nodesize;

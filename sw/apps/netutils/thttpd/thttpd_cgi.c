@@ -52,7 +52,7 @@
 #include <libgen.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/binfmt/binfmt.h>
 #include "netutils/thttpd.h"
@@ -379,7 +379,7 @@ static inline int cgi_interpose_input(struct cgi_conn_s *cc)
           nbytes_read = read(cc->connfd, cc->inbuf.buffer,
                              MIN(CONFIG_THTTPD_CGIINBUFFERSIZE,
                              cc->inbuf.contentlength - cc->inbuf.nbytes));
-          ninfo("nbytes_read: %d\n", nbytes_read);
+          ninfo("nbytes_read: %zd\n", nbytes_read);
           if (nbytes_read < 0)
             {
               if (errno != EINTR)
@@ -395,7 +395,7 @@ static inline int cgi_interpose_input(struct cgi_conn_s *cc)
         {
           nbytes_written = httpd_write(cc->wrfd, cc->inbuf.buffer,
                                        nbytes_read);
-          ninfo("nbytes_written: %d\n", nbytes_written);
+          ninfo("nbytes_written: %zd\n", nbytes_written);
           if (nbytes_written != nbytes_read)
             {
               nerr("ERROR: httpd_write failed\n");
@@ -472,7 +472,7 @@ static inline int cgi_interpose_output(struct cgi_conn_s *cc)
 
               nbytes_read = read(cc->rdfd, cc->inbuf.buffer,
                                  CONFIG_THTTPD_CGIINBUFFERSIZE);
-              ninfo("Read %d bytes from fd %d\n", nbytes_read, cc->rdfd);
+              ninfo("Read %zd bytes from fd %d\n", nbytes_read, cc->rdfd);
 
               if (nbytes_read < 0)
                 {
@@ -512,7 +512,7 @@ static inline int cgi_interpose_output(struct cgi_conn_s *cc)
                        nbytes_read);
               cc->outbuf.len                   += nbytes_read;
               cc->outbuf.buffer[cc->outbuf.len] = '\0';
-              ninfo("Header bytes accumulated: %d\n", cc->outbuf.len);
+              ninfo("Header bytes accumulated: %zu\n", cc->outbuf.len);
 
               /* Check for end of header */
 
@@ -578,58 +578,58 @@ static inline int cgi_interpose_output(struct cgi_conn_s *cc)
           ninfo("Status: %d\n", status);
           switch (status)
             {
-            case 200:
-              title = ok200title;
-              break;
+              case 200:
+                title = ok200title;
+                break;
 
-            case 302:
-              title = err302title;
-              break;
+              case 302:
+                title = err302title;
+                break;
 
-            case 304:
-              title = err304title;
-              break;
+              case 304:
+                title = err304title;
+                break;
 
-            case 400:
-              BADREQUEST("status");
-              title = httpd_err400title;
-              break;
+              case 400:
+                BADREQUEST("status");
+                title = httpd_err400title;
+                break;
 
 #ifdef CONFIG_THTTPD_AUTH_FILE
-            case 401:
-              title = err401title;
-              break;
+              case 401:
+                title = err401title;
+                break;
 #endif
 
-            case 403:
-              title = err403title;
-              break;
+              case 403:
+                title = err403title;
+                break;
 
-            case 404:
-              title = err404title;
-             break;
+              case 404:
+                title = err404title;
+                break;
 
-            case 408:
-              title = httpd_err408title;
-              break;
+              case 408:
+                title = httpd_err408title;
+                break;
 
-            case 500:
-              INTERNALERROR("status");
-              title = err500title;
-              break;
+              case 500:
+                INTERNALERROR("status");
+                title = err500title;
+                break;
 
-            case 501:
-              NOTIMPLEMENTED("status");
-              title = err501title;
-              break;
+              case 501:
+                NOTIMPLEMENTED("status");
+                title = err501title;
+                break;
 
-            case 503:
-              title = httpd_err503title;
-              break;
+              case 503:
+                title = httpd_err503title;
+                break;
 
-            default:
-              title = "Something";
-              break;
+              default:
+                title = "Something";
+                break;
             }
 
           snprintf(cc->inbuf.buffer, CONFIG_THTTPD_CGIINBUFFERSIZE,
@@ -663,7 +663,7 @@ static inline int cgi_interpose_output(struct cgi_conn_s *cc)
 
               nbytes_read = read(cc->rdfd, cc->inbuf.buffer,
                                  CONFIG_THTTPD_CGIINBUFFERSIZE);
-              ninfo("Read %d bytes from fd %d\n", nbytes_read, cc->rdfd);
+              ninfo("Read %zd bytes from fd %d\n", nbytes_read, cc->rdfd);
 
               if (nbytes_read < 0)
                 {
@@ -695,9 +695,9 @@ static inline int cgi_interpose_output(struct cgi_conn_s *cc)
             }
           else
             {
-               /* Forward the data from the CGI program to the client */
+              /* Forward the data from the CGI program to the client */
 
-             httpd_write(cc->connfd, cc->inbuf.buffer, nbytes_read);
+              httpd_write(cc->connfd, cc->inbuf.buffer, nbytes_read);
             }
         }
         break;
@@ -766,7 +766,7 @@ static int cgi_child(int argc, char **argv)
   /* Close all file descriptors EXCEPT for stdin, stdout, stderr and
    * hc->conn_fd.  We'll keep stderr open for error reporting; stdin and
    * stdout will be closed later by dup2().  Keeping stdin and stdout open
-   * now prevents re-use of fd=0 and 1 by pipe().
+   * now prevents reuse of fd=0 and 1 by pipe().
    */
 
   ninfo("Closing descriptors\n");
@@ -897,6 +897,12 @@ static int cgi_child(int argc, char **argv)
       goto errout_with_watch;
     }
 
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
+  /* After exec(), so that the CGI program keeps the default action */
+
+  signal(SIGPIPE, SIG_IGN);
+#endif
+
   /* Schedule a kill for the child task in case it runs too long. */
 
 #if CONFIG_THTTPD_CGI_TIMELIMIT > 0
@@ -917,7 +923,7 @@ static int cgi_child(int argc, char **argv)
   /* Send any data that is already buffer to the CGI task */
 
   nbytes = hc->read_idx - hc->checked_idx;
-  ninfo("nbytes: %d contentlength: %d\n", nbytes, hc->contentlength);
+  ninfo("nbytes: %d contentlength: %zu\n", nbytes, hc->contentlength);
   if (nbytes > 0)
     {
       if (httpd_write(cc->wrfd, &(hc->read_buf[hc->checked_idx]), nbytes)

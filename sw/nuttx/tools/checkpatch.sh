@@ -32,6 +32,8 @@ range=0
 spell=0
 encoding=0
 message=0
+breaking_change=0
+cmake_parity=1
 
 # CMake
 cmake_warning_once=0
@@ -57,7 +59,12 @@ usage() {
   echo "-r range check only (coupled with -p or -g)"
   echo "-p <patch file names> (default)"
   echo "-m Check commit message (coupled with -g)"
+  echo "-b Enforce breaking change format when checking commit message (requires -m -g; use when PR has breaking change label)"
+  echo "-k Check Make/CMake build parity (enabled by default with -g)"
+  echo "-K Disable Make/CMake build parity check"
   echo "-g <commit list>"
+  echo "  Use --stdin as the only argument with -m -g to read commit message from stdin (message-only check, no patch/diff)."
+  echo "  Use --stdin with -p to read patch content from stdin."
   echo "-f <file list>"
   echo "-x format supported files (only .py, requires: pip install black)"
   echo "-  read standard input mainly used by git pre-commit hook as below:"
@@ -277,6 +284,13 @@ check_patch() {
     git apply $1
     diffs=`cat $1`
     check_ranges <<< "$diffs"
+    if [ $cmake_parity != 0 ]; then
+      files=$(git apply --numstat "$1" 2>/dev/null | awk '{print $3}')
+      if [ -z "$files" ]; then
+        files=$(sed -n 's|^+++ b/||p' "$1")
+      fi
+      check_cmake_parity_files "$files" 0 ""
+    fi
     git apply -R $1
   fi
 }
@@ -284,15 +298,17 @@ check_patch() {
 check_msg() {
   signedoffby_found=0
   num_lines=0
+  # Commit subject line length limit (50/72 are common; NuttX uses 80)
   max_line_len=80
   min_num_lines=5
+  breaking_change_found=0
 
   first=$(head -n1 <<< "$msg")
 
   # check for Merge line and remove from parsed string
   if [[ $first == *Merge* ]]; then
       msg="$(echo "$msg" | tail -n +2)"
-      first=$(head -n2 <<< "$msg")
+      first=$(head -n1 <<< "$msg")
   fi
 
   while IFS= read -r REPLY; do
@@ -311,7 +327,15 @@ check_msg() {
       fail=1
     fi
 
+    if [[ $REPLY =~  ^BREAKING\ CHANGE: ]]; then
+      breaking_change_found=1
+    fi
+
     if [[ $REPLY =~  ^Signed-off-by ]]; then
+      if [ $breaking_change != 0 ] && [ $breaking_change_found == 0 ]; then
+        echo "❌ BREAKING CHANGE: must appear in the commit body before Signed-off-by (see CONTRIBUTING.md 1.13)"
+        fail=1
+      fi
       signedoffby_found=1
     fi
 
@@ -328,6 +352,23 @@ check_msg() {
     fail=1
   fi
 
+  second=$(echo "$msg" | sed -n '2p')
+  if [ $num_lines -ge 2 ] && ! [[ "$second" =~ ^[[:space:]]*$ ]]; then
+    echo "❌ Commit subject must be followed by a blank line"
+    fail=1
+  fi
+
+  if [ $breaking_change != 0 ]; then
+    if [[ "${first:0:1}" != "!" ]]; then
+      echo "❌ Breaking change commit subject must start with '!' (e.g. '!subsystem: description')"
+      fail=1
+    fi
+    if [ $breaking_change_found == 0 ]; then
+      echo "❌ Breaking change commit must contain 'BREAKING CHANGE:' in the body before Signed-off-by (see CONTRIBUTING.md 1.13)"
+      fail=1
+    fi
+  fi
+
   if ! [ $signedoffby_found == 1 ]; then
     echo "❌ Missing Signed-off-by"
     fail=1
@@ -336,6 +377,100 @@ check_msg() {
   if (( $num_lines < $min_num_lines && $signedoffby_found == 1 )); then
     echo "❌ Missing git commit message"
     fail=1
+  fi
+}
+
+file_exists() {
+  local target_file="$1"
+  local target_commit="$2"
+
+  if [ -n "$target_commit" ]; then
+    git cat-file -e "${target_commit}:${target_file}" 2>/dev/null
+  else
+    [ -f "$target_file" ]
+  fi
+}
+
+check_cmake_parity_files() {
+  local files="$1"
+  local bypass="$2"
+  local commit="$3"
+
+  if [ "$bypass" = "1" ]; then
+    return 0
+  fi
+
+  for file in $files; do
+    local fname
+    fname=$(basename "$file")
+
+    if [ "$fname" = "Makefile" ] || [ "$fname" = "Make.defs" ] || [[ "$fname" =~ \.mk$ ]]; then
+      local dir
+      dir=$(dirname "$file")
+      if [ "$dir" = "." ] || [[ "$dir" =~ ^tools(/|$) ]] || [[ "$dir" =~ ^Documentation(/|$) ]]; then
+        continue
+      fi
+
+      local cmake_file="$dir/CMakeLists.txt"
+      if ! file_exists "$cmake_file" "$commit"; then
+        local parent_dir
+        parent_dir=$(dirname "$dir")
+        local parent_cmake
+        if [ "$parent_dir" = "." ]; then
+          parent_cmake="CMakeLists.txt"
+        else
+          parent_cmake="$parent_dir/CMakeLists.txt"
+        fi
+
+        if file_exists "$parent_cmake" "$commit"; then
+          cmake_file="$parent_cmake"
+        fi
+      fi
+
+      # If the CMake file was also touched in this change (paired update/deletion), all good
+      if echo "$files" | grep -Fqx -- "$cmake_file"; then
+        continue
+      fi
+
+      if file_exists "$cmake_file" "$commit"; then
+        echo "$file: error: Makefile modified but $cmake_file was not updated."
+        echo "Please maintain build-system parity between Make and CMake."
+        echo "If this is a Make-only change, include '[skip-cmake-parity]' in the commit message."
+        fail=1
+      else
+        echo "$file: error: Makefile created/modified but no corresponding CMakeLists.txt exists."
+        echo "Please add CMake build support for build-system parity."
+        echo "If this is a Make-only change, include '[skip-cmake-parity]' in the commit message."
+        fail=1
+      fi
+    fi
+  done
+}
+
+check_cmake_parity_single_commit() {
+  local commit="$1"
+  local msg
+  local bypass=0
+
+  msg=$(git show -s --format=%B "$commit" 2>/dev/null)
+  if echo "$msg" | grep -qiE '\[skip-cmake-check\]|\[skip-cmake-parity\]|ci:make-only'; then
+    bypass=1
+  fi
+
+  local files
+  files=$(git diff-tree --no-commit-id --name-only -r "$commit" 2>/dev/null)
+  check_cmake_parity_files "$files" "$bypass" "$commit"
+}
+
+check_cmake_parity_commit() {
+  local range="$1"
+
+  if [[ $range =~ \.\.HEAD ]] || [[ $range =~ \.\. ]]; then
+    for commit in $(git rev-list --no-merges $range); do
+      check_cmake_parity_single_commit "$commit"
+    done
+  else
+    check_cmake_parity_single_commit "$range"
   fi
 }
 
@@ -354,6 +489,9 @@ check_commit() {
   fi
   diffs=`git diff $1`
   check_ranges <<< "$diffs"
+  if [ $cmake_parity != 0 ]; then
+    check_cmake_parity_commit "$1"
+  fi
 }
 
 $MAKECMD -C $TOOLDIR -f Makefile.host nxstyle 1>/dev/null
@@ -383,11 +521,23 @@ while [ ! -z "$1" ]; do
   -m )
     message=1
     ;;
+  -b )
+    breaking_change=1
+    ;;
+  -k )
+    cmake_parity=1
+    ;;
+  -K )
+    cmake_parity=0
+    ;;
   -g )
     check=check_commit
     ;;
   -h )
     usage 0
+    ;;
+  --stdin )
+    break
     ;;
   -p )
     check=check_patch
@@ -406,7 +556,28 @@ while [ ! -z "$1" ]; do
 done
 
 for arg in $@; do
-  $check $arg
+  if [ "$arg" = "--stdin" ]; then
+    case "$check" in
+    check_commit)
+      msg=$(cat)
+      check_msg <<< "$msg"
+      ;;
+    check_patch)
+      tmp=$(mktemp)
+      trap "rm -f $tmp" EXIT
+      cat > "$tmp"
+      check_patch "$tmp"
+      rm -f "$tmp"
+      trap - EXIT
+      ;;
+    check_file|format_file)
+      echo "❌ --stdin is only supported with -g (commit message) or -p (patch)"
+      fail=1
+      ;;
+    esac
+  else
+    $check $arg
+  fi
 done
 
 if [ $fail == 1 ]; then

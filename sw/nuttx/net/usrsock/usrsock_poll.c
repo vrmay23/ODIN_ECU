@@ -32,11 +32,12 @@
 #include <assert.h>
 #include <errno.h>
 #include <poll.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <arch/irq.h>
 
 #include <sys/socket.h>
+#include <nuttx/poll.h>
 #include <nuttx/semaphore.h>
 #include <nuttx/net/net.h>
 #include <nuttx/net/usrsock.h>
@@ -83,7 +84,13 @@ static uint32_t poll_event(FAR struct net_driver_s *dev,
 
       /* Remote closed. */
 
-      eventset |= (POLLHUP | POLLIN);
+      eventset |= POLLHUP;
+      if (flags & USRSOCK_EVENT_RECVFROM_AVAIL)
+        {
+          ninfo("socket recv avail.\n");
+
+          eventset |= POLLIN;
+        }
     }
   else
     {
@@ -125,7 +132,7 @@ static uint32_t poll_event(FAR struct net_driver_s *dev,
  ****************************************************************************/
 
 static int usrsock_pollsetup(FAR struct socket *psock,
-                             FAR struct pollfd *fds)
+                             FAR struct pollfd_s *fds)
 {
   FAR struct usrsock_conn_s *conn = psock->s_conn;
   FAR struct usrsock_poll_s *info;
@@ -158,7 +165,8 @@ static int usrsock_pollsetup(FAR struct socket *psock,
 
   /* Allocate a usrsock callback structure */
 
-  cb = devif_callback_alloc(NULL, &conn->sconn.list, &conn->sconn.list_tail);
+  cb = devif_callback_alloc(NULL, &conn->sconn.s_list,
+                            &conn->sconn.s_listtail);
   if (cb == NULL)
     {
       ret = -EBUSY;
@@ -217,7 +225,13 @@ static int usrsock_pollsetup(FAR struct socket *psock,
 
       /* Remote closed. */
 
-      eventset |= (POLLHUP | POLLIN);
+      eventset |= POLLHUP;
+      if (conn->flags & USRSOCK_EVENT_RECVFROM_AVAIL)
+        {
+          ninfo("socket recv avail.\n");
+
+          eventset |= POLLIN;
+        }
     }
   else
     {
@@ -264,7 +278,7 @@ errout_unlock:
  ****************************************************************************/
 
 static int usrsock_pollteardown(FAR struct socket *psock,
-                                FAR struct pollfd *fds)
+                                FAR struct pollfd_s *fds)
 {
   FAR struct usrsock_conn_s *conn = psock->s_conn;
   FAR struct usrsock_poll_s *info;
@@ -290,8 +304,8 @@ static int usrsock_pollteardown(FAR struct socket *psock,
 
       devif_conn_callback_free(NULL,
                                info->cb,
-                               &conn->sconn.list,
-                               &conn->sconn.list_tail);
+                               &conn->sconn.s_list,
+                               &conn->sconn.s_listtail);
 
       /* Release the poll/select data slot */
 
@@ -329,7 +343,7 @@ static int usrsock_pollteardown(FAR struct socket *psock,
  ****************************************************************************/
 
 int usrsock_poll(FAR struct socket *psock,
-                 FAR struct pollfd *fds, bool setup)
+                 FAR struct pollfd_s *fds, bool setup)
 {
   if (setup)
     {

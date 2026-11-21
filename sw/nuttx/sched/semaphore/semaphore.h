@@ -44,11 +44,8 @@
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /* Common semaphore logic */
@@ -62,6 +59,30 @@ void nxsem_initialize(void);
 /* Wake up a thread that is waiting on semaphore */
 
 void nxsem_wait_irq(FAR struct tcb_s *wtcb, int errcode);
+
+/* Access the semaphore of a waiter that can be in another address
+ * environment.
+ */
+
+struct addrenv_s;
+
+#ifdef CONFIG_BUILD_KERNEL
+bool nxsem_waiter_select(FAR struct tcb_s *wtcb,
+                         FAR struct addrenv_s **oldenv);
+void nxsem_waiter_restore(FAR struct tcb_s *rtcb,
+                          FAR struct addrenv_s *oldenv);
+#else
+static inline bool nxsem_waiter_select(FAR struct tcb_s *wtcb,
+                                       FAR struct addrenv_s **oldenv)
+{
+  return false;
+}
+
+static inline void nxsem_waiter_restore(FAR struct tcb_s *rtcb,
+                                        FAR struct addrenv_s *oldenv)
+{
+}
+#endif
 
 /* Handle semaphore timer expiration */
 
@@ -102,12 +123,8 @@ void nxsem_release_all(FAR struct tcb_s *stcb);
 #ifdef CONFIG_PRIORITY_PROTECT
 int nxsem_protect_wait(FAR sem_t *sem);
 void nxsem_protect_post(FAR sem_t *sem);
-#else
-#  define nxsem_protect_wait(sem)  0
-#  define nxsem_protect_post(sem)
 #endif
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

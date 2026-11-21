@@ -141,9 +141,6 @@ static void nrf52_i2ctool(void)
  *   CONFIG_BOARD_LATE_INITIALIZE=y :
  *     Called from board_late_initialize().
  *
- *   CONFIG_BOARD_LATE_INITIALIZE=n && CONFIG_BOARDCTL=y :
- *     Called from the NSH library
- *
  ****************************************************************************/
 
 int nrf52_bringup(void)
@@ -213,7 +210,7 @@ int nrf52_bringup(void)
 #endif /* CONFIG_SENSORS_LSM303AGR */
 
 #ifdef CONFIG_SENSORS_HTS221
-  ret = nrf52_hts221_initialize("/dev/hts2210");
+  ret = nrf52_hts221_initialize(0);
   if (ret < 0)
     {
       syslog(LOG_ERR,
@@ -232,7 +229,7 @@ int nrf52_bringup(void)
     }
 #endif /* CONFIG_LPWAN_SX127X */
 
-#if defined(CONFIG_TIMER) && defined(CONFIG_NRF52_TIMER)
+#if defined(CONFIG_TIMER) && defined(CONFIG_NRF52_TIMER2)
   /* Configure TIMER driver */
 
   ret = nrf52_timer_driver_setup("/dev/timer0", NRF52_TIMER);
@@ -280,6 +277,7 @@ int nrf52_bringup(void)
 
 #if defined(CONFIG_RNDIS) && !defined(CONFIG_RNDIS_COMPOSITE)
   uint8_t mac[6];
+
   mac[0] = 0xa0; /* TODO */
   mac[1] = (CONFIG_NETINIT_MACADDR_2 >> (8 * 0)) & 0xff;
   mac[2] = (CONFIG_NETINIT_MACADDR_1 >> (8 * 3)) & 0xff;
@@ -330,6 +328,14 @@ int nrf52_bringup(void)
     {
       syslog(LOG_ERR, "ERROR: Failed to initialize IEE802154 radio: %d\n",
              ret);
+    }
+#endif
+
+#ifdef CONFIG_NRF52_QDEC0
+  ret = nrf52_qencoder_initialize(0);
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: Failed to initialize qencoder: %d\n", ret);
     }
 #endif
 

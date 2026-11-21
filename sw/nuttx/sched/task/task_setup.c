@@ -33,7 +33,7 @@
 #include <string.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/sched.h>
@@ -44,16 +44,6 @@
 #include "pthread/pthread.h"
 #include "group/group.h"
 #include "task/task.h"
-
-/****************************************************************************
- * Pre-processor Definitions
- ****************************************************************************/
-
-/* This is an artificial limit to detect error conditions where an argv[]
- * list is not properly terminated.
- */
-
-#define MAX_STACK_ARGS 256
 
 /****************************************************************************
  * Private Data
@@ -227,6 +217,7 @@ retry:
 static inline void nxtask_inherit_affinity(FAR struct tcb_s *tcb)
 {
   FAR struct tcb_s *rtcb = this_task();
+
   tcb->affinity = rtcb->affinity;
 }
 #else
@@ -313,6 +304,9 @@ static inline void nxtask_save_parent(FAR struct tcb_s *tcb, uint8_t ttype)
               child->ch_flags  = ttype;
               child->ch_pid    = tcb->pid;
               child->ch_status = 0;
+#ifdef CONFIG_SCHED_USER_IDENTITY
+              child->ch_uid    = 0;
+#endif
 
               /* Add the entry into the group's list of children */
 
@@ -359,6 +353,7 @@ static inline void nxtask_save_parent(FAR struct tcb_s *tcb, uint8_t ttype)
 static inline void nxtask_dup_dspace(FAR struct tcb_s *tcb)
 {
   FAR struct tcb_s *rtcb = this_task();
+
   if (rtcb->dspace != NULL)
     {
       /* Copy the D-Space structure reference and increment the reference
@@ -403,7 +398,6 @@ static int nxthread_setup_scheduler(FAR struct tcb_s *tcb, int priority,
                                     start_t start, CODE void *entry,
                                     uint8_t ttype)
 {
-  FAR struct tcb_s *rtcb = this_task();
   irqstate_t flags;
   int ret;
 
@@ -461,7 +455,9 @@ static int nxthread_setup_scheduler(FAR struct tcb_s *tcb, int priority,
        * inherit the signal mask of the parent thread.
        */
 
-      tcb->sigprocmask = rtcb->sigprocmask;
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
+      tcb->sigprocmask = this_task()->sigprocmask;
+#endif
 
       /* Initialize the task state.  It does not get a valid state
        * until it is activated.
@@ -527,12 +523,13 @@ int nxtask_setup_stackargs(FAR struct tcb_s *tcb,
   int nbytes;
   int argc;
   int i;
+  int ret = OK;
 
   /* Give a name to the unnamed tasks */
 
   if (!name)
     {
-      name = (FAR char *)g_noname;
+      name = g_noname;
     }
 
   /* Get the size of the task name (including the NUL terminator) */
@@ -551,86 +548,88 @@ int nxtask_setup_stackargs(FAR struct tcb_s *tcb,
 
       while (argv[argc])
         {
-          /* Add the size of this argument (with NUL terminator).
-           * Check each time if the accumulated size exceeds the
-           * size of the allocated stack.
+          /* Add the size of this argument (with NUL terminator).  The
+           * arguments must fit in the stack, and there may be at most
+           * CONFIG_TASK_MAX_ARGS of them.
            */
 
           strtablen += (strlen(argv[argc]) + 1);
-          DEBUGASSERT(strtablen < tcb->adj_stack_size);
-          if (strtablen >= tcb->adj_stack_size)
+          if (strtablen >= tcb->adj_stack_size ||
+              ++argc > CONFIG_TASK_MAX_ARGS)
             {
-              return -ENAMETOOLONG;
-            }
-
-          /* Increment the number of args.  Here is a sanity check to
-           * prevent running away with an unterminated argv[] list.
-           * MAX_STACK_ARGS should be sufficiently large that this never
-           * happens in normal usage.
-           */
-
-          DEBUGASSERT(argc <= MAX_STACK_ARGS);
-          if (++argc > MAX_STACK_ARGS)
-            {
-              return -E2BIG;
+              ret = -E2BIG;
+              break;
             }
         }
     }
 
-  /* Allocate a stack frame to hold argv[] array and the strings.  NOTE
-   * that argc + 2 entries are needed:  The number of arguments plus the
-   * task name plus a NULL argv[] entry to terminate the list.
-   */
-
-  argvlen   = (argc + 2) * sizeof(FAR char *);
-  stackargv = (FAR char **)up_stack_frame(tcb, argvlen + strtablen);
-
-  DEBUGASSERT(stackargv != NULL);
-  if (stackargv == NULL)
+  if (ret == OK)
     {
-      return -ENOMEM;
-    }
-
-  /* Get the address of the string table that will lie immediately after
-   * the argv[] array and mark it as a null string.
-   */
-
-  str = (FAR char *)stackargv + argvlen;
-
-  /* Copy the task name.  Increment str to skip over the task name and its
-   * NUL terminator in the string buffer.
-   */
-
-  stackargv[0] = str;
-  nbytes       = strlen(name) + 1;
-  strlcpy(str, name, strtablen);
-  str         += nbytes;
-  strtablen   -= nbytes;
-
-  /* Copy each argument */
-
-  for (i = 0; i < argc; i++)
-    {
-      /* Save the pointer to the location in the string buffer and copy
-       * the argument into the buffer.  Increment str to skip over the
-       * argument and its NUL terminator in the string buffer.
+      /* Allocate a stack frame to hold argv[] array and the strings.  NOTE
+       * that argc + 2 entries are needed:  The number of arguments plus the
+       * task name plus a NULL argv[] entry to terminate the list.
        */
 
-      stackargv[i + 1] = str;
-      nbytes           = strlen(argv[i]) + 1;
-      strlcpy(str, argv[i], strtablen);
-      str             += nbytes;
-      strtablen       -= nbytes;
+      argvlen   = (argc + 2) * sizeof(FAR char *);
+      stackargv = (FAR char **)up_stack_frame(tcb, argvlen + strtablen);
+
+      /* It fails when the argv[] array and the strings do not fit */
+
+      if (stackargv == NULL)
+        {
+          ret = -E2BIG;
+        }
+      else
+        {
+          /* Get the address of the string table that will lie immediately
+           * after the argv[] array and mark it as a null string.
+           */
+
+          str = (FAR char *)stackargv + argvlen;
+
+          /* Copy the task name.  Increment str to skip over the task name
+           * and its NUL terminator in the string buffer.
+           */
+
+          stackargv[0] = str;
+          nbytes       = strlen(name) + 1;
+          strlcpy(str, name, strtablen);
+          str         += nbytes;
+          strtablen   -= nbytes;
+
+          /* Copy each argument */
+
+          for (i = 0; i < argc; i++)
+            {
+              /* Save the pointer to the location in the string buffer and
+               * copy the argument into the buffer. Increment str to skip
+               * over the argument and its NUL terminator in the string
+               * buffer.
+               */
+
+              stackargv[i + 1] = str;
+              nbytes           = strlen(argv[i]) + 1;
+              strlcpy(str, argv[i], strtablen);
+              str             += nbytes;
+              strtablen       -= nbytes;
+            }
+
+          /* Put a terminator entry at the end of the argv[] array. Then
+           * save the argv[] array pointer in the TCB where it will be
+           * recovered later by nxtask_start().
+           */
+
+          stackargv[argc + 1] = NULL;
+
+          /* Initialize argv last to avoid accessing the partial initialized
+           * fields
+           */
+
+          nxsched_get_tls(tcb)->tl_argv = stackargv;
+        }
     }
 
-  /* Put a terminator entry at the end of the argv[] array.  Then save the
-   * argv[] array pointer in the TCB where it will be recovered later by
-   * nxtask_start().
-   */
-
-  stackargv[argc + 1] = NULL;
-
-  return OK;
+  return ret;
 }
 
 /****************************************************************************

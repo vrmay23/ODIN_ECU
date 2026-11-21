@@ -33,8 +33,9 @@
 #include <stdbool.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <netpacket/bluetooth.h>
 #include <arch/irq.h>
@@ -279,17 +280,14 @@ static ssize_t bluetooth_sendto(FAR struct socket *psock,
     }
   else if (psock->s_proto == BTPROTO_HCI)
     {
-      /* TODO: should actually look among BT devices */
-
-      radio =
-          (FAR struct radio_driver_s *)netdev_findbyindex(conn->bc_ldev + 1);
-
-      DEBUGASSERT(radio->r_dev.d_lltype == NET_LL_BLUETOOTH);
+      radio = bluetooth_find_device_byindex(conn->bc_ldev);
 
       if (radio == NULL)
         {
           return -ENODEV;
         }
+
+      DEBUGASSERT(radio->r_dev.d_lltype == NET_LL_BLUETOOTH);
     }
   else
     {
@@ -315,12 +313,14 @@ static ssize_t bluetooth_sendto(FAR struct socket *psock,
   if (psock->s_proto == BTPROTO_L2CAP)
     {
       FAR struct sockaddr_l2 *destaddr = (FAR struct sockaddr_l2 *)to;
+
       memcpy(&state.is_destaddr, &destaddr->l2_bdaddr,
              sizeof(bt_addr_t));
     }
   else if (psock->s_proto == BTPROTO_HCI)
     {
       FAR struct sockaddr_hci *destaddr = (FAR struct sockaddr_hci *)to;
+
       state.is_channel = destaddr->hci_channel;
     }
   else
@@ -549,19 +549,41 @@ static ssize_t bluetooth_send(FAR struct socket *psock, FAR const void *buf,
  *
  ****************************************************************************/
 
-ssize_t bluetooth_sendmsg(FAR struct socket *psock, FAR struct msghdr *msg,
-                          int flags)
+ssize_t bluetooth_sendmsg(FAR struct socket *psock,
+                          FAR const struct msghdr *msg, int flags)
 {
-  FAR const void *buf = msg->msg_iov->iov_base;
-  size_t len = msg->msg_iov->iov_len;
-  FAR const struct sockaddr *to = msg->msg_name;
-  socklen_t tolen = msg->msg_namelen;
+  FAR const struct sockaddr *to;
+  FAR const void *buf;
+  socklen_t tolen;
+  size_t len;
+
+  /* POSIX: fail with EMSGSIZE if msg_iovlen <= 0 or > IOV_MAX */
+
+  if (msg->msg_iovlen == 0 || msg->msg_iovlen > IOV_MAX)
+    {
+      return -EMSGSIZE;
+    }
 
   /* Validity check, only single iov supported */
 
   if (msg->msg_iovlen != 1)
     {
       return -ENOTSUP;
+    }
+
+  if (msg->msg_iov == NULL)
+    {
+      return -EINVAL;
+    }
+
+  buf   = msg->msg_iov[0].iov_base;
+  len   = msg->msg_iov[0].iov_len;
+  to    = msg->msg_name;
+  tolen = msg->msg_namelen;
+
+  if (len > 0 && buf == NULL)
+    {
+      return -EINVAL;
     }
 
   return to ? bluetooth_sendto(psock, buf, len, flags, to, tolen) :

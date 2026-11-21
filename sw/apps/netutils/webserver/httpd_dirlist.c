@@ -28,6 +28,7 @@
 
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
 #include <sys/utsname.h>
 #include <limits.h>
 #include <unistd.h>
@@ -36,7 +37,7 @@
 #include <stdio.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <string.h>
 #include <dirent.h>
 #include <stdlib.h>
@@ -170,7 +171,7 @@ ssize_t httpd_dirlist(int outfd, FAR struct httpd_fs_file *file)
                path, path);
     }
 
-  ret = write(outfd, tmp, strlen(tmp));
+  ret = send(outfd, tmp, strlen(tmp), MSG_NOSIGNAL);
 
   if (-1 == ret)
     {
@@ -196,7 +197,11 @@ ssize_t httpd_dirlist(int outfd, FAR struct httpd_fs_file *file)
         }
 
       ret = asprintf(&path, "%s/%s", file->path, dent->d_name);
-      ASSERT(ret > 0 && path);
+      if (ret < 0 || path == NULL)
+        {
+          nerr("ERROR: asprintf failed\n");
+          break;
+        }
 
       /* call stat() to obtain modified time and size */
 
@@ -230,7 +235,7 @@ ssize_t httpd_dirlist(int outfd, FAR struct httpd_fs_file *file)
                    );
         }
 
-      ret = write(outfd, tmp, strlen(tmp));
+      ret = send(outfd, tmp, strlen(tmp), MSG_NOSIGNAL);
 
       if (-1 == ret)
         {
@@ -253,7 +258,7 @@ errout_with_hdr:
            info.machine,
            BOARD_NAME);
 
-  ret = write(outfd, tmp, strlen(tmp));
+  ret = send(outfd, tmp, strlen(tmp), MSG_NOSIGNAL);
 
   if (-1 != ret)
     {

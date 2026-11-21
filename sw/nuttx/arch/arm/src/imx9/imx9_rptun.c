@@ -29,7 +29,11 @@
 #include "arm_internal.h"
 #include "imx9_mu.h"
 #include "imx9_rsctable.h"
-#include <debug.h>
+#include "hardware/imx9_mu.h"
+#include "hardware/imx9_rptun.h"
+#include "hardware/imx9_rsctable.h"
+#include <arch/barriers.h>
+#include <nuttx/debug.h>
 #include <nuttx/config.h>
 #include <nuttx/kthread.h>
 #include <nuttx/nuttx.h>
@@ -41,10 +45,7 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define VRING_SHMEM 0x88220000 /* Vring shared memory start */
-
 #define RPMSG_MU_CHANNEL 1
-#define MU_INSTANCE      7
 
 #define MU_MSG_VQID_BITOFFSET 16
 
@@ -80,7 +81,8 @@ static const char *imx9_rptun_get_cpuname(struct rptun_dev_s *dev);
 static const char *imx9_rptun_get_firmware(struct rptun_dev_s *dev);
 static const struct rptun_addrenv_s *
 imx9_rptun_get_addrenv(struct rptun_dev_s *dev);
-static struct rptun_rsc_s *imx9_rptun_get_resource(struct rptun_dev_s *dev);
+static struct resource_table *
+imx9_rptun_get_resource(struct rptun_dev_s *dev);
 static bool imx9_rptun_is_autostart(struct rptun_dev_s *dev);
 static bool imx9_rptun_is_master(struct rptun_dev_s *dev);
 static int imx9_rptun_start(struct rptun_dev_s *dev);
@@ -146,27 +148,63 @@ imx9_rptun_get_addrenv(struct rptun_dev_s *dev)
 }
 
 /****************************************************************************
- * Name: imx9_rptun_get_resource
+ * Name: imx9_rptun_kick_host
+ *
+ * Description:
+ *   Ring general purpose interrupt 1, the doorbell ("rxdb") of the host,
+ *   to tell it that a fresh resource table is in the shared memory and
+ *   this core waits for it to set up the virtio devices.  No-op without
+ *   CONFIG_IMX9_RPTUN_KICK_HOST.
+ *
  ****************************************************************************/
 
-static struct rptun_rsc_s *imx9_rptun_get_resource(struct rptun_dev_s *dev)
+static void imx9_rptun_kick_host(struct imx9_rptun_dev_s *priv)
+{
+#ifdef CONFIG_IMX9_RPTUN_KICK_HOST
+  /* The table must be complete before the host sees the doorbell.
+   * -ECOMM only means that the previous doorbell is still pending.
+   */
+
+  UP_DSB();
+  imx9_mu_trigger_interrupts(priv->mu, IMX9_MU_GCR_GIR1_FLAG);
+#else
+  UNUSED(priv);
+#endif
+}
+
+/****************************************************************************
+ * Name: imx9_rptun_get_resource
+ *
+ * Description:
+ *   Return the resource table in the shared memory, copying a fresh one
+ *   there first if needed and then ringing the doorbell of the host, see
+ *   imx9_rptun_kick_host().  This is the last driver operation before
+ *   rptun waits for the host to set DRIVER_OK, so a host that kept running
+ *   while this core restarted can attach to the fresh table again.
+ *
+ ****************************************************************************/
+
+static struct resource_table *
+imx9_rptun_get_resource(struct rptun_dev_s *dev)
 {
   struct imx9_rptun_dev_s *priv =
       container_of(dev, struct imx9_rptun_dev_s, rptun);
 
-  if (priv->shmem != NULL)
-    {
-      return &priv->shmem->rsc;
-    }
+  priv->shmem = (struct imx9_rptun_shmem_s *)RESOURCE_TABLE_BASE;
 
-  priv->shmem = (struct imx9_rptun_shmem_s *)VRING_SHMEM;
+#ifdef CONFIG_IMX9_RPTUN_ALWAYS_COPY_RSC_TABLE
+  imx9_rsctable_copy();
+  imx9_rptun_kick_host(priv);
+#else
   if (priv->shmem->rsc.rsc_tbl_hdr.offset
       != g_imx9_rsc_table.rsc_tbl_hdr.offset)
     {
       imx9_rsctable_copy();
+      imx9_rptun_kick_host(priv);
     }
+#endif
 
-  return &priv->shmem->rsc;
+  return &priv->shmem->rsc.rsc_tbl_hdr;
 }
 
 /****************************************************************************
@@ -216,8 +254,8 @@ static int imx9_rptun_notify(struct rptun_dev_s *dev, uint32_t vqid)
 
   ipcinfo("Rptun notify vqid=%ld\n", vqid);
 
-  imx95_mu_send_msg(priv->mu, RPMSG_MU_CHANNEL,
-                    vqid << MU_MSG_VQID_BITOFFSET);
+  imx9_mu_send_msg(priv->mu, RPMSG_MU_CHANNEL,
+                   vqid << MU_MSG_VQID_BITOFFSET);
 
   return 0;
 }
@@ -276,14 +314,14 @@ int imx9_rptun_init(const char *shmemname, const char *cpuname)
 
   /* Subscribe to MU */
 
-  dev->mu = imx95_mu_init(MU_INSTANCE);
+  dev->mu = imx9_mu_init(MU_INSTANCE);
   if (!dev->mu)
     {
       ipcerr("ERROR: cannot init mailbox %i!\n", MU_INSTANCE);
       return ret;
     }
 
-  imx95_mu_subscribe_msg(dev->mu, (1 << RPMSG_MU_CHANNEL), imx9_mu_callback);
+  imx9_mu_subscribe_msg(dev->mu, (1 << RPMSG_MU_CHANNEL), imx9_mu_callback);
 
   /* Configure device */
 

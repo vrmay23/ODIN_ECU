@@ -28,7 +28,7 @@
 #include <nuttx/config.h>
 
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <stdbool.h>
@@ -360,7 +360,7 @@ static int imx9_smt_tx(uint32_t channel, uint32_t len, bool callee,
 
       /* Trigger GI interrupt */
 
-      imx95_mu_trigger_interrupts(g_mudev, 1 << db);
+      imx9_mu_trigger_interrupts(g_mudev, 1 << db);
     }
 
   /* Return status */
@@ -476,7 +476,7 @@ static int imx9_scmi_tx(uint32_t channel, uint32_t protocol_id,
       *header = SCMI_HEADER_MSG(message_id)
                 | SCMI_HEADER_PROTOCOL(protocol_id)
                 | SCMI_HEADER_TYPE(0UL)
-                | SCMI_HEADER_TOKEN(atomic_fetch_add(&g_token, 1));
+                | SCMI_HEADER_TOKEN(atomic_add(&g_token, 1));
       msg->header = *header;
 
       /* Send message via transport */
@@ -1133,7 +1133,7 @@ int imx9_scmi_get_power_state(uint32_t channel, uint32_t domain,
         uint32_t domainid;
       } msg_rpower5_t;
 
-       volatile msg_rpower5_t *msgtx = (msg_rpower5_t *)msg;
+      volatile msg_rpower5_t *msgtx = (msg_rpower5_t *)msg;
 
       /* Fill in parameters */
 
@@ -1223,7 +1223,7 @@ int imx9_scmi_set_power_state(uint32_t channel, uint32_t domain,
         uint32_t powerstate;
       } msg_rpower4_t;
 
-       volatile msg_rpower4_t *msgtx = (msg_rpower4_t *)msg;
+      volatile msg_rpower4_t *msgtx = (msg_rpower4_t *)msg;
 
       /* Fill in parameters */
 
@@ -1270,5 +1270,5 @@ void imx9_scmi_initialize(void)
 
   /* Configure MU */
 
-  g_mudev = imx95_mu_init(2);
+  g_mudev = imx9_mu_init(IMX9_MU_SCMI);
 }

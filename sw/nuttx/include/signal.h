@@ -303,7 +303,7 @@
 #  define SIG_HOLD      ((_sa_handler_t)1)   /* Used only with sigset() */
 #endif
 
-#define GOOD_SIGNO(s)     (((unsigned)(s)) <= MAX_SIGNO)
+#define GOOD_SIGNO(s)     (((unsigned)(s)) <= ((unsigned)(MAX_SIGNO)))
 #define UNCAUGHT_SIGNO(s) ((s) == SIGKILL || (s) == SIGSTOP)
 
 #define tkill(tid, signo) tgkill((pid_t)-1, tid, signo)
@@ -347,8 +347,8 @@ typedef CODE void (*sigev_notify_function_t)(union sigval value);
 
 typedef struct sigevent
 {
-  uint8_t      sigev_notify; /* Notification method: SIGEV_SIGNAL, SIGEV_NONE, or SIGEV_THREAD */
-  uint8_t      sigev_signo;  /* Notification signal */
+  int          sigev_notify; /* Notification method: SIGEV_SIGNAL, SIGEV_NONE, or SIGEV_THREAD */
+  int          sigev_signo;  /* Notification signal */
   union sigval sigev_value;  /* Data passed with notification */
 
   union
@@ -369,20 +369,24 @@ typedef struct sigevent
     } _sigev_un;
 } sigevent_t;
 
-#define sigev_notify_function   _sigev_un._sigev_thread._function
-#define sigev_notify_attributes _sigev_un._sigev_thread._attribute
-#define sigev_notify_thread_id  _sigev_un._tid
+#ifdef CONFIG_SIG_EVTHREAD
+#  define sigev_notify_function   _sigev_un._sigev_thread._function
+#  define sigev_notify_attributes _sigev_un._sigev_thread._attribute
+#endif
+
+#define sigev_notify_thread_id    _sigev_un._tid
 
 /* The following types is used to pass parameters to/from signal handlers */
 
 struct siginfo
 {
-  uint8_t      si_signo;     /* Identifies signal */
-  uint8_t      si_code;      /* Source: SI_USER, SI_QUEUE, SI_TIMER, SI_ASYNCIO, or SI_MESGQ */
+  int          si_signo;     /* Identifies signal */
+  int          si_code;      /* Source: SI_USER, SI_QUEUE, SI_TIMER, SI_ASYNCIO, or SI_MESGQ */
   uint8_t      si_errno;     /* Zero or errno value associated with signal */
   union sigval si_value;     /* Data passed with signal */
 #ifdef CONFIG_SCHED_HAVE_PARENT
   pid_t        si_pid;       /* Sending task ID */
+  uid_t        si_uid;       /* Real user ID of sending task */
   int          si_status;    /* Exit value or signal (SIGCHLD only). */
 #endif
 #if 0                        /* Not implemented */
@@ -444,11 +448,8 @@ typedef CODE void (*sig_t)(int);
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 int  kill(pid_t pid, int signo);
@@ -475,7 +476,7 @@ int  sigorset(FAR sigset_t *dest, FAR const sigset_t *left,
 int  sigpause(int signo);
 int  sigpending(FAR sigset_t *set);
 int  sigprocmask(int how, FAR const sigset_t *set, FAR sigset_t *oset);
-int  sigqueue(int pid, int signo, union sigval value);
+int  sigqueue(int pid, int signo, const union sigval value);
 int  sigrelse(int signo);
 _sa_handler_t sigset(int signo, _sa_handler_t func);
 int  sigwait(FAR const sigset_t *set, FAR int *sig);
@@ -486,7 +487,12 @@ int  sigwaitinfo(FAR const sigset_t *set, FAR struct siginfo *value);
 int  sigaltstack(FAR const stack_t *ss, FAR stack_t *oss);
 int  siginterrupt(int signo, int flag);
 
-#undef EXTERN
+/* Pthread signal management APIs */
+
+int pthread_kill(pthread_t thread, int sig);
+int pthread_sigmask(int how, FAR const sigset_t *set, FAR sigset_t *oset);
+int pthread_sigqueue(pthread_t thread, int sig, const union sigval value);
+
 #ifdef __cplusplus
 }
 #endif

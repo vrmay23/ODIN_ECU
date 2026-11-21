@@ -29,9 +29,10 @@
 #include <stdint.h>
 #include <string.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <syscall.h>
 
+#include <arch/barriers.h>
 #include <arch/irq.h>
 #include <sched/sched.h>
 #include <nuttx/sched.h>
@@ -56,87 +57,49 @@
 
 void tricore_svcall(volatile void *trap)
 {
-  struct tcb_s *running_task;
-  struct tcb_s *tcb;
-  int cpu = this_cpu();
-
-  uintptr_t *regs;
+  struct tcb_s **running_task = &g_running_tasks[this_cpu()];
+  struct tcb_s *tcb = this_task();
+  uintptr_t *plregs;
+  uintptr_t *puregs;
   uint32_t cmd;
 
-  regs = (uintptr_t *)__mfcr(CPU_PCXI);
+  /* DSYNC instruction should be executed immediately prior to the MFCR */
 
-  running_task = g_running_tasks[cpu];
-  tcb = this_task();
+  UP_DSB();
 
-  /* DSYNC instruction should be executed immediately prior to the MTCR */
+  plregs = tricore_csa2addr(tricore_mfcr(TRICORE_CPU_PCXI));
+  puregs = tricore_csa2addr(plregs[REG_LPCXI]);
 
-  __dsync();
+  cmd = puregs[REG_D8];
 
-  regs = tricore_csa2addr((uintptr_t)regs);
-
-  up_set_current_regs(regs);
-
-  cmd = regs[REG_D8];
+  if (cmd != SYS_restore_context)
+    {
+      (*running_task)->xcp.regs = plregs;
+    }
+  else
+    {
+      tricore_reclaim_csa(tricore_addr2csa(plregs));
+    }
 
   /* Handle the SVCall according to the command in R0 */
 
   switch (cmd)
     {
-      /* R0=SYS_restore_context:  This a restore context command:
-       *
-       *   void tricore_fullcontextrestore(uint32_t *restoreregs)
-       *          noreturn_function;
-       *
-       * At this point, the following values are saved in context:
-       *
-       *   R0 = SYS_restore_context
-       *   R1 = restoreregs
-       *
-       * In this case, we simply need to set g_current_regs to restore
-       * register area referenced in the saved R1. context == g_current_regs
-       * is the normal exception return.  By setting g_current_regs =
-       * context[R1], we force the return to the saved context referenced
-       * in R1.
-       */
+      case SYS_switch_context:
+        nxsched_switch_context(*running_task, tcb);
 
       case SYS_restore_context:
-        {
-          tricore_reclaim_csa(regs[REG_UPCXI]);
-          up_set_current_regs((uintptr_t *)regs[REG_D9]);
-        }
-        break;
-
-      case SYS_switch_context:
-        {
-          *(uintptr_t **)regs[REG_D9] = (uintptr_t *)regs[REG_UPCXI];
-          up_set_current_regs((uintptr_t *)regs[REG_D10]);
-        }
+        *running_task = tcb;
+        tricore_mtcr(TRICORE_CPU_PCXI, tricore_addr2csa(tcb->xcp.regs));
+        UP_ISB();
         break;
 
       default:
-        {
-          svcerr("ERROR: Bad SYS call: %d\n", (int)regs[REG_D0]);
-        }
+        svcerr("ERROR: Bad SYS call: %d\n", (int)puregs[REG_D8]);
         break;
     }
 
-  if (regs != up_current_regs())
-    {
-      /* Update scheduler parameters */
+  /* Return to the caller, tricore_svcall is entered by a jump */
 
-      nxsched_switch_context(running_task, tcb);
-
-      /* Record the new "running" task when context switch occurred.
-       * g_running_tasks[] is only used by assertion logic for reporting
-       * crashes.
-       */
-
-      g_running_tasks[cpu] = this_task();
-
-      regs[REG_UPCXI] = (uintptr_t)up_current_regs();
-
-      __isync();
-    }
-
-  up_set_current_regs(NULL);
+  tricore_jump_backto_link();
 }

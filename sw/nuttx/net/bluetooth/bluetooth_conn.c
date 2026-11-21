@@ -29,7 +29,7 @@
 #include <string.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <netpacket/bluetooth.h>
 #include <arch/irq.h>
@@ -115,7 +115,7 @@ FAR struct bluetooth_conn_s *bluetooth_conn_alloc(void)
 
       /* Enqueue the connection into the active list */
 
-      dq_addlast(&conn->bc_conn.node, &g_active_bluetooth_connections);
+      dq_addlast(&conn->bc_conn.s_node, &g_active_bluetooth_connections);
     }
 
   bluetooth_conn_list_unlock();
@@ -143,7 +143,7 @@ void bluetooth_conn_free(FAR struct bluetooth_conn_s *conn)
   /* Remove the connection from the active list */
 
   bluetooth_conn_list_lock();
-  dq_rem(&conn->bc_conn.node, &g_active_bluetooth_connections);
+  dq_rem(&conn->bc_conn.s_node, &g_active_bluetooth_connections);
 
   /* Check if there any any frames attached to the container */
 
@@ -165,6 +165,8 @@ void bluetooth_conn_free(FAR struct bluetooth_conn_s *conn)
 
       bluetooth_container_free(container);
     }
+
+  nxrmutex_destroy(&conn->bc_conn.s_lock);
 
   /* Free the connection structure */
 
@@ -195,7 +197,7 @@ FAR struct bluetooth_conn_s *
   for (conn =
        (FAR struct bluetooth_conn_s *)g_active_bluetooth_connections.head;
        conn != NULL;
-       conn = (FAR struct bluetooth_conn_s *)conn->bc_conn.node.flink)
+       conn = (FAR struct bluetooth_conn_s *)conn->bc_conn.s_node.flink)
     {
       /* match protocol and channel first */
 
@@ -262,7 +264,7 @@ FAR struct bluetooth_conn_s *
     }
   else
     {
-      return (FAR struct bluetooth_conn_s *)conn->bc_conn.node.flink;
+      return (FAR struct bluetooth_conn_s *)conn->bc_conn.s_node.flink;
     }
 }
 

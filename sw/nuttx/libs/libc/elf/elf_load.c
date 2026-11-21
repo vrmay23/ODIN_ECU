@@ -29,6 +29,7 @@
 #include <sys/param.h>
 #include <sys/types.h>
 
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,11 +37,14 @@
 #include <unistd.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/arch.h>
+#include <nuttx/fdpic.h>
 #include <nuttx/lib/elf.h>
+#include <nuttx/fs/fs.h>
 #include <nuttx/fs/ioctl.h>
+#include <nuttx/nuttx.h>
 
 #include "libc.h"
 #include "elf/elf.h"
@@ -49,13 +53,9 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define ELF_ALIGN_MASK   ((1 << CONFIG_LIBC_ELF_ALIGN_LOG2) - 1)
-#define ELF_ALIGNUP(a)   (((unsigned long)(a) + ELF_ALIGN_MASK) & ~ELF_ALIGN_MASK)
-#define ELF_ALIGNDOWN(a) ((unsigned long)(a) & ~ELF_ALIGN_MASK)
-
-/* _ALIGN_UP: 'a' is assumed to be a power of two */
-
-#define _ALIGN_UP(v, a)  (((v) + ((a) - 1)) & ~((a) - 1))
+#define ELF_ALIGN        (1 << CONFIG_LIBC_ELF_ALIGN_LOG2)
+#define ELF_ALIGNUP(a)   ALIGN_UP((unsigned long)(a), ELF_ALIGN)
+#define ELF_ALIGNDOWN(a) ALIGN_DOWN((unsigned long)(a), ELF_ALIGN)
 
 #ifdef CONFIG_ARCH_USE_TEXT_HEAP
 #  define buffer_data_address(p) \
@@ -141,14 +141,160 @@ static int libelf_section_alloc(FAR struct mod_loadinfo_s *loadinfo,
 #endif
 
 /****************************************************************************
+ * Name: libelf_addsize
+ *
+ * Description:
+ *   Add a section of the given size and alignment to a running size.
+ *   The ELF specification allows only powers of two as alignment (0 is 1
+ *   here).  Fail for any other alignment, and when a size is more than half
+ *   of the address space: no image can be that large, and the later
+ *   round-ups (to the alignment, to pages) then cannot wrap.
+ *
+ * Returned Value:
+ *   true on success, false when the size or the alignment is invalid.
+ *
+ ****************************************************************************/
+
+static bool libelf_addsize(FAR size_t *total, uintmax_t size,
+                           uintmax_t align)
+{
+  size_t start;
+  size_t end;
+
+  if (align == 0 || (align & (align - 1)) != 0 || align > SIZE_MAX / 2 ||
+      size > SIZE_MAX / 2)
+    {
+      return false;
+    }
+
+  start = ALIGN_UP(*total, align);
+  end   = start + ELF_ALIGNUP(size);
+  if (start < *total || end < start || end > SIZE_MAX / 2)
+    {
+      return false;
+    }
+
+  *total = end;
+  return true;
+}
+
+/****************************************************************************
+ * Name: libelf_gotcount
+ *
+ * Description:
+ *   The linker makes no GOT for a relocatable object, but its code can still
+ *   use GOT relocations, for example to test the address of an undefined
+ *   weak symbol.  Give each symbol that they name a slot of a GOT that the
+ *   loader makes behind the data.
+ *
+ ****************************************************************************/
+
+#ifdef LIBELF_MAKE_GOT
+static int libelf_gotcount(FAR struct mod_loadinfo_s *loadinfo)
+{
+  FAR Elf_Rela *relas;
+  size_t nrelas;
+  size_t symidx;
+  size_t n;
+  size_t j;
+  size_t k;
+  int ret = OK;
+  int i;
+
+  if (loadinfo->ehdr.e_type != ET_REL || loadinfo->fdpic)
+    {
+      return OK;
+    }
+
+  relas = lib_malloc(CONFIG_LIBC_ELF_RELOCATION_BUFFERCOUNT *
+                     sizeof(Elf_Rela));
+  if (relas == NULL)
+    {
+      return -ENOMEM;
+    }
+
+  for (i = 0; i < loadinfo->ehdr.e_shnum && ret == OK; i++)
+    {
+      FAR Elf_Shdr *shdr = &loadinfo->shdr[i];
+
+      if (shdr->sh_type != SHT_RELA || shdr->sh_entsize == 0 ||
+          shdr->sh_info >= loadinfo->ehdr.e_shnum ||
+          shdr->sh_link >= loadinfo->ehdr.e_shnum ||
+          (loadinfo->shdr[shdr->sh_info].sh_flags & SHF_ALLOC) == 0)
+        {
+          continue;
+        }
+
+      /* A relocatable object has one symbol table */
+
+      if (loadinfo->gotslot == NULL)
+        {
+          loadinfo->gotnsyms = loadinfo->shdr[shdr->sh_link].sh_size /
+                               sizeof(Elf_Sym);
+          loadinfo->gotslot  = lib_zalloc(loadinfo->gotnsyms *
+                                          sizeof(uint32_t));
+          if (loadinfo->gotslot == NULL)
+            {
+              ret = -ENOMEM;
+              break;
+            }
+        }
+
+      nrelas = shdr->sh_size / sizeof(Elf_Rela);
+      for (j = 0; j < nrelas && ret == OK; j += n)
+        {
+          n = MIN(nrelas - j, CONFIG_LIBC_ELF_RELOCATION_BUFFERCOUNT);
+          ret = libelf_read(loadinfo, (FAR uint8_t *)relas,
+                            n * sizeof(Elf_Rela),
+                            shdr->sh_offset + j * sizeof(Elf_Rela));
+          if (ret < 0)
+            {
+              break;
+            }
+
+          for (k = 0; k < n; k++)
+            {
+              if (!ARCH_ELF_RELOC_GOT(ELF_R_TYPE(relas[k].r_info)))
+                {
+                  continue;
+                }
+
+              symidx = ELF_R_SYM(relas[k].r_info);
+              if (symidx >= loadinfo->gotnsyms)
+                {
+                  ret = -EINVAL;
+                  break;
+                }
+
+              if (loadinfo->gotslot[symidx] == 0)
+                {
+                  loadinfo->gotslot[symidx] = ++loadinfo->gotslots;
+                }
+            }
+        }
+    }
+
+  lib_free(relas);
+  binfo("GOT: %zu slots behind the data\n", loadinfo->gotslots);
+  return ret;
+}
+#else
+#  define libelf_gotcount(l) OK
+#endif
+
+/****************************************************************************
  * Name: libelf_elfsize
  *
  * Description:
  *   Calculate total memory allocation for the ELF file.
  *
+ * Returned Value:
+ *   true on success; false when a section has an invalid alignment or the
+ *   sizes are more than half of the address space.
+ *
  ****************************************************************************/
 
-static void libelf_elfsize(FAR struct mod_loadinfo_s *loadinfo, bool alloc)
+static bool libelf_elfsize(FAR struct mod_loadinfo_s *loadinfo, bool alloc)
 {
   size_t textsize = 0;
   size_t datasize = 0;
@@ -168,6 +314,12 @@ static void libelf_elfsize(FAR struct mod_loadinfo_s *loadinfo, bool alloc)
 
           if (phdr->p_type == PT_LOAD)
             {
+              if (phdr->p_memsz > SIZE_MAX / 2 - textsize - datasize)
+                {
+                  berr("ERROR: Segment %d is too large\n", i);
+                  return false;
+                }
+
               if (phdr->p_flags & PF_X)
                 {
                   textsize += phdr->p_memsz;
@@ -212,8 +364,14 @@ static void libelf_elfsize(FAR struct mod_loadinfo_s *loadinfo, bool alloc)
                     }
 #endif
 
-                  datasize = _ALIGN_UP(datasize, shdr->sh_addralign);
-                  datasize += ELF_ALIGNUP(shdr->sh_size);
+                  if (!libelf_addsize(&datasize, shdr->sh_size,
+                                      shdr->sh_addralign))
+                    {
+                      berr("ERROR: Bad size or alignment of section %d\n",
+                           i);
+                      return false;
+                    }
+
                   if (loadinfo->dataalign < shdr->sh_addralign)
                     {
                       loadinfo->dataalign = shdr->sh_addralign;
@@ -228,8 +386,14 @@ static void libelf_elfsize(FAR struct mod_loadinfo_s *loadinfo, bool alloc)
                     }
 #endif
 
-                  textsize = _ALIGN_UP(textsize, shdr->sh_addralign);
-                  textsize += ELF_ALIGNUP(shdr->sh_size);
+                  if (!libelf_addsize(&textsize, shdr->sh_size,
+                                      shdr->sh_addralign))
+                    {
+                      berr("ERROR: Bad size or alignment of section %d\n",
+                           i);
+                      return false;
+                    }
+
                   if (loadinfo->textalign < shdr->sh_addralign)
                     {
                       loadinfo->textalign = shdr->sh_addralign;
@@ -239,10 +403,85 @@ static void libelf_elfsize(FAR struct mod_loadinfo_s *loadinfo, bool alloc)
         }
     }
 
+#ifdef LIBELF_MAKE_GOT
+  /* Reserve the GOT that the loader makes, behind the data */
+
+  if (loadinfo->gotslots > 0)
+    {
+      loadinfo->gotoffset = ALIGN_UP(datasize, sizeof(uintptr_t));
+      if (!libelf_addsize(&datasize, loadinfo->gotslots * sizeof(uintptr_t),
+                          sizeof(uintptr_t)))
+        {
+          berr("ERROR: Too many GOT slots: %zu\n", loadinfo->gotslots);
+          return false;
+        }
+
+      if (loadinfo->dataalign < sizeof(uintptr_t))
+        {
+          loadinfo->dataalign = sizeof(uintptr_t);
+        }
+    }
+#endif
+
+  /* Reserve the descriptor pool.  R_ARM_FUNCDESC asks the loader to
+   * manufacture a descriptor after the segment is placed, and a library
+   * publishes one per exported function for dlsym().  The relocation and
+   * dynamic symbol counts bound how many.
+   */
+
+  if (loadinfo->fdpic)
+    {
+      size_t nrels = 0;
+
+      for (i = 0; i < loadinfo->ehdr.e_shnum; i++)
+        {
+          FAR Elf_Shdr *shdr = &loadinfo->shdr[i];
+
+          if ((shdr->sh_type == SHT_REL || shdr->sh_type == SHT_DYNSYM) &&
+              shdr->sh_entsize != 0)
+            {
+              size_t n = shdr->sh_size / shdr->sh_entsize;
+
+              if (n > SIZE_MAX - nrels)
+                {
+                  return false;
+                }
+
+              nrels += n;
+            }
+        }
+
+      if (nrels > (SIZE_MAX / 2 - datasize) / sizeof(struct fdpic_desc_s))
+        {
+          berr("ERROR: Too many descriptors: %zu\n", nrels);
+          return false;
+        }
+
+      loadinfo->ndesc = nrels;
+      datasize += nrels * sizeof(struct fdpic_desc_s);
+
+      binfo("fdpic: reserving %zu descriptors behind the data\n", nrels);
+    }
+
+  /* An ET_DYN object is sized from its program headers, which give no
+   * section alignment, and sections can ask for none.  A word is enough.
+   */
+
+  if (loadinfo->textalign <= 1)
+    {
+      loadinfo->textalign = sizeof(uintptr_t);
+    }
+
+  if (loadinfo->dataalign <= 1)
+    {
+      loadinfo->dataalign = sizeof(uintptr_t);
+    }
+
   /* Save the allocation size */
 
   loadinfo->textsize = textsize;
   loadinfo->datasize = datasize;
+  return true;
 }
 
 #ifdef CONFIG_LIBC_ELF_LOADTO_LMA
@@ -322,13 +561,19 @@ static void libelf_set_emptysect_vma(FAR struct mod_loadinfo_s *loadinfo,
  *   Read the section data into memory. Section addresses in the shdr[] are
  *   updated to point to the corresponding position in the memory.
  *
+ * Input Parameters:
+ *   loadinfo - The load state.
+ *   gotidx   - Section index of .got, which the caller has already looked
+ *              up, or a negative value if the object has none.
+ *
  * Returned Value:
  *   0 (OK) is returned on success and a negated errno is returned on
  *   failure.
  *
  ****************************************************************************/
 
-static inline int libelf_loadfile(FAR struct mod_loadinfo_s *loadinfo)
+static inline int libelf_loadfile(FAR struct mod_loadinfo_s *loadinfo,
+                                  int gotidx)
 {
   FAR uint8_t *text = (FAR uint8_t *)loadinfo->textalloc;
   FAR uint8_t *data = (FAR uint8_t *)loadinfo->datastart;
@@ -350,6 +595,13 @@ static inline int libelf_loadfile(FAR struct mod_loadinfo_s *loadinfo)
             {
               if (phdr->p_flags & PF_X)
                 {
+                  if (loadinfo->fdpic && loadinfo->xipbase != 0)
+                    {
+                      /* Mapped, not copied. */
+
+                      continue;
+                    }
+
                   ret = libelf_read(loadinfo, buffer_data_address(text),
                                     phdr->p_filesz,
                                     phdr->p_offset);
@@ -357,6 +609,7 @@ static inline int libelf_loadfile(FAR struct mod_loadinfo_s *loadinfo)
               else
                 {
                   size_t bsssize = phdr->p_memsz - phdr->p_filesz;
+
                   ret = libelf_read(loadinfo, data, phdr->p_filesz,
                                     phdr->p_offset);
                   memset(data + phdr->p_filesz, 0, bsssize);
@@ -422,8 +675,8 @@ static inline int libelf_loadfile(FAR struct mod_loadinfo_s *loadinfo)
                    * xipbase is set, the address can't be aligned
                    */
 
-                  *pptr = (FAR uint8_t *)_ALIGN_UP((uintptr_t)*pptr,
-                                                   shdr->sh_addralign);
+                  *pptr = (FAR uint8_t *)ALIGN_UP((uintptr_t)*pptr,
+                                                  shdr->sh_addralign);
                 }
             }
 
@@ -494,13 +747,29 @@ skipload:
         }
     }
 
-  /* Update GOT table */
+  /* Note the GOT.  The sections are placed by now, thus .got carries the
+   * address it will be read at.  An FDPIC object's sections are never
+   * placed, and libelf_bind() takes its base from DT_PLTGOT instead.
+   */
 
-  if (loadinfo->gotindex >= 0)
+  if (gotidx >= 0)
     {
-      FAR Elf_Shdr *gotshdr = &loadinfo->shdr[loadinfo->gotindex];
-      FAR uintptr_t *got = (FAR uintptr_t *)gotshdr->sh_addr;
-      FAR uintptr_t *end = got + gotshdr->sh_size / sizeof(uintptr_t);
+      loadinfo->gotsize = loadinfo->shdr[gotidx].sh_size;
+
+      if (!loadinfo->fdpic)
+        {
+          loadinfo->gotbase = loadinfo->shdr[gotidx].sh_addr;
+        }
+    }
+
+  /* Update GOT table.  An FDPIC object's entries are relocated through its
+   * own relocations, so there is nothing to do for one here.
+   */
+
+  if (loadinfo->gotbase != 0)
+    {
+      FAR uintptr_t *got = (FAR uintptr_t *)loadinfo->gotbase;
+      FAR uintptr_t *end = got + loadinfo->gotsize / sizeof(uintptr_t);
 
       for (; got < end; got++)
         {
@@ -526,8 +795,111 @@ skipload:
 }
 
 /****************************************************************************
+ * Name: libelf_xipacquire
+ *
+ * Description:
+ *   Ask the filesystem for the address of this file on its media, so the
+ *   read-only part of the object can run where it lies.  Ask for a pin
+ *   first: a compacting filesystem is not safe without one.  Do not ask at
+ *   all if this build cannot hold a pin.
+ *
+ * Returned Value:
+ *   Zero if an address was obtained, a negated errno otherwise.  Callers
+ *   that can live without one may ignore the failure.
+ *
+ ****************************************************************************/
+
+#ifdef HAVE_LIBC_ELF_PIN
+static int libelf_pinhold(FAR struct mod_loadinfo_s *loadinfo)
+{
+  FAR struct file *filep;
+  int ret;
+
+  /* The descriptor belongs to the task that called the loader, and the
+   * unload runs on another task.  Hold the file instead.
+   */
+
+  loadinfo->pinfile = lib_zalloc(sizeof(struct file));
+  if (loadinfo->pinfile == NULL)
+    {
+      return -ENOMEM;
+    }
+
+  ret = file_get(loadinfo->filfd, &filep);
+  if (ret >= 0)
+    {
+      ret = file_dup2(filep, loadinfo->pinfile);
+      file_put(filep);
+    }
+
+  if (ret < 0)
+    {
+      lib_free(loadinfo->pinfile);
+      loadinfo->pinfile = NULL;
+    }
+
+  return ret;
+}
+
+#endif
+
+static int libelf_xipacquire(FAR struct mod_loadinfo_s *loadinfo)
+{
+  uintptr_t base = 0;
+
+#ifdef HAVE_LIBC_ELF_PIN
+  if (ioctl(loadinfo->filfd, XIPFSIOC_PIN, (unsigned long)&base) >= 0)
+    {
+      int ret = libelf_pinhold(loadinfo);
+
+      if (ret < 0)
+        {
+          berr("ERROR: Failed to hold the pinned file: %d\n", ret);
+          ioctl(loadinfo->filfd, XIPFSIOC_UNPIN, 0);
+          return ret;
+        }
+
+      loadinfo->xipbase = base;
+      binfo("pinned xipbase %" PRIxPTR "\n", loadinfo->xipbase);
+      return OK;
+    }
+#endif
+
+  if (ioctl(loadinfo->filfd, FIOC_XIPBASE, (unsigned long)&base) >= 0)
+    {
+      loadinfo->xipbase = base;
+      binfo("can use xipbase %" PRIxPTR "\n", loadinfo->xipbase);
+      return OK;
+    }
+
+  return -ENOTTY;
+}
+
+/****************************************************************************
  * Public Functions
  ****************************************************************************/
+
+#ifdef HAVE_LIBC_ELF_PIN
+/****************************************************************************
+ * Name: libelf_pinrelease
+ *
+ * Description:
+ *   Give back an XIP pin and the file it was held through, so the
+ *   filesystem can reclaim the extent.
+ *
+ ****************************************************************************/
+
+void libelf_pinrelease(FAR struct file **pinfile)
+{
+  if (*pinfile != NULL)
+    {
+      file_ioctl(*pinfile, XIPFSIOC_UNPIN, 0);
+      file_close(*pinfile);
+      lib_free(*pinfile);
+      *pinfile = NULL;
+    }
+}
+#endif
 
 /****************************************************************************
  * Name: libelf_load
@@ -544,7 +916,9 @@ skipload:
 
 int libelf_load(FAR struct mod_loadinfo_s *loadinfo)
 {
+  int gotidx;
   int ret;
+  int i;
 
   binfo("loadinfo: %p\n", loadinfo);
   DEBUGASSERT(loadinfo && loadinfo->filfd >= 0);
@@ -558,20 +932,35 @@ int libelf_load(FAR struct mod_loadinfo_s *loadinfo)
       goto errout_with_buffers;
     }
 
-  loadinfo->gotindex = libelf_findsection(loadinfo, ".got");
-  if (loadinfo->gotindex >= 0)
+  /* An object with a GOT is position independent, thus its read-only part
+   * may be able to stay where the filesystem holds it.  Keep the index:
+   * libelf_loadfile() notes the section once it has placed it.
+   */
+
+  gotidx = libelf_findsection(loadinfo, ".got");
+  if (gotidx >= 0)
     {
-      binfo("GOT section found! index %d\n", loadinfo->gotindex);
-      if (ioctl(loadinfo->filfd, FIOC_XIPBASE,
-                (unsigned long)&loadinfo->xipbase) >= 0)
-        {
-          binfo("can use xipbase %zu\n", loadinfo->xipbase);
-        }
+      binfo("GOT section found! index %d\n", gotidx);
+      libelf_xipacquire(loadinfo);
+    }
+
+  /* Count the slots of the GOT that the loader makes */
+
+  ret = libelf_gotcount(loadinfo);
+  if (ret < 0)
+    {
+      berr("ERROR: libelf_gotcount failed: %d\n", ret);
+      goto errout_with_buffers;
     }
 
   /* Determine total size to allocate */
 
-  libelf_elfsize(loadinfo, true);
+  if (!libelf_elfsize(loadinfo, true))
+    {
+      ret = -ENOEXEC;
+      berr("ERROR: Invalid section size or alignment\n");
+      goto errout_with_buffers;
+    }
 
   /* Allocate (and zero) memory for the ELF file. */
 
@@ -633,28 +1022,123 @@ int libelf_load(FAR struct mod_loadinfo_s *loadinfo)
     }
   else if (loadinfo->ehdr.e_type == ET_DYN)
     {
-      loadinfo->textalloc = (uintptr_t)lib_memalign(loadinfo->textalign,
-                                                    loadinfo->textsize +
-                                                    loadinfo->datasize +
-                                                    loadinfo->segpad);
-
-      if (!loadinfo->textalloc)
+      if (loadinfo->fdpic)
         {
-          berr("ERROR: Failed to allocate memory for the module\n");
-          ret = -ENOMEM;
-          goto errout_with_buffers;
-        }
+          /* The two segments are placed independently, thus only the
+           * writable segment is allocated, once per instance.
+           */
 
-      loadinfo->datastart = loadinfo->textalloc +
-                            loadinfo->textsize +
-                            loadinfo->segpad;
+          if (loadinfo->xipbase != 0)
+            {
+              /* The text stays on the media.  The media address is the base
+               * of the file, thus add the file offset of the segment.
+               */
+
+              for (i = 0; i < loadinfo->ehdr.e_phnum; i++)
+                {
+                  FAR Elf_Phdr *phdr = &loadinfo->phdr[i];
+
+                  if (phdr->p_type == PT_LOAD &&
+                      (phdr->p_flags & PF_X) != 0)
+                    {
+                      loadinfo->textalloc = loadinfo->xipbase +
+                                            phdr->p_offset;
+                      break;
+                    }
+                }
+            }
+          else if (loadinfo->textsize > 0)
+            {
+              /* The filesystem cannot show its media, thus copy the text
+               * to RAM.  The instances no longer share it.
+               */
+
+#  if defined(CONFIG_ARCH_USE_TEXT_HEAP) && \
+      defined(CONFIG_ARCH_USE_SEPARATED_SECTION)
+              loadinfo->textalloc = (uintptr_t)
+                                    up_textheap_memalign(".text",
+                                                         loadinfo->textalign,
+                                                         loadinfo->textsize);
+#  elif defined(CONFIG_ARCH_USE_TEXT_HEAP)
+              loadinfo->textalloc = (uintptr_t)
+                                    up_textheap_memalign(loadinfo->textalign,
+                                                         loadinfo->textsize);
+#  else
+              loadinfo->textalloc = (uintptr_t)
+                                    lib_memalign(loadinfo->textalign,
+                                                 loadinfo->textsize);
+#  endif
+              if (loadinfo->textalloc == 0)
+                {
+                  berr("ERROR: Failed to allocate the module's text\n");
+                  ret = -ENOMEM;
+                  goto errout_with_buffers;
+                }
+            }
+
+          if (loadinfo->datasize > 0)
+            {
+#  if defined(CONFIG_ARCH_USE_DATA_HEAP) && \
+      defined(CONFIG_ARCH_USE_SEPARATED_SECTION)
+              loadinfo->datastart =
+                (uintptr_t)up_dataheap_memalign(".data",
+                                                loadinfo->dataalign,
+                                                loadinfo->datasize);
+#  elif defined(CONFIG_ARCH_USE_DATA_HEAP)
+              loadinfo->datastart =
+                (uintptr_t)up_dataheap_memalign(loadinfo->dataalign,
+                                                loadinfo->datasize);
+#  else
+              loadinfo->datastart =
+                (uintptr_t)lib_memalign(loadinfo->dataalign,
+                                        loadinfo->datasize);
+#  endif
+              if (!loadinfo->datastart)
+                {
+                  berr("ERROR: Failed to allocate the module's data\n");
+                  ret = -ENOMEM;
+                  goto errout_with_buffers;
+                }
+            }
+
+          /* The pool was reserved at the end of the segment when it was
+           * sized, so it starts that many descriptors back from the end.
+           */
+
+          loadinfo->descpool = (FAR struct fdpic_desc_s *)
+                               (loadinfo->datastart + loadinfo->datasize) -
+                               loadinfo->ndesc;
+        }
+      else
+        {
+          /* Everything else keeps text and data adjacent: one allocation,
+           * data behind text.
+           */
+
+          loadinfo->textalloc = (uintptr_t)
+                                lib_memalign(loadinfo->textalign,
+                                             loadinfo->textsize +
+                                             loadinfo->datasize +
+                                             loadinfo->segpad);
+
+          if (!loadinfo->textalloc)
+            {
+              berr("ERROR: Failed to allocate memory for the module\n");
+              ret = -ENOMEM;
+              goto errout_with_buffers;
+            }
+
+          loadinfo->datastart = loadinfo->textalloc +
+                                loadinfo->textsize +
+                                loadinfo->segpad;
+        }
     }
 
 #endif /* CONFIG_LIBC_ELF_LOADTO_LMA */
 
   /* Load ELF section data into memory */
 
-  ret = libelf_loadfile(loadinfo);
+  ret = libelf_loadfile(loadinfo, gotidx);
   if (ret < 0)
     {
       berr("ERROR: libelf_loadfile failed: %d\n", ret);
@@ -700,6 +1184,7 @@ errout_with_buffers:
 #ifdef CONFIG_ARCH_ADDRENV
 int libelf_load_with_addrenv(FAR struct mod_loadinfo_s *loadinfo)
 {
+  int gotidx;
   int ret;
 
   binfo("loadinfo: %p\n", loadinfo);
@@ -714,20 +1199,35 @@ int libelf_load_with_addrenv(FAR struct mod_loadinfo_s *loadinfo)
       goto errout_with_buffers;
     }
 
-  loadinfo->gotindex = libelf_findsection(loadinfo, ".got");
-  if (loadinfo->gotindex >= 0)
+  /* An object with a GOT is position independent, thus its read-only part
+   * may be able to stay where the filesystem holds it.  Keep the index:
+   * libelf_loadfile() notes the section once it has placed it.
+   */
+
+  gotidx = libelf_findsection(loadinfo, ".got");
+  if (gotidx >= 0)
     {
-      binfo("GOT section found! index %d\n", loadinfo->gotindex);
-      if (ioctl(loadinfo->filfd, FIOC_XIPBASE,
-                (unsigned long)&loadinfo->xipbase) >= 0)
-        {
-          binfo("can use xipbase %zu\n", loadinfo->xipbase);
-        }
+      binfo("GOT section found! index %d\n", gotidx);
+      libelf_xipacquire(loadinfo);
+    }
+
+  /* Count the slots of the GOT that the loader makes */
+
+  ret = libelf_gotcount(loadinfo);
+  if (ret < 0)
+    {
+      berr("ERROR: libelf_gotcount failed: %d\n", ret);
+      goto errout_with_buffers;
     }
 
   /* Determine total size to allocate */
 
-  libelf_elfsize(loadinfo, false);
+  if (!libelf_elfsize(loadinfo, false))
+    {
+      ret = -ENOEXEC;
+      berr("ERROR: Invalid section size or alignment\n");
+      goto errout_with_buffers;
+    }
 
   ret = libelf_addrenv_alloc(loadinfo, loadinfo->textsize,
                              loadinfo->datasize);
@@ -749,7 +1249,7 @@ int libelf_load_with_addrenv(FAR struct mod_loadinfo_s *loadinfo)
       goto errout_with_buffers;
     }
 
-  ret = libelf_loadfile(loadinfo);
+  ret = libelf_loadfile(loadinfo, gotidx);
   if (ret < 0)
     {
       berr("ERROR: libelf_loadfile failed: %d\n", ret);

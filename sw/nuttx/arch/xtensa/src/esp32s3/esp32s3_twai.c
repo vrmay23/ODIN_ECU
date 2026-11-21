@@ -31,7 +31,7 @@
 #include <stdbool.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <arch/board/board.h>
 #include <nuttx/irq.h>
@@ -40,10 +40,10 @@
 
 #include "xtensa.h"
 
-#include "esp32s3_gpio.h"
+#include "esp_gpio.h"
 #include "esp32s3_twai.h"
-#include "esp32s3_irq.h"
-#include "esp32s3_clockconfig.h"
+#include "esp_irq.h"
+#include "esp_clk.h"
 
 #include "periph_ctrl.h"
 
@@ -395,8 +395,8 @@ static void esp32s3twai_reset(struct can_dev_s *dev)
 
   /* Disable the TWAI and stop ongoing transmissions */
 
-  uint32_t mode_value = TWAI_RESET_MODE_M | TWAI_LISTEN_ONLY_MODE_M;
-  twai_putreg(TWAI_MODE_REG, mode_value);                 /* Enter Reset Mode */
+  twai_putreg(TWAI_MODE_REG,
+              TWAI_RESET_MODE_M | TWAI_LISTEN_ONLY_MODE_M); /* Enter Reset Mode */
 
   twai_putreg(TWAI_INT_ENA_REG, 0);                       /* Disable interrupts */
   twai_getreg(TWAI_STATUS_REG);                           /* Clear status bits */
@@ -473,25 +473,16 @@ static int esp32s3twai_setup(struct can_dev_s *dev)
     }
 
   priv->cpu = this_cpu();
-  priv->cpuint = esp32s3_setup_irq(priv->cpu, priv->periph,
-                                   1, ESP32S3_CPUINT_LEVEL);
+  priv->cpuint = esp_setup_irq(priv->periph,
+                               1,
+                               ESP_IRQ_TRIGGER_LEVEL,
+                               esp32s3twai_interrupt,
+                               dev);
   if (priv->cpuint < 0)
     {
       /* Failed to allocate a CPU interrupt of this type. */
 
       ret = priv->cpuint;
-      spin_unlock_irqrestore(&priv->lock, flags);
-
-      return ret;
-    }
-
-  ret = irq_attach(priv->irq, esp32s3twai_interrupt, dev);
-  if (ret != OK)
-    {
-      /* Failed to attach IRQ, so CPU interrupt must be freed. */
-
-      esp32s3_teardown_irq(priv->cpu, priv->periph, priv->cpuint);
-      priv->cpuint = -ENOMEM;
       spin_unlock_irqrestore(&priv->lock, flags);
 
       return ret;
@@ -535,13 +526,9 @@ static void esp32s3twai_shutdown(struct can_dev_s *dev)
 
       up_disable_irq(priv->irq);
 
-      /* Dissociate the IRQ from the ISR */
-
-      irq_detach(priv->irq);
-
       /* Free cpu interrupt that is attached to this peripheral */
 
-      esp32s3_teardown_irq(priv->cpu, priv->periph, priv->cpuint);
+      esp_teardown_irq(priv->periph, priv->cpuint);
       priv->cpuint = -ENOMEM;
     }
 }
@@ -772,7 +759,10 @@ static int esp32s3twai_send(struct can_dev_s *dev,
           (uint32_t)msg->cm_hdr.ch_id, msg->cm_hdr.ch_dlc);
 
   len = (uint32_t)msg->cm_hdr.ch_dlc;
-  if (len > CAN_MAXDATALEN) len = CAN_MAXDATALEN;
+  if (len > CAN_MAXDATALEN)
+    {
+      len = CAN_MAXDATALEN;
+    }
 
   frame_info = len;
 
@@ -971,7 +961,11 @@ static int esp32s3twai_interrupt(int irq, void *context, void *arg)
         }
 
       len = frame_info & 0xf;
-      if (len > CAN_MAXDATALEN) len = CAN_MAXDATALEN;
+      if (len > CAN_MAXDATALEN)
+        {
+          len = CAN_MAXDATALEN;
+        }
+
       hdr.ch_dlc = len;
 
       for (i = 0; i < len; i++)
@@ -1239,19 +1233,18 @@ struct can_dev_s *esp32s3_twaiinitialize(void)
 
   flags = spin_lock_irqsave(&g_twaipriv.lock);
 
-  /* Enable power to the TWAI module and
-   * Enable clocking to the TWAI module
-   */
+  /* Enable the TWAI peripheral clock and release it from reset */
 
-  periph_module_enable(PERIPH_TWAI_MODULE);
+  modifyreg32(SYSTEM_PERIP_CLK_EN0_REG, 0, SYSTEM_TWAI_CLK_EN);
+  modifyreg32(SYSTEM_PERIP_RST_EN0_REG, SYSTEM_TWAI_RST, 0);
 
   /* Configure CAN GPIO pins */
 
-  esp32s3_configgpio(CONFIG_ESP32S3_TWAI_TXPIN, OUTPUT_FUNCTION_2);
-  esp32s3_gpio_matrix_out(CONFIG_ESP32S3_TWAI_TXPIN, TWAI_TX_IDX, 0, 0);
+  esp_configgpio(CONFIG_ESP32S3_TWAI_TXPIN, OUTPUT_FUNCTION_2);
+  esp_gpio_matrix_out(CONFIG_ESP32S3_TWAI_TXPIN, TWAI_TX_IDX, 0, 0);
 
-  esp32s3_configgpio(CONFIG_ESP32S3_TWAI_RXPIN, INPUT_FUNCTION_2);
-  esp32s3_gpio_matrix_in(CONFIG_ESP32S3_TWAI_RXPIN, TWAI_RX_IDX, 0);
+  esp_configgpio(CONFIG_ESP32S3_TWAI_RXPIN, INPUT_FUNCTION_2);
+  esp_gpio_matrix_in(CONFIG_ESP32S3_TWAI_RXPIN, TWAI_RX_IDX, 0);
 
   spin_unlock_irqrestore(&g_twaipriv.lock, flags);
 #endif

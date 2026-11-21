@@ -26,12 +26,13 @@
 
 #include <nuttx/config.h>
 
+#include <sys/param.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <fixedmath.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <arch/types.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
@@ -87,10 +88,6 @@
 #define KX022_ODCNTL_OSA_50HZ   (2)
 #define KX022_ODCNTL_LPRO       (1 << 6)
 #define KX022_ODCNTL_IIR_BYPASS (1 << 7)
-
-#ifndef itemsof
-#  define itemsof(array) (sizeof(array)/sizeof(array[0]))
-#endif
 
 /****************************************************************************
  * Private Types
@@ -269,7 +266,7 @@ static int kx022_seqinit(struct kx022_dev_s *priv)
 
   seq_setinstruction(priv->seq,
                      g_kx022inst,
-                     itemsof(g_kx022inst));
+                     nitems(g_kx022inst));
   seq_setsample(priv->seq,
                 KX022_BYTESPERSAMPLE,
                 0,
@@ -510,7 +507,7 @@ int kx022_register(const char *devpath, int minor,
   /* Register the character driver */
 
   snprintf(path, sizeof(path), "%s%d", devpath, minor);
-  ret = register_driver(path, &g_kx022fops, 0666, priv);
+  ret = register_driver(path, &g_kx022fops, 0660, priv);
   if (ret < 0)
     {
       snerr("Failed to register driver: %d\n", ret);

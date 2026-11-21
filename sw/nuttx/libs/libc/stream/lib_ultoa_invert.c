@@ -43,11 +43,7 @@
  * Public Functions
  ****************************************************************************/
 
-#ifdef CONFIG_LIBC_LONG_LONG
-FAR char *__ultoa_invert(unsigned long long val, FAR char *str, int base)
-#else
-FAR char *__ultoa_invert(unsigned long val, FAR char *str, int base)
-#endif
+FAR char *__ultoa_invert(ultoa_uint_t val, FAR char *str, int base)
 {
   int upper = 0;
 
@@ -71,9 +67,13 @@ FAR char *__ultoa_invert(unsigned long val, FAR char *str, int base)
       else
         {
           if (upper)
-            v += 'A' - 10;
+            {
+              v += 'A' - 10;
+            }
           else
-            v += 'a' - 10;
+            {
+              v += 'a' - 10;
+            }
         }
 
       *str++ = v;

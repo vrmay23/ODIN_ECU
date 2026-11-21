@@ -72,20 +72,11 @@
 #define INTSTACK_COLOR 0xdeadbeef
 #define HEAP_COLOR     'h'
 
-/* RISC-V requires a 16-byte stack alignment. */
-
-#define STACK_ALIGNMENT     16
-#define STACK_FRAME_SIZE    __XSTR(STACK_ALIGNMENT)
-
-/* Stack alignment macros */
-
-#define STACK_ALIGN_MASK    (STACK_ALIGNMENT - 1)
-#define STACK_ALIGN_DOWN(a) ((a) & ~STACK_ALIGN_MASK)
-#define STACK_ALIGN_UP(a)   (((a) + STACK_ALIGN_MASK) & ~STACK_ALIGN_MASK)
+#define STACK_FRAME_SIZE __XSTR(STACKFRAME_ALIGN)
 
 /* Interrupt Stack macros */
 
-#define INT_STACK_SIZE  (STACK_ALIGN_DOWN(CONFIG_ARCH_INTERRUPTSTACK))
+#define INT_STACK_SIZE  (STACKFRAME_ALIGN_DOWN(CONFIG_ARCH_INTERRUPTSTACK))
 
 /* Determine which (if any) console driver to use.  If a console is enabled
  * and no other console device is specified, then a serial console is
@@ -179,13 +170,9 @@ static inline void putreg64(uint64_t v, const volatile uintreg_t a)
  * Public Types
  ****************************************************************************/
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -324,6 +311,10 @@ void riscv_pminitialize(void);
 void weak_function riscv_dma_initialize(void);
 #endif
 
+/* SoC-specific CPU initialization ******************************************/
+
+void weak_function riscv_soc_initialize(void);
+
 /* Low level serial output **************************************************/
 
 void riscv_lowputc(char ch);
@@ -374,6 +365,7 @@ void riscv_color_intstack(void);
 #ifdef CONFIG_SMP
 void riscv_cpu_boot(int cpu);
 int riscv_smp_call_handler(int irq, void *c, void *arg);
+void riscv_timer_secondary_init(void);
 #endif
 
 #ifdef CONFIG_ARCH_RV_CPUID_MAP
@@ -461,7 +453,6 @@ void riscv_jump_to_user(uintptr_t entry, uintreg_t a0, uintreg_t a1,
     }                                \
   while (0)
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

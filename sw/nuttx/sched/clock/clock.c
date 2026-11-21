@@ -54,13 +54,14 @@
  *   None
  *
  * Returned Value:
- *   The system time in units of clock ticks is returned.  If the processor
- *   time used is not available or its value cannot be represented, the
- *   function will return the value (clock_t)-1.
+ *   The system time in microseconds (CLOCKS_PER_SEC units) is returned.
  *
  ****************************************************************************/
 
 clock_t clock(void)
 {
-  return (clock_t)clock_systime_ticks();
+  struct timespec ts;
+
+  clock_systime_timespec(&ts);
+  return (clock_t)ts.tv_sec * CLOCKS_PER_SEC + ts.tv_nsec / NSEC_PER_USEC;
 }

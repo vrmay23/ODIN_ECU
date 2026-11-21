@@ -29,7 +29,7 @@
 #include <sys/types.h>
 #include <stdio.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/kmalloc.h>
@@ -78,6 +78,13 @@ void nx_idle_trampoline(void)
   /* wait until cpu0 in idle() */
 
   while (!OSINIT_IDLELOOP());
+
+  /* A task delivered to this CPU before it could take interrupts may have
+   * lost its inter-processor interrupt.  Clear the stale request, which
+   * would block every later delivery here; sched_unlock() runs the task.
+   */
+
+  g_delivertasks[this_cpu()] = SWITCH_NONE;
 
   sched_unlock();
 

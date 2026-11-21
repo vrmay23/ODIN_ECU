@@ -26,6 +26,7 @@
 
 #include <nuttx/config.h>
 #include <nuttx/audio/audio.h>
+#include <nuttx/lib/lib.h>
 
 #include <sys/types.h>
 #include <stdio.h>
@@ -189,11 +190,24 @@ static int nxrecorder_cmd_recordraw(FAR struct nxrecorder_s *precorder,
   int channels = 0;
   int bpsamp = 0;
   int samprate = 0;
-  int chmap = 0;
-  char filename[128];
+  char chmap[16] = "";
+  size_t len;
+  char filename[PATH_MAX];
 
-  sscanf(parg, "%s %d %d %d %d", filename, &channels, &bpsamp,
-                                 &samprate, &chmap);
+  parg += strspn(parg, " \t\r\n");
+  len = strcspn(parg, " \t\r\n");
+  if (len >= sizeof(filename))
+    {
+      len = sizeof(filename) - 1;
+    }
+
+  memcpy(filename, parg, len);
+  filename[len] = '\0';
+
+  /* chmap is read as text so that hex masks and bit 31 both fit */
+
+  sscanf(parg + len, "%d %d %d %15s", &channels, &bpsamp,
+         &samprate, chmap);
 
   /* Try to record the file specified */
 
@@ -203,7 +217,7 @@ static int nxrecorder_cmd_recordraw(FAR struct nxrecorder_s *precorder,
                                   channels,
                                   bpsamp,
                                   samprate,
-                                  chmap);
+                                  strtoul(chmap, NULL, 0));
 
   /* nxrecorder_recordfile returned values:
    *
@@ -258,11 +272,24 @@ static int nxrecorder_cmd_record(FAR struct nxrecorder_s *precorder,
   int channels = 0;
   int bpsamp = 0;
   int samprate = 0;
-  int chmap = 0;
-  char filename[128];
+  char chmap[16] = "";
+  size_t len;
+  char filename[PATH_MAX];
 
-  sscanf(parg, "%s %d %d %d %d", filename, &channels, &bpsamp,
-                                 &samprate, &chmap);
+  parg += strspn(parg, " \t\r\n");
+  len = strcspn(parg, " \t\r\n");
+  if (len >= sizeof(filename))
+    {
+      len = sizeof(filename) - 1;
+    }
+
+  memcpy(filename, parg, len);
+  filename[len] = '\0';
+
+  /* chmap is read as text so that hex masks and bit 31 both fit */
+
+  sscanf(parg + len, "%d %d %d %15s", &channels, &bpsamp,
+         &samprate, chmap);
 
   /* Try to record the file specified */
 
@@ -272,7 +299,7 @@ static int nxrecorder_cmd_record(FAR struct nxrecorder_s *precorder,
                                   channels,
                                   bpsamp,
                                   samprate,
-                                  chmap);
+                                  strtoul(chmap, NULL, 0));
 
   /* nxrecorder_recordfile returned values:
    *
@@ -531,7 +558,7 @@ static int nxrecorder_cmd_help(FAR struct nxrecorder_s *precorder,
 
 int main(int argc, FAR char *argv[])
 {
-  char                    buffer[LINE_MAX];
+  FAR char               *buffer;
   int                     len;
   int                     x;
   int                     running;
@@ -552,6 +579,14 @@ int main(int argc, FAR char *argv[])
       return -ENOMEM;
     }
 
+  buffer = lib_get_tempbuffer(LINE_MAX);
+  if (buffer == NULL)
+    {
+      nxrecorder_release(precorder);
+      printf("Error: lib_get_tempbuffer failed\n");
+      return -ENOMEM;
+    }
+
   /* Loop until the user exits */
 
   running = TRUE;
@@ -564,7 +599,7 @@ int main(int argc, FAR char *argv[])
 
       /* Read a line from the terminal */
 
-      len = readline_stream(buffer, sizeof(buffer),
+      len = readline_stream(buffer, LINE_MAX,
                             stdin, stdout);
       if (len > 0)
         {
@@ -588,7 +623,7 @@ int main(int argc, FAR char *argv[])
 
               /* Remove leading spaces from arg */
 
-              while (*arg == ' ')
+              while (arg && *arg == ' ')
                 {
                   arg++;
                 }
@@ -633,6 +668,7 @@ int main(int argc, FAR char *argv[])
   /* Release the NxRecorder context */
 
   nxrecorder_release(precorder);
+  lib_put_tempbuffer(buffer);
 
   return OK;
 }

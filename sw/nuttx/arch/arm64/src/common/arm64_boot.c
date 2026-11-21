@@ -152,6 +152,17 @@ void arm64_boot_el2_init(void)
 
   write_sysreg(reg, hcr_el2);
 
+#if CONFIG_ARM64_GIC_VERSION > 2
+  /* Enable EL1 access to the GICv3 system register interface. */
+
+  reg = read_sysreg(ICC_SRE_EL2);
+  reg |= (ICC_SRE_ELX_DFB_BIT |   /* Disable FIQ bypass */
+          ICC_SRE_ELX_DIB_BIT |   /* Disable IRQ bypass */
+          ICC_SRE_ELX_SRE_BIT |   /* System register interface is used */
+          ICC_SRE_ELX_EN_BIT);    /* Enable lower EL access */
+  write_sysreg(reg, ICC_SRE_EL2);
+#endif
+
   reg = 0U;                   /* RES0 */
   reg |= CPTR_EL2_RES1;       /* RES1 */
   reg &= ~(CPTR_TFP_BIT |     /* Do not trap SVE, SIMD and FP */
@@ -209,6 +220,9 @@ void arm64_boot_el1_init(void)
 #ifndef CONFIG_ARM64_ICACHE_DISABLE
          SCTLR_I_BIT |        /* Enable i-cache */
 #endif
+         SCTLR_DZE_BIT |      /* EL0 may use DC ZVA */
+         SCTLR_UCT_BIT |      /* EL0 may read CTR_EL0 */
+         SCTLR_UCI_BIT |      /* EL0 may clean and invalidate by VA */
          SCTLR_SA_BIT);       /* Enable SP alignment check */
   write_sysreg(reg, sctlr_el1);
 

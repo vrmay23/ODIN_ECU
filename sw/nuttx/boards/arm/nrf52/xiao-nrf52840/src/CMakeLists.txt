@@ -22,10 +22,6 @@
 
 set(SRCS nrf52_boot.c nrf52_bringup.c)
 
-if(CONFIG_BOARDCTL)
-  list(APPEND SRCS nrf52_appinit.c)
-endif()
-
 if(CONFIG_ARCH_LEDS)
   list(APPEND SRCS nrf52_autoleds.c)
 else()
@@ -46,10 +42,5 @@ endif()
 
 target_sources(board PRIVATE ${SRCS})
 
-if(CONFIG_ARCH_BOARD_COMMON)
-  set_property(GLOBAL PROPERTY LD_SCRIPT
-                               "${NUTTX_COMMON_DIR}/scripts/flash_config.ld")
-else()
-  set_property(GLOBAL PROPERTY LD_SCRIPT
-                               "${NUTTX_BOARD_DIR}/scripts/flash_config.ld")
-endif()
+set_property(GLOBAL PROPERTY LD_SCRIPT
+                             "${NUTTX_BOARD_DIR}/scripts/flash_config.ld")

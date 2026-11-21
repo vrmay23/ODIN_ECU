@@ -35,10 +35,10 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define TFD_NONBLOCK O_NONBLOCK
-#define TFD_CLOEXEC  O_CLOEXEC
-
-#define TFD_TIMER_ABSTIME TIMER_ABSTIME
+#define TFD_NONBLOCK            O_NONBLOCK
+#define TFD_CLOEXEC             O_CLOEXEC
+#define TFD_TIMER_ABSTIME       TIMER_ABSTIME
+#define TFD_TIMER_CANCEL_ON_SET 2
 
 /****************************************************************************
  * Public Type Declarations
@@ -59,11 +59,8 @@ typedef uint32_t timerfd_t;
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 int timerfd_create(int clockid, int flags);
@@ -74,7 +71,6 @@ int timerfd_settime(int fd, int flags,
 
 int timerfd_gettime(int fd, FAR struct itimerspec *curr_value);
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

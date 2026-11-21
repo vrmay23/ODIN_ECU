@@ -31,9 +31,10 @@
 #include <fcntl.h>
 #include <string.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <sched.h>
 #include <unistd.h>
+#include <sys/wait.h>
 
 #ifdef CONFIG_NSH_CMDPARMS
 #  include <sys/stat.h>
@@ -41,6 +42,7 @@
 
 #include <nuttx/version.h>
 #include <nuttx/sched_note.h>
+#include <nuttx/lib/lib.h>
 
 #include "nsh.h"
 #include "nsh_console.h"
@@ -162,7 +164,7 @@ static void nsh_alist_free(FAR struct nsh_vtbl_s *vtbl,
                            FAR struct nsh_alist_s *alist);
 #endif
 
-static int nsh_saveresult(FAR struct nsh_vtbl_s *vtbl, bool result);
+static int nsh_saveresult(FAR struct nsh_vtbl_s *vtbl, int status);
 static int nsh_execute(FAR struct nsh_vtbl_s *vtbl,
                int argc, FAR char *argv[],
                FAR const struct nsh_param_s *param);
@@ -264,6 +266,12 @@ static const char   g_redirect_out2[]   = ">>";
 static const size_t g_redirect_out2_len = sizeof(g_redirect_out2) - 1;
 static const char   g_redirect_in1[]    = "<";
 static const size_t g_redirect_in1_len  = sizeof(g_redirect_in1) - 1;
+static const char   g_redirect_err1[]   = "2>";
+static const size_t g_redirect_err1_len = sizeof(g_redirect_err1) - 1;
+static const char   g_redirect_err2[]   = "2>>";
+static const size_t g_redirect_err2_len = sizeof(g_redirect_err2) - 1;
+static const char   g_redirect_err3[]   = "2>&1";
+static const size_t g_redirect_err3_len = sizeof(g_redirect_err3) - 1;
 #ifdef CONFIG_NSH_PIPELINE
 static const char   g_pipeline1[]       = "|";
 static const size_t g_pipeline1_len     = sizeof(g_pipeline1) - 1;
@@ -271,8 +279,6 @@ static const size_t g_pipeline1_len     = sizeof(g_pipeline1) - 1;
 #ifdef NSH_HAVE_VARS
 static const char   g_exitstatus[]      = "?";
 static const char   g_lastpid[]         = "!";
-static const char   g_success[]         = "0";
-static const char   g_failure[]         = "1";
 #endif
 #ifdef NEED_NULLSTRING
 static const char   g_nullstring[]      = "";
@@ -310,6 +316,7 @@ const char g_userprompt[]        = "login: ";
 const char g_passwordprompt[]    = "password: ";
 const char g_loginsuccess[]      = "\nUser Logged-in!\n";
 const char g_badcredentials[]    = "\nInvalid username or password\n";
+const char g_badidentity[]       = "\nUnknown user identity\n";
 const char g_loginfailure[]      = "Login failed!\n";
 #endif
 
@@ -349,6 +356,7 @@ static void nsh_memlist_add(FAR struct nsh_memlist_s *memlist,
   if (memlist && allocation)
     {
       int index = memlist->nallocs;
+
       if (index < CONFIG_NSH_MAXALLOCS)
         {
           memlist->allocations[index] = allocation;
@@ -391,6 +399,7 @@ static void nsh_alist_add(FAR struct nsh_alist_s *alist,
   if (alist && alias)
     {
       int index = alist->nallocs;
+
       if (index < CONFIG_NSH_ALIAS_MAX_AMOUNT)
         {
           alias->exp = 1;
@@ -435,9 +444,10 @@ static void nsh_alist_free(FAR struct nsh_vtbl_s *vtbl,
  * Name: nsh_saveresult
  ****************************************************************************/
 
-static int nsh_saveresult(FAR struct nsh_vtbl_s *vtbl, bool result)
+static int nsh_saveresult(FAR struct nsh_vtbl_s *vtbl, int status)
 {
   struct nsh_parser_s *np = &vtbl->np;
+  bool result = status != 0;
 
 #ifndef CONFIG_NSH_DISABLESCRIPT
 #ifndef CONFIG_NSH_DISABLE_LOOPS
@@ -452,7 +462,7 @@ static int nsh_saveresult(FAR struct nsh_vtbl_s *vtbl, bool result)
 
   if (np->np_lpstate[np->np_lpndx].lp_state == NSH_LOOP_WHILE)
     {
-      np->np_fail = false;
+      np->np_status = 0;
       np->np_lpstate[np->np_lpndx].lp_enable = (result == OK);
       return OK;
     }
@@ -468,7 +478,7 @@ static int nsh_saveresult(FAR struct nsh_vtbl_s *vtbl, bool result)
 
   else if (np->np_lpstate[np->np_lpndx].lp_state == NSH_LOOP_UNTIL)
     {
-      np->np_fail = false;
+      np->np_status = 0;
       np->np_lpstate[np->np_lpndx].lp_enable = (result != OK);
       return OK;
     }
@@ -480,7 +490,7 @@ static int nsh_saveresult(FAR struct nsh_vtbl_s *vtbl, bool result)
 
   if (np->np_iestate[np->np_iendx].ie_state == NSH_ITEF_IF)
     {
-      np->np_fail = false;
+      np->np_status = 0;
       np->np_iestate[np->np_iendx].ie_ifcond =
         np->np_iestate[np->np_iendx].ie_inverted ^ result;
       return OK;
@@ -489,7 +499,7 @@ static int nsh_saveresult(FAR struct nsh_vtbl_s *vtbl, bool result)
 #endif
 #endif
     {
-      np->np_fail = result;
+      np->np_status = status;
       return result ? ERROR : OK;
     }
 }
@@ -503,6 +513,7 @@ static int nsh_execute(FAR struct nsh_vtbl_s *vtbl,
                        FAR const struct nsh_param_s *param)
 {
   int fd_out = STDOUT_FILENO;
+  int fd_err = STDERR_FILENO;
   int fd_in = STDIN_FILENO;
   int ret;
 
@@ -533,9 +544,9 @@ static int nsh_execute(FAR struct nsh_vtbl_s *vtbl,
    *               and successfully started.  If CONFIG_SCHED_WAITPID is
    *               defined, this return value also indicates that the
    *               application returned successful status (EXIT_SUCCESS)
-   *    1          If CONFIG_SCHED_WAITPID is defined, then this return value
-   *               indicates that the application task was spawned
-   *               successfully but returned failure exit status.
+   *   >0          If CONFIG_SCHED_WAITPID is defined, the application
+   *               task was spawned successfully and returned this non-zero
+   *               exit status.
    *
    * Note the priority is not effected by nice-ness.
    */
@@ -544,14 +555,14 @@ static int nsh_execute(FAR struct nsh_vtbl_s *vtbl,
   ret = nsh_builtin(vtbl, argv[0], argv, param);
   if (ret >= 0)
     {
-      /* nsh_builtin() returned 0 or 1.  This means that the built-in
-       * command was successfully started (although it may not have ran
-       * successfully).  So certainly it is not an NSH command.
+      /* nsh_builtin() returned 0 or an exit status.  This means that the
+       * built-in command was successfully started (although it may not
+       * have ran successfully).  So certainly it is not an NSH command.
        */
 
-      /* Save the result:  success if 0; failure if 1 */
+      /* Save the exit status:  success if 0 */
 
-      return nsh_saveresult(vtbl, ret != OK);
+      return nsh_saveresult(vtbl, ret);
     }
 
   /* No, not a built in command (or, at least, we were unable to start a
@@ -570,9 +581,9 @@ static int nsh_execute(FAR struct nsh_vtbl_s *vtbl,
    *               and successfully started.  If CONFIG_SCHED_WAITPID is
    *               defined, this return value also indicates that the
    *               application returned successful status (EXIT_SUCCESS)
-   *    1          If CONFIG_SCHED_WAITPID is defined, then this return value
-   *               indicates that the application task was spawned
-   *               successfully but returned failure exit status.
+   *   >0          If CONFIG_SCHED_WAITPID is defined, the application
+   *               task was spawned successfully and returned this non-zero
+   *               exit status.
    *
    * Note the priority is not effected by nice-ness.
    */
@@ -581,14 +592,14 @@ static int nsh_execute(FAR struct nsh_vtbl_s *vtbl,
   ret = nsh_fileapp(vtbl, argv[0], argv, param);
   if (ret >= 0)
     {
-      /* nsh_fileapp() returned 0 or 1.  This means that the built-in
-       * command was successfully started (although it may not have ran
-       * successfully).  So certainly it is not an NSH command.
+      /* nsh_fileapp() returned 0 or an exit status.  This means that the
+       * built-in command was successfully started (although it may not
+       * have ran successfully).  So certainly it is not an NSH command.
        */
 
-      /* Save the result:  success if 0; failure if 1 */
+      /* Save the exit status:  success if 0 */
 
-      return nsh_saveresult(vtbl, ret != OK);
+      return nsh_saveresult(vtbl, ret);
     }
 
   /* No, not a file name command (or, at least, we were unable to start a
@@ -648,6 +659,7 @@ static int nsh_execute(FAR struct nsh_vtbl_s *vtbl,
 #endif
     {
       uint8_t save[SAVE_SIZE];
+      bool redirected;
 
       /* Redirected output? */
 
@@ -703,11 +715,37 @@ static int nsh_execute(FAR struct nsh_vtbl_s *vtbl,
             }
         }
 
-      /* Handle redirection of stdin/stdout file descriptor */
+      /* Redirected error output? */
 
-      if (vtbl->np.np_redir_out || vtbl->np.np_redir_in)
+      if (vtbl->np.np_redir_err)
         {
-          nsh_redirect(vtbl, fd_in, fd_out, save);
+          if (param->file_err)
+            {
+              /* 2> file: Open the redirection file for stderr */
+
+              fd_err = open(param->file_err, param->oflags_err, 0666);
+              if (fd_err < 0)
+                {
+                  nsh_error(vtbl, g_fmtcmdfailed, argv[0], "open",
+                            NSH_ERRNO);
+                  return nsh_saveresult(vtbl, true);
+                }
+            }
+          else
+            {
+              /* 2>&1: redirect stderr to current stdout fd */
+
+              fd_err = fd_out;
+            }
+        }
+
+      /* Handle redirection of stdin/stdout/stderr file descriptor */
+
+      redirected = vtbl->np.np_redir_out || vtbl->np.np_redir_in ||
+                   vtbl->np.np_redir_err;
+      if (redirected)
+        {
+          nsh_redirect(vtbl, fd_in, fd_out, fd_err, save);
         }
 
       /* Then execute the command in "foreground" -- i.e., while the user
@@ -720,12 +758,15 @@ static int nsh_execute(FAR struct nsh_vtbl_s *vtbl,
       ret = nsh_command(vtbl, argc, argv);
 
       /* Restore the original output.  Undirect will close the redirection
-       * file descriptor.
+       * file descriptor.  Do not test the np_redir_* flags again: a script
+       * ("source") parses its lines with this vtbl, which clears them.
        */
 
-      if (vtbl->np.np_redir_out || vtbl->np.np_redir_in)
+      if (redirected)
         {
           nsh_undirect(vtbl, save);
+          fd_out = -1;
+          fd_in = -1;
         }
     }
 
@@ -883,10 +924,13 @@ static FAR char *nsh_cmdparm(FAR struct nsh_vtbl_s *vtbl, FAR char *cmdline,
     {
       .fd_in      = -1,
       .fd_out     = -1,
+      .fd_err     = -1,
       .oflags_in  = 0,
       .oflags_out = O_WRONLY | O_CREAT | O_TRUNC,
+      .oflags_err = O_WRONLY | O_CREAT | O_TRUNC,
       .file_in    = NULL,
-      .file_out   = NULL
+      .file_out   = NULL,
+      .file_err   = NULL
     };
 
   FAR char *tmpfile;
@@ -1099,14 +1143,8 @@ static FAR char *nsh_envexpand(FAR struct nsh_vtbl_s *vtbl,
 
   if (strcmp(varname, g_exitstatus) == 0)
     {
-      if (vtbl->np.np_fail)
-        {
-          return (FAR char *)g_failure;
-        }
-      else
-        {
-          return (FAR char *)g_success;
-        }
+      itoa(vtbl->np.np_status, vtbl->np.np_rcstr, 10);
+      return vtbl->np.np_rcstr;
     }
   else if (strcmp(varname, g_lastpid) == 0)
     {
@@ -1519,6 +1557,7 @@ static FAR char *nsh_argexpand(FAR struct nsh_vtbl_s *vtbl,
       /* Verify that the final character is also a back-quote */
 
       FAR char *rptr = nsh_strchr(cmdline + 1, '`');
+
       if (!rptr || rptr[1] != '\0')
         {
           nsh_error(vtbl, g_fmtnomatching, "`", "`");
@@ -1697,6 +1736,7 @@ static FAR char *nsh_argument(FAR struct nsh_vtbl_s *vtbl,
               /* Yes, find the terminator and continue from there */
 
               FAR char *qend = nsh_strchr(pend + 1, *pend);
+
               if (!qend)
                 {
                   /* No terminator found, get out */
@@ -2406,11 +2446,16 @@ static int nsh_parse_cmdparm(FAR struct nsh_vtbl_s *vtbl, FAR char *cmdline,
 
   argv[argc] = NULL;
 
-  /* Check if the maximum number of arguments was exceeded */
+  /* Check if the maximum number of arguments was exceeded.  Do not run
+   * the command then: words past MAX_ARGV_ENTRIES were not parsed, so its
+   * argument list may be truncated.
+   */
 
   if (argc > CONFIG_NSH_MAXARGUMENTS)
     {
       nsh_error(vtbl, g_fmttoomanyargs, cmd);
+      ret = nsh_saveresult(vtbl, true);
+      goto exit;
     }
 
   /* Then execute the command */
@@ -2445,10 +2490,13 @@ static int nsh_parse_command(FAR struct nsh_vtbl_s *vtbl, FAR char *cmdline)
     {
       .fd_in      = -1,
       .fd_out     = -1,
+      .fd_err     = -1,
       .oflags_in  = 0,
       .oflags_out = 0,
+      .oflags_err = 0,
       .file_in    = NULL,
-      .file_out   = NULL
+      .file_out   = NULL,
+      .file_err   = NULL
     };
 
 #ifdef CONFIG_NSH_PIPELINE
@@ -2467,6 +2515,7 @@ static int nsh_parse_command(FAR struct nsh_vtbl_s *vtbl, FAR char *cmdline)
   int       ret;
   bool      redirect_out_save = false;
   bool      redirect_in_save = false;
+  bool      redirect_err_save = false;
 #ifdef CONFIG_NSH_PIPELINE
   bool      bg_save = false;
 #endif
@@ -2476,6 +2525,17 @@ static int nsh_parse_command(FAR struct nsh_vtbl_s *vtbl, FAR char *cmdline)
 
   strlcpy(tracebuf, cmdline, sizeof(tracebuf));
   sched_note_beginex(NOTE_TAG_APP, tracebuf);
+#endif
+
+#if defined(CONFIG_SCHED_CHILD_STATUS) && defined(CONFIG_SCHED_WAITPID)
+  /* Reap the children that exited and that nobody waits for: background
+   * commands and pipeline stages.  The kernel keeps their exit status
+   * until the parent waits for it.
+   */
+
+  while (waitpid(-1, NULL, WNOHANG) > 0)
+    {
+    }
 #endif
 
   /* Initialize parser state */
@@ -2490,6 +2550,7 @@ static int nsh_parse_command(FAR struct nsh_vtbl_s *vtbl, FAR char *cmdline)
 
   vtbl->np.np_redir_out = false;
   vtbl->np.np_redir_in = false;
+  vtbl->np.np_redir_err = false;
 
   /* Parse out the command at the beginning of the line */
 
@@ -2690,6 +2751,60 @@ static int nsh_parse_command(FAR struct nsh_vtbl_s *vtbl, FAR char *cmdline)
           param.oflags_in       = O_RDONLY;
           param.file_in         = nsh_getfullpath(vtbl, arg);
         }
+      else if (!strncmp(argv[argc], g_redirect_err3, g_redirect_err3_len))
+        {
+          redirect_err_save     = vtbl->np.np_redir_err;
+          vtbl->np.np_redir_err = true;
+          param.fd_err          = STDOUT_FILENO;
+        }
+      else if (!strncmp(argv[argc], g_redirect_err2, g_redirect_err2_len))
+        {
+          FAR char *arg;
+          if (argv[argc][g_redirect_err2_len])
+            {
+              arg = &argv[argc][g_redirect_err2_len];
+            }
+          else
+            {
+              arg = nsh_argument(vtbl, &saveptr, &memlist, NULL, &isenvvar);
+            }
+
+          if (!arg)
+            {
+              nsh_error(vtbl, g_fmtarginvalid, cmd);
+              ret = ERROR;
+              goto dynlist_free;
+            }
+
+          redirect_err_save     = vtbl->np.np_redir_err;
+          vtbl->np.np_redir_err = true;
+          param.oflags_err      = O_WRONLY | O_CREAT | O_APPEND;
+          param.file_err        = nsh_getfullpath(vtbl, arg);
+        }
+      else if (!strncmp(argv[argc], g_redirect_err1, g_redirect_err1_len))
+        {
+          FAR char *arg;
+          if (argv[argc][g_redirect_err1_len])
+            {
+              arg = &argv[argc][g_redirect_err1_len];
+            }
+          else
+            {
+              arg = nsh_argument(vtbl, &saveptr, &memlist, NULL, &isenvvar);
+            }
+
+          if (!arg)
+            {
+              nsh_error(vtbl, g_fmtarginvalid, cmd);
+              ret = ERROR;
+              goto dynlist_free;
+            }
+
+          redirect_err_save     = vtbl->np.np_redir_err;
+          vtbl->np.np_redir_err = true;
+          param.oflags_err      = O_WRONLY | O_CREAT | O_TRUNC;
+          param.file_err        = nsh_getfullpath(vtbl, arg);
+        }
 #ifdef CONFIG_NSH_PIPELINE
       else if (!strncmp(argv[argc], g_pipeline1, g_pipeline1_len))
         {
@@ -2801,11 +2916,16 @@ static int nsh_parse_command(FAR struct nsh_vtbl_s *vtbl, FAR char *cmdline)
 
   argv[argc] = NULL;
 
-  /* Check if the maximum number of arguments was exceeded */
+  /* Check if the maximum number of arguments was exceeded.  Do not run
+   * the command then: words past MAX_ARGV_ENTRIES were not parsed, so its
+   * argument list may be truncated.
+   */
 
   if (argc > CONFIG_NSH_MAXARGUMENTS)
     {
       nsh_error(vtbl, g_fmttoomanyargs, cmd);
+      ret = nsh_saveresult(vtbl, true);
+      goto dynlist_free;
     }
 
   /* Then execute the command */
@@ -2845,6 +2965,18 @@ dynlist_free:
       vtbl->np.np_redir_in = redirect_in_save;
     }
 #endif
+
+  /* Free the redirected error file path and restore state */
+
+  if (param.file_err)
+    {
+      nsh_freefullpath((char *)param.file_err);
+    }
+
+  if (vtbl->np.np_redir_err)
+    {
+      vtbl->np.np_redir_err = redirect_err_save;
+    }
 
   NSH_ALIASLIST_FREE(vtbl, &alist);
   NSH_MEMLIST_FREE(&memlist);

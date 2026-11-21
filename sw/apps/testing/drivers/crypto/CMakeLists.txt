@@ -175,4 +175,88 @@ if(CONFIG_TESTING_CRYPTO)
       rsa.c)
   endif()
 
+  if(CONFIG_TESTING_CRYPTO_PBKDF2)
+    nuttx_add_application(
+      NAME
+      pbkdf2
+      PRIORITY
+      ${CONFIG_TESTING_CRYPTO_PRIORITY}
+      STACKSIZE
+      ${CONFIG_TESTING_CRYPTO_STACKSIZE}
+      MODULE
+      ${CONFIG_TESTING_CRYPTO}
+      SRCS
+      pbkdf2.c)
+  endif()
+
+  if(CONFIG_TESTING_CRYPTO_CHACHA20)
+    nuttx_add_application(
+      NAME
+      chacha20
+      PRIORITY
+      ${CONFIG_TESTING_CRYPTO_PRIORITY}
+      STACKSIZE
+      ${CONFIG_TESTING_CRYPTO_STACKSIZE}
+      MODULE
+      ${CONFIG_TESTING_CRYPTO}
+      SRCS
+      chacha20.c)
+  endif()
+
+  if(CONFIG_TESTING_CRYPTO_CHACHA20_POLY1305)
+    nuttx_add_application(
+      NAME
+      chachapoly
+      PRIORITY
+      ${CONFIG_TESTING_CRYPTO_PRIORITY}
+      STACKSIZE
+      ${CONFIG_TESTING_CRYPTO_STACKSIZE}
+      MODULE
+      ${CONFIG_TESTING_CRYPTO}
+      SRCS
+      chachapoly.c)
+  endif()
+
+  if(CONFIG_TESTING_CRYPTO_POLY1305)
+    nuttx_add_application(
+      NAME
+      poly1305
+      PRIORITY
+      ${CONFIG_TESTING_CRYPTO_PRIORITY}
+      STACKSIZE
+      ${CONFIG_TESTING_CRYPTO_STACKSIZE}
+      MODULE
+      ${CONFIG_TESTING_CRYPTO}
+      SRCS
+      poly1305.c)
+  endif()
+
+  if(CONFIG_TESTING_CRYPTO_CAST_CBC)
+    nuttx_add_application(
+      NAME
+      castcbc
+      PRIORITY
+      ${CONFIG_TESTING_CRYPTO_PRIORITY}
+      STACKSIZE
+      ${CONFIG_TESTING_CRYPTO_STACKSIZE}
+      MODULE
+      ${CONFIG_TESTING_CRYPTO}
+      SRCS
+      castcbc.c)
+  endif()
+
+  if(CONFIG_TESTING_CRYPTO_BLF_CBC)
+    nuttx_add_application(
+      NAME
+      blfcbc
+      PRIORITY
+      ${CONFIG_TESTING_CRYPTO_PRIORITY}
+      STACKSIZE
+      ${CONFIG_TESTING_CRYPTO_STACKSIZE}
+      MODULE
+      ${CONFIG_TESTING_CRYPTO}
+      SRCS
+      blfcbc.c)
+  endif()
+
 endif()

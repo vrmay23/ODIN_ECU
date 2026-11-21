@@ -358,7 +358,7 @@
                             PWM_TIM20_CHANNEL3 + PWM_TIM20_CHANNEL4 + \
                             PWM_TIM20_CHANNEL5 + PWM_TIM20_CHANNEL6)
 
-#else  /* !CONFIG_PWM_MULTICHAN */
+#else  /* !CONFIG_AT32_PWM_MULTICHAN */
 
 /* For each timer that is enabled for PWM usage, we need the following
  * additional configuration settings:
@@ -1107,13 +1107,9 @@ struct at32_pwm_ops_s
 
 #ifndef __ASSEMBLY__
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -1139,7 +1135,6 @@ extern "C"
 
 struct pwm_lowerhalf_s *at32_pwminitialize(int timer);
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

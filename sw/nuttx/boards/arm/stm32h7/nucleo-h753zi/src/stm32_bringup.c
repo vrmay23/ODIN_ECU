@@ -53,11 +53,11 @@
 #include "arm_internal.h"
 #include "hardware/stm32h7x3xx_rcc.h"
 
-#ifdef CONFIG_STM32H7_I2C
+#ifdef CONFIG_STM32_I2C
 #  include "stm32_i2c.h"
 #endif
 
-#ifdef CONFIG_STM32H7_SPI
+#ifdef CONFIG_STM32_SPI
 #  include "stm32_spi.h"
 #endif
 
@@ -86,7 +86,7 @@
 #  include <nuttx/usb/usbmonitor.h>
 #endif
 
-#ifdef CONFIG_STM32H7_OTGFS
+#ifdef CONFIG_STM32_OTGFS
 #  include "stm32_usbhost.h"
 #endif
 
@@ -118,7 +118,7 @@
 #  include "stm32_capture.h"
 #endif
 
-#ifdef CONFIG_STM32H7_IWDG
+#ifdef CONFIG_STM32_IWDG
 #  include "stm32_wdg.h"
 #endif
 
@@ -229,10 +229,13 @@ static int nucleo_led_initialize(void)
 static int nucleo_filesystem_initialize(void)
 {
   int ret = OK;
+  int local_ret;
+
+  UNUSED(local_ret);
 
 #ifdef CONFIG_FS_PROCFS
 
-  int local_ret = nx_mount(NULL, STM32_PROCFS_MOUNTPOINT, "procfs", 0, NULL);
+  local_ret = nx_mount(NULL, STM32_PROCFS_MOUNTPOINT, "procfs", 0, NULL);
   if (local_ret < 0)
     {
       syslog(LOG_ERR, "ERROR: Failed to mount PROCFS: %d\n", local_ret);
@@ -251,7 +254,7 @@ static int nucleo_filesystem_initialize(void)
 
 #ifdef CONFIG_STM32_ROMFS
 
-  int local_ret = stm32_romfs_initialize();
+  local_ret = stm32_romfs_initialize();
   if (local_ret < 0)
     {
       syslog(LOG_ERR, "ERROR: Failed to mount ROMFS at %s: %d\n",
@@ -371,8 +374,11 @@ static int nucleo_gpio_initialize(void)
 static int nucleo_automotive_initialize(void)
 {
   int ret = OK;
+  int local_ret;
 
-#ifdef CONFIG_STM32H7_FDCAN1
+  UNUSED(local_ret);
+
+#ifdef CONFIG_STM32_FDCAN1
 
   /* syslog(LOG_INFO,
    * "[FDCAN1] Starting initialization...\n");
@@ -380,7 +386,7 @@ static int nucleo_automotive_initialize(void)
 
   /* Initialize FDCAN1 driver FIRST */
 
-  int local_ret = stm32_fdcansockinitialize(0);
+  local_ret = stm32_fdcansockinitialize(0);
   if (local_ret < 0)
     {
       syslog(LOG_ERR,
@@ -471,11 +477,11 @@ static int nucleo_automotive_initialize(void)
     }
 #endif
 
-#ifdef CONFIG_STM32H7_FDCAN2
+#ifdef CONFIG_STM32_FDCAN2
 
   /* Initialize FDCAN2 and register as /dev/can1 */
 
-  int local_ret = stm32_fdcansockinitialize(1);
+  local_ret = stm32_fdcansockinitialize(1);
   if (local_ret < 0)
     {
       syslog(LOG_ERR, "[FDCAN2] ERROR: Failed to initialize: %d\n",
@@ -518,7 +524,7 @@ static int nucleo_communication_initialize(void)
 
   UNUSED(local_ret);
 
-#ifdef CONFIG_STM32H7_SPI
+#ifdef CONFIG_STM32_SPI
   local_ret = stm32_spi_initialize();
   if (local_ret < 0)
     {
@@ -548,7 +554,7 @@ static int nucleo_communication_initialize(void)
     }
 #endif
 
-#ifdef CONFIG_STM32H7_I2C
+#ifdef CONFIG_STM32_I2C
   local_ret = stm32_i2c_initialize();
   if (local_ret < 0)
     {
@@ -628,10 +634,13 @@ static int nucleo_input_initialize(void)
 static int nucleo_usb_initialize(void)
 {
   int ret = OK;
+  int local_ret;
+
+  UNUSED(local_ret);
 
 #ifdef HAVE_USBHOST
 
-  int local_ret = stm32_usbhost_initialize();
+  local_ret = stm32_usbhost_initialize();
   if (local_ret != OK)
     {
       syslog(LOG_ERR,
@@ -650,7 +659,7 @@ static int nucleo_usb_initialize(void)
 
 #ifdef HAVE_USBMONITOR
 
-  int local_ret = usbmonitor_start();
+  local_ret = usbmonitor_start();
   if (local_ret != OK)
     {
       syslog(LOG_ERR, "ERROR: Failed to start USB monitor: %d\n",
@@ -672,7 +681,7 @@ static int nucleo_usb_initialize(void)
 
   syslog(LOG_INFO, "Initializing CDC/ACM device\n");
 
-  int local_ret = cdcacm_initialize(0, NULL);
+  local_ret = cdcacm_initialize(0, NULL);
   if (local_ret < 0)
     {
       syslog(LOG_ERR, "ERROR: cdcacm_initialize failed: %d\n", local_ret);
@@ -698,7 +707,7 @@ static int nucleo_usb_initialize(void)
   mac[4] = (CONFIG_NETINIT_MACADDR_1 >> (8 * 1)) & 0xff;
   mac[5] = (CONFIG_NETINIT_MACADDR_1 >> (8 * 0)) & 0xff;
 
-  int local_ret = usbdev_rndis_initialize(mac);
+  local_ret = usbdev_rndis_initialize(mac);
   if (local_ret < 0)
     {
       syslog(LOG_ERR, "ERROR: RNDIS initialization failed: %d\n",
@@ -770,10 +779,13 @@ static int nucleo_adc_initialize(void)
 static int nucleo_sensors_initialize(void)
 {
   int ret = OK;
+  int local_ret;
+
+  UNUSED(local_ret);
 
 #ifdef CONFIG_SENSORS_LSM6DSL
 
-  int local_ret = stm32_lsm6dsl_initialize("/dev/lsm6dsl0");
+  local_ret = stm32_lsm6dsl_initialize("/dev/lsm6dsl0");
   if (local_ret < 0)
     {
       syslog(LOG_ERR, "ERROR: Failed to initialize LSM6DSL driver: %d\n",
@@ -792,7 +804,7 @@ static int nucleo_sensors_initialize(void)
 
 #ifdef CONFIG_SENSORS_LSM9DS1
 
-  int local_ret = stm32_lsm9ds1_initialize();
+  local_ret = stm32_lsm9ds1_initialize();
   if (local_ret < 0)
     {
       syslog(LOG_ERR, "ERROR: Failed to initialize LSM9DS1 driver: %d\n",
@@ -811,7 +823,7 @@ static int nucleo_sensors_initialize(void)
 
 #ifdef CONFIG_SENSORS_LSM303AGR
 
-  int local_ret = stm32_lsm303agr_initialize("/dev/lsm303mag0");
+  local_ret = stm32_lsm303agr_initialize("/dev/lsm303mag0");
   if (local_ret < 0)
     {
       syslog(LOG_ERR, "ERROR: Failed to initialize LSM303AGR driver: %d\n",
@@ -830,7 +842,7 @@ static int nucleo_sensors_initialize(void)
 
 #ifdef CONFIG_NUCLEO_H753ZI_MFRC522_ENABLE
 
-  int local_ret = stm32_mfrc522initialize(MFRC522_DEVPATH);
+  local_ret = stm32_mfrc522initialize(MFRC522_DEVPATH);
   if (local_ret < 0)
     {
       syslog(LOG_ERR, "ERROR: stm32_mfrc522initialize() failed: %d\n",
@@ -1065,10 +1077,13 @@ static int nucleo_storage_initialize(void)
 static int nucleo_timers_initialize(void)
 {
   int ret = OK;
+  int local_ret;
+
+  UNUSED(local_ret);
 
 #ifdef CONFIG_PWM
 
-  int local_ret = stm32_pwm_setup();
+  local_ret = stm32_pwm_setup();
   if (local_ret < 0)
     {
       syslog(LOG_ERR, "ERROR: stm32_pwm_setup() failed: %d\n", local_ret);
@@ -1085,7 +1100,7 @@ static int nucleo_timers_initialize(void)
 
 #ifdef CONFIG_CAPTURE
 
-  int local_ret = nucleo_capture_initialize();
+  local_ret = nucleo_capture_initialize();
   if (local_ret < 0)
     {
       syslog(LOG_ERR,
@@ -1101,6 +1116,52 @@ static int nucleo_timers_initialize(void)
       syslog(LOG_INFO, "Timer capture drivers initialized\n");
     }
 #endif
+
+#ifdef CONFIG_SENSORS_QENCODER
+
+#ifdef CONFIG_STM32_TIM1_QE
+
+  local_ret = stm32_qencoder_initialize("/dev/qe0", 1);
+  if (local_ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: Failed to register /dev/qe0: %d\n",
+             local_ret);
+      if (ret == OK)
+        {
+          ret = local_ret;
+        }
+    }
+#endif
+
+#ifdef CONFIG_STM32_TIM3_QE
+
+  local_ret = stm32_qencoder_initialize("/dev/qe2", 3);
+  if (local_ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: Failed to register /dev/qe2: %d\n",
+             local_ret);
+      if (ret == OK)
+        {
+          ret = local_ret;
+        }
+    }
+#endif
+
+#ifdef CONFIG_STM32_TIM4_QE
+
+  local_ret = stm32_qencoder_initialize("/dev/qe3", 4);
+  if (local_ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: Failed to register /dev/qe3: %d\n",
+             local_ret);
+      if (ret == OK)
+        {
+          ret = local_ret;
+        }
+    }
+#endif
+
+#endif /* CONFIG_SENSORS_QENCODER */
 
   return ret;
 }
@@ -1123,17 +1184,12 @@ static int nucleo_watchdog_initialize(void)
 {
   int ret = OK;
 
-#ifdef CONFIG_STM32H7_IWDG
+#ifdef CONFIG_STM32_IWDG
 
-  ret = stm32_iwdginitialize("/dev/watchdog0", STM32_LSI_FREQUENCY);
-  if (ret < 0)
-    {
-      syslog(LOG_ERR, "ERROR: Failed to initialize watchdog: %d\n", ret);
-    }
-  else
-    {
-      syslog(LOG_INFO, "Watchdog initialized as /dev/watchdog0\n");
-    }
+  /* stm32_iwdginitialize() returns void, so there is no status to check */
+
+  stm32_iwdginitialize("/dev/watchdog0", STM32_LSI_FREQUENCY);
+  syslog(LOG_INFO, "Watchdog registered as /dev/watchdog0\n");
 #endif
 
   return ret;
@@ -1196,7 +1252,7 @@ static int nucleo_i2c_tools_initialize(void)
   int ret = OK;
   int local_ret;
 
-#ifdef CONFIG_STM32H7_I2C1
+#ifdef CONFIG_STM32_I2C1
   local_ret = stm32_i2c_register(1);
   if (local_ret < 0)
     {
@@ -1204,7 +1260,7 @@ static int nucleo_i2c_tools_initialize(void)
     }
 #endif
 
-#ifdef CONFIG_STM32H7_I2C2
+#ifdef CONFIG_STM32_I2C2
   local_ret = stm32_i2c_register(2);
   if (local_ret < 0 && ret == OK)
     {
@@ -1212,7 +1268,7 @@ static int nucleo_i2c_tools_initialize(void)
     }
 #endif
 
-#ifdef CONFIG_STM32H7_I2C3
+#ifdef CONFIG_STM32_I2C3
   local_ret = stm32_i2c_register(3);
   if (local_ret < 0 && ret == OK)
     {
@@ -1220,7 +1276,7 @@ static int nucleo_i2c_tools_initialize(void)
     }
 #endif
 
-#ifdef CONFIG_STM32H7_I2C4
+#ifdef CONFIG_STM32_I2C4
   local_ret = stm32_i2c_register(4);
   if (local_ret < 0 && ret == OK)
     {
@@ -1253,40 +1309,40 @@ static int nucleo_capture_initialize(void)
 
   struct cap_lowerhalf_s *lower[] =
     {
-#if defined(CONFIG_STM32H7_TIM1_CAP)
+#if defined(CONFIG_STM32_TIM1_CAP)
       stm32_cap_initialize(1),
 #endif
-#if defined(CONFIG_STM32H7_TIM2_CAP)
+#if defined(CONFIG_STM32_TIM2_CAP)
       stm32_cap_initialize(2),
 #endif
-#if defined(CONFIG_STM32H7_TIM3_CAP)
+#if defined(CONFIG_STM32_TIM3_CAP)
       stm32_cap_initialize(3),
 #endif
-#if defined(CONFIG_STM32H7_TIM4_CAP)
+#if defined(CONFIG_STM32_TIM4_CAP)
       stm32_cap_initialize(4),
 #endif
-#if defined(CONFIG_STM32H7_TIM5_CAP)
+#if defined(CONFIG_STM32_TIM5_CAP)
       stm32_cap_initialize(5),
 #endif
-#if defined(CONFIG_STM32H7_TIM8_CAP)
+#if defined(CONFIG_STM32_TIM8_CAP)
       stm32_cap_initialize(8),
 #endif
-#if defined(CONFIG_STM32H7_TIM12_CAP)
+#if defined(CONFIG_STM32_TIM12_CAP)
       stm32_cap_initialize(12),
 #endif
-#if defined(CONFIG_STM32H7_TIM13_CAP)
+#if defined(CONFIG_STM32_TIM13_CAP)
       stm32_cap_initialize(13),
 #endif
-#if defined(CONFIG_STM32H7_TIM14_CAP)
+#if defined(CONFIG_STM32_TIM14_CAP)
       stm32_cap_initialize(14),
 #endif
-#if defined(CONFIG_STM32H7_TIM15_CAP)
+#if defined(CONFIG_STM32_TIM15_CAP)
       stm32_cap_initialize(15),
 #endif
-#if defined(CONFIG_STM32H7_TIM16_CAP)
+#if defined(CONFIG_STM32_TIM16_CAP)
       stm32_cap_initialize(16),
 #endif
-#if defined(CONFIG_STM32H7_TIM17_CAP)
+#if defined(CONFIG_STM32_TIM17_CAP)
       stm32_cap_initialize(17),
 #endif
     };

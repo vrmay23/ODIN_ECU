@@ -31,8 +31,9 @@
 #include <nuttx/kmalloc.h>
 #include <nuttx/list.h>
 #include <nuttx/mutex.h>
+#include <nuttx/spinlock.h>
 
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -47,12 +48,12 @@
  * Private Data
  ****************************************************************************/
 
-static rmutex_t g_clk_list_lock = NXRMUTEX_INITIALIZER;
-
-static struct list_node g_clk_root_list
-                            = LIST_INITIAL_VALUE(g_clk_root_list);
-static struct list_node g_clk_orphan_list
-                            = LIST_INITIAL_VALUE(g_clk_orphan_list);
+static rspinlock_t g_clk_lock = RSPINLOCK_INITIALIZER;
+static rmutex_t g_clk_list_lock      = NXRMUTEX_INITIALIZER;
+static
+struct list_node g_clk_root_list     = LIST_INITIAL_VALUE(g_clk_root_list);
+static
+struct list_node g_clk_orphan_list   = LIST_INITIAL_VALUE(g_clk_orphan_list);
 
 /****************************************************************************
  * Private Function Prototypes
@@ -141,7 +142,7 @@ static int clk_procfs_open(FAR struct file *filep, FAR const char *relpath,
 {
   FAR struct procfs_file_s *priv;
 
-  if ((oflags & O_WRONLY) != 0 || (oflags & O_RDONLY) == 0)
+  if ((oflags & O_ACCMODE) != O_RDONLY)
     {
       return -EACCES;
     }
@@ -327,12 +328,12 @@ static irqstate_t clk_list_lock(void)
       nxrmutex_lock(&g_clk_list_lock);
     }
 
-  return enter_critical_section();
+  return rspin_lock_irqsave_nopreempt(&g_clk_lock);
 }
 
 static void clk_list_unlock(irqstate_t flags)
 {
-  leave_critical_section(flags);
+  rspin_unlock_irqrestore_nopreempt(&g_clk_lock, flags);
 
   if (!up_interrupt_context() && !sched_idletask())
     {

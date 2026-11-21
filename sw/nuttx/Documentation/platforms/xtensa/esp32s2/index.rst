@@ -141,6 +141,12 @@ where:
 * ``ESPTOOL_BINDIR=./`` is the path of the externally-built 2nd stage bootloader and the partition table (if applicable): when built using the ``make bootloader``, these files are placed into ``nuttx`` folder.
 * ``ESPTOOL_BAUD`` is able to change the flash baud rate if desired.
 
+To create and flash with UF2 (USB Flashing Format) binary, ``UF2=1`` option needs to be set during build phase
+(e.g ``make UF2=1 -j8``). This flag will create UF2 format file addition to binary. This output can be used to
+flash the device with `ESP USB Bridge <https://github.com/espressif/esp-usb-bridge>`__.
+To flash using ESP USB Bridge, either drag and drop the generated UF2 file onto the flasher's
+mass storage device, or use the ``UF2=1`` flag during flashing (e.g. ``make flash ESPTOOL_PORT=<port> ESPTOOL_BINDIR=./ UF2=1``)
+
 Flashing NSH Example
 --------------------
 
@@ -212,14 +218,14 @@ MTCK / GPIO39 TCK
 MTMS / GPIO42 TMS
 ============= ===========
 
-Some boards, like :ref:`ESP32-S2-Kaluga-1 Kit v1.3 <platforms/xtensa/esp32s2/boards/esp32s2-kaluga-1/index:ESP32-S2-Kaluga-1 Kit v1.3>` have a built-in JTAG debugger.
+Some boards, like :ref:`ESP32-S2-Kaluga-1 Kit v1.3 <platforms/xtensa/esp32s2/boards/esp32s2-kaluga-1/index:Espressif ESP32-S2-Kaluga-1>` have a built-in JTAG debugger.
 
 Other boards that don't have any built-in JTAG debugger can be debugged using an external JTAG debugger being connected
 directly to the ESP32-S2 JTAG pins.
 
 .. note:: One must configure the USB drivers to enable JTAG communication. Please check
   `Configure USB Drivers <https://docs.espressif.com/projects/esp-idf/en/release-v5.1/esp32s2/api-guides/jtag-debugging/configure-ft2232h-jtag.html?highlight=udev#configure-usb-drivers>`_
-  for configuring the JTAG adapter of the :ref:`ESP32-S2-Kaluga-1 <platforms/xtensa/esp32s2/boards/esp32s2-kaluga-1/index:ESP32-S2-Kaluga-1 Kit v1.3>` board
+  for configuring the JTAG adapter of the :ref:`ESP32-S2-Kaluga-1 <platforms/xtensa/esp32s2/boards/esp32s2-kaluga-1/index:Espressif ESP32-S2-Kaluga-1>` board
   and other FT2232-based JTAG adapters.
 
 OpenOCD can then be used::
@@ -376,7 +382,7 @@ The following list indicates the state of peripherals' support in NuttX:
 Peripheral Support NOTES
 ========== ======= =====
 ADC          Yes   Oneshot
-AES          No
+AES          Yes
 CAN/TWAI     Yes
 DAC          No
 DMA          Yes
@@ -523,7 +529,7 @@ Linker Segments
 ESP32-S2 has 4 generic timers of 64 bits (2 from Group 0 and 2 from Group 1).
 They're accessible as character drivers, the configuration along with a
 guidance on how to run the example and the description of the application level
-interface can be found in the :doc:`timer documentation </components/drivers/character/timers/timer>`.
+interface can be found in the :doc:`timer documentation </os/drivers/character/timers/timer>`.
 
 Watchdog Timers
 ===============
@@ -532,7 +538,7 @@ ESP32-S2 has 3 WDTs. 2 MWDTs from the Timers Module and 1 RWDT from the RTC Modu
 (Currently not supported yet). They're accessible as character drivers,
 The configuration along with a guidance on how to run the example and the description
 of the application level interface can be found in the
-:doc:`watchdog documentation </components/drivers/character/timers/watchdog>`.
+:doc:`watchdog documentation </os/drivers/character/timers/watchdog>`.
 
 I2S
 ===
@@ -1060,7 +1066,7 @@ adds every source and header file into project and builds it.
 
 To sum up, here is an example. ``ulp_example/ulp (../ulp_example/ulp)`` folder selected as example
 to create a subfolder for ULP but folder that includes ULP source code can be anywhere. For more information about
-custom apps, please follow NuttX `Custom Apps How-to <https://nuttx.apache.org/docs/latest/guides/customapps.html#custom-apps-how-to>`__ guide,
+custom apps, please follow NuttX `Custom Apps How-to <https://nuttx.apache.org/docs/latest/guides/build/customapps.html#custom-apps-how-to>`__ guide,
 this example will demonstrate how to add ULP code into a custom application:
 
 - Tree view:

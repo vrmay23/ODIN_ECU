@@ -36,7 +36,7 @@
 #include "../../nucleo-h753zi.h"
 #include <nuttx/spi/spi_transfer.h>
 
-#ifdef CONFIG_STM32H7_SPI
+#ifdef CONFIG_STM32_SPI
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -74,42 +74,42 @@ struct spi_dc_device_s
 
 /* CS device registrations for each SPI bus */
 
-#ifdef CONFIG_STM32H7_SPI1
+#ifdef CONFIG_STM32_SPI1
 static struct spi_cs_device_s g_spi1_cs_devices[MAX_CS_DEVICES_PER_SPI];
 #ifdef CONFIG_SPI_CMDDATA
 static struct spi_dc_device_s g_spi1_dc_devices[MAX_CS_DEVICES_PER_SPI];
 #endif
 #endif
 
-#ifdef CONFIG_STM32H7_SPI2
+#ifdef CONFIG_STM32_SPI2
 static struct spi_cs_device_s g_spi2_cs_devices[MAX_CS_DEVICES_PER_SPI];
 #ifdef CONFIG_SPI_CMDDATA
 static struct spi_dc_device_s g_spi2_dc_devices[MAX_CS_DEVICES_PER_SPI];
 #endif
 #endif
 
-#ifdef CONFIG_STM32H7_SPI3
+#ifdef CONFIG_STM32_SPI3
 static struct spi_cs_device_s g_spi3_cs_devices[MAX_CS_DEVICES_PER_SPI];
 #ifdef CONFIG_SPI_CMDDATA
 static struct spi_dc_device_s g_spi3_dc_devices[MAX_CS_DEVICES_PER_SPI];
 #endif
 #endif
 
-#ifdef CONFIG_STM32H7_SPI4
+#ifdef CONFIG_STM32_SPI4
 static struct spi_cs_device_s g_spi4_cs_devices[MAX_CS_DEVICES_PER_SPI];
 #ifdef CONFIG_SPI_CMDDATA
 static struct spi_dc_device_s g_spi4_dc_devices[MAX_CS_DEVICES_PER_SPI];
 #endif
 #endif
 
-#ifdef CONFIG_STM32H7_SPI5
+#ifdef CONFIG_STM32_SPI5
 static struct spi_cs_device_s g_spi5_cs_devices[MAX_CS_DEVICES_PER_SPI];
 #ifdef CONFIG_SPI_CMDDATA
 static struct spi_dc_device_s g_spi5_dc_devices[MAX_CS_DEVICES_PER_SPI];
 #endif
 #endif
 
-#ifdef CONFIG_STM32H7_SPI6
+#ifdef CONFIG_STM32_SPI6
 static struct spi_cs_device_s g_spi6_cs_devices[MAX_CS_DEVICES_PER_SPI];
 #ifdef CONFIG_SPI_CMDDATA
 static struct spi_dc_device_s g_spi6_dc_devices[MAX_CS_DEVICES_PER_SPI];
@@ -276,27 +276,27 @@ static struct spi_cs_device_s *get_cs_devices_array(int spi_bus)
 {
   switch (spi_bus)
     {
-#ifdef CONFIG_STM32H7_SPI1
+#ifdef CONFIG_STM32_SPI1
       case 1:
         return g_spi1_cs_devices;
 #endif
-#ifdef CONFIG_STM32H7_SPI2
+#ifdef CONFIG_STM32_SPI2
       case 2:
         return g_spi2_cs_devices;
 #endif
-#ifdef CONFIG_STM32H7_SPI3
+#ifdef CONFIG_STM32_SPI3
       case 3:
         return g_spi3_cs_devices;
 #endif
-#ifdef CONFIG_STM32H7_SPI4
+#ifdef CONFIG_STM32_SPI4
       case 4:
         return g_spi4_cs_devices;
 #endif
-#ifdef CONFIG_STM32H7_SPI5
+#ifdef CONFIG_STM32_SPI5
       case 5:
         return g_spi5_cs_devices;
 #endif
-#ifdef CONFIG_STM32H7_SPI6
+#ifdef CONFIG_STM32_SPI6
       case 6:
         return g_spi6_cs_devices;
 #endif
@@ -324,27 +324,27 @@ static struct spi_dc_device_s *get_dc_devices_array(int spi_bus)
 {
   switch (spi_bus)
     {
-#ifdef CONFIG_STM32H7_SPI1
+#ifdef CONFIG_STM32_SPI1
       case 1:
         return g_spi1_dc_devices;
 #endif
-#ifdef CONFIG_STM32H7_SPI2
+#ifdef CONFIG_STM32_SPI2
       case 2:
         return g_spi2_dc_devices;
 #endif
-#ifdef CONFIG_STM32H7_SPI3
+#ifdef CONFIG_STM32_SPI3
       case 3:
         return g_spi3_dc_devices;
 #endif
-#ifdef CONFIG_STM32H7_SPI4
+#ifdef CONFIG_STM32_SPI4
       case 4:
         return g_spi4_dc_devices;
 #endif
-#ifdef CONFIG_STM32H7_SPI5
+#ifdef CONFIG_STM32_SPI5
       case 5:
         return g_spi5_dc_devices;
 #endif
-#ifdef CONFIG_STM32H7_SPI6
+#ifdef CONFIG_STM32_SPI6
       case 6:
         return g_spi6_dc_devices;
 #endif
@@ -526,7 +526,7 @@ int stm32_spi_initialize(void)
 {
   spiinfo("stm32_spi_initialize: Initializing SPI interfaces\n");
 
-#ifdef CONFIG_STM32H7_SPI1
+#ifdef CONFIG_STM32_SPI1
   memset(g_spi1_cs_devices, 0, sizeof(g_spi1_cs_devices));
 #ifdef CONFIG_SPI_CMDDATA
   memset(g_spi1_dc_devices, 0, sizeof(g_spi1_dc_devices));
@@ -534,7 +534,7 @@ int stm32_spi_initialize(void)
   spiinfo("SPI1 CS/DC registry initialized\n");
 #endif
 
-#ifdef CONFIG_STM32H7_SPI2
+#ifdef CONFIG_STM32_SPI2
   memset(g_spi2_cs_devices, 0, sizeof(g_spi2_cs_devices));
 #ifdef CONFIG_SPI_CMDDATA
   memset(g_spi2_dc_devices, 0, sizeof(g_spi2_dc_devices));
@@ -542,7 +542,7 @@ int stm32_spi_initialize(void)
   spiinfo("SPI2 CS/DC registry initialized\n");
 #endif
 
-#ifdef CONFIG_STM32H7_SPI3
+#ifdef CONFIG_STM32_SPI3
   memset(g_spi3_cs_devices, 0, sizeof(g_spi3_cs_devices));
 #ifdef CONFIG_SPI_CMDDATA
   memset(g_spi3_dc_devices, 0, sizeof(g_spi3_dc_devices));
@@ -550,7 +550,7 @@ int stm32_spi_initialize(void)
   spiinfo("SPI3 CS/DC registry initialized\n");
 #endif
 
-#ifdef CONFIG_STM32H7_SPI4
+#ifdef CONFIG_STM32_SPI4
   memset(g_spi4_cs_devices, 0, sizeof(g_spi4_cs_devices));
 #ifdef CONFIG_SPI_CMDDATA
   memset(g_spi4_dc_devices, 0, sizeof(g_spi4_dc_devices));
@@ -558,7 +558,7 @@ int stm32_spi_initialize(void)
   spiinfo("SPI4 CS/DC registry initialized\n");
 #endif
 
-#ifdef CONFIG_STM32H7_SPI5
+#ifdef CONFIG_STM32_SPI5
   memset(g_spi5_cs_devices, 0, sizeof(g_spi5_cs_devices));
 #ifdef CONFIG_SPI_CMDDATA
   memset(g_spi5_dc_devices, 0, sizeof(g_spi5_dc_devices));
@@ -566,7 +566,7 @@ int stm32_spi_initialize(void)
   spiinfo("SPI5 CS/DC registry initialized\n");
 #endif
 
-#ifdef CONFIG_STM32H7_SPI6
+#ifdef CONFIG_STM32_SPI6
   memset(g_spi6_cs_devices, 0, sizeof(g_spi6_cs_devices));
 #ifdef CONFIG_SPI_CMDDATA
   memset(g_spi6_dc_devices, 0, sizeof(g_spi6_dc_devices));
@@ -764,7 +764,7 @@ int stm32_spidev_register_all(void)
 {
   int ret = OK;
 
-#ifdef CONFIG_STM32H7_SPI1
+#ifdef CONFIG_STM32_SPI1
   FAR struct spi_dev_s *spi1;
 
   spi1 = stm32_spibus_initialize(1);
@@ -782,7 +782,7 @@ int stm32_spidev_register_all(void)
     }
 #endif
 
-#ifdef CONFIG_STM32H7_SPI2
+#ifdef CONFIG_STM32_SPI2
   FAR struct spi_dev_s *spi2;
 
   spi2 = stm32_spibus_initialize(2);
@@ -800,7 +800,7 @@ int stm32_spidev_register_all(void)
     }
 #endif
 
-#ifdef CONFIG_STM32H7_SPI3
+#ifdef CONFIG_STM32_SPI3
   FAR struct spi_dev_s *spi3;
 
   spi3 = stm32_spibus_initialize(3);
@@ -818,7 +818,7 @@ int stm32_spidev_register_all(void)
     }
 #endif
 
-#ifdef CONFIG_STM32H7_SPI4
+#ifdef CONFIG_STM32_SPI4
   FAR struct spi_dev_s *spi4;
 
   spi4 = stm32_spibus_initialize(4);
@@ -836,7 +836,7 @@ int stm32_spidev_register_all(void)
     }
 #endif
 
-#ifdef CONFIG_STM32H7_SPI5
+#ifdef CONFIG_STM32_SPI5
   FAR struct spi_dev_s *spi5;
 
   spi5 = stm32_spibus_initialize(5);
@@ -854,7 +854,7 @@ int stm32_spidev_register_all(void)
     }
 #endif
 
-#ifdef CONFIG_STM32H7_SPI6
+#ifdef CONFIG_STM32_SPI6
   FAR struct spi_dev_s *spi6;
 
   spi6 = stm32_spibus_initialize(6);
@@ -884,7 +884,7 @@ int stm32_spidev_register_all(void)
  *
  ****************************************************************************/
 
-#ifdef CONFIG_STM32H7_SPI1
+#ifdef CONFIG_STM32_SPI1
 void stm32_spi1select(FAR struct spi_dev_s *dev, uint32_t devid,
                       bool selected)
 {
@@ -909,7 +909,7 @@ int stm32_spi1cmddata(FAR struct spi_dev_s *dev, uint32_t devid, bool cmd)
 #endif
 #endif
 
-#ifdef CONFIG_STM32H7_SPI2
+#ifdef CONFIG_STM32_SPI2
 void stm32_spi2select(FAR struct spi_dev_s *dev, uint32_t devid,
                       bool selected)
 {
@@ -934,7 +934,7 @@ int stm32_spi2cmddata(FAR struct spi_dev_s *dev, uint32_t devid, bool cmd)
 #endif
 #endif
 
-#ifdef CONFIG_STM32H7_SPI3
+#ifdef CONFIG_STM32_SPI3
 void stm32_spi3select(FAR struct spi_dev_s *dev, uint32_t devid,
                       bool selected)
 {
@@ -959,7 +959,7 @@ int stm32_spi3cmddata(FAR struct spi_dev_s *dev, uint32_t devid, bool cmd)
 #endif
 #endif
 
-#ifdef CONFIG_STM32H7_SPI4
+#ifdef CONFIG_STM32_SPI4
 void stm32_spi4select(FAR struct spi_dev_s *dev, uint32_t devid,
                       bool selected)
 {
@@ -984,7 +984,7 @@ int stm32_spi4cmddata(FAR struct spi_dev_s *dev, uint32_t devid, bool cmd)
 #endif
 #endif
 
-#ifdef CONFIG_STM32H7_SPI5
+#ifdef CONFIG_STM32_SPI5
 void stm32_spi5select(FAR struct spi_dev_s *dev, uint32_t devid,
                       bool selected)
 {
@@ -1009,7 +1009,7 @@ int stm32_spi5cmddata(FAR struct spi_dev_s *dev, uint32_t devid, bool cmd)
 #endif
 #endif
 
-#ifdef CONFIG_STM32H7_SPI6
+#ifdef CONFIG_STM32_SPI6
 void stm32_spi6select(FAR struct spi_dev_s *dev, uint32_t devid,
                       bool selected)
 {
@@ -1034,4 +1034,4 @@ int stm32_spi6cmddata(FAR struct spi_dev_s *dev, uint32_t devid, bool cmd)
 #endif
 #endif
 
-#endif /* CONFIG_STM32H7_SPI */
+#endif /* CONFIG_STM32_SPI */

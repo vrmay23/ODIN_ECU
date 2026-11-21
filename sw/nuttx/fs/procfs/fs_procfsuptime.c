@@ -38,7 +38,7 @@
 #include <fcntl.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/clock.h>
 #include <nuttx/kmalloc.h>
@@ -138,7 +138,7 @@ static int uptime_open(FAR struct file *filep, FAR const char *relpath,
    * REVISIT:  Write-able proc files could be quite useful.
    */
 
-  if ((oflags & O_WRONLY) != 0 || (oflags & O_RDONLY) == 0)
+  if ((oflags & O_ACCMODE) != O_RDONLY)
     {
       ferr("ERROR: Only O_RDONLY supported\n");
       return -EACCES;
@@ -191,18 +191,9 @@ static ssize_t uptime_read(FAR struct file *filep, FAR char *buffer,
   off_t offset;
   ssize_t ret;
   clock_t ticktime;
-
-#if defined(CONFIG_HAVE_DOUBLE) && defined(CONFIG_LIBC_FLOATINGPOINT)
-  double now;
-#else
-#  if defined(CONFIG_SYSTEM_TIME64)
   uint64_t sec;
-#  else
-  uint32_t sec;
-#  endif
   unsigned int remainder;
   unsigned int csec;
-#endif
 
   finfo("buffer=%p buflen=%d\n", buffer, (int)buflen);
 
@@ -222,21 +213,13 @@ static ssize_t uptime_read(FAR struct file *filep, FAR char *buffer,
     {
       /* System time */
 
-      ticktime = clock_systime_ticks() - INITIAL_SYSTEM_TIMER_TICKS;
+      ticktime = clock_systime_ticks();
 
-#if defined(CONFIG_HAVE_DOUBLE) && defined(CONFIG_LIBC_FLOATINGPOINT)
-      /* Convert the up time to a seconds + hundredths of seconds string */
-
-      now       = (double)ticktime / (double)CLOCKS_PER_SEC;
-      linesize  = procfs_snprintf(attr->line, UPTIME_LINELEN,
-                                  "%10.2f\n", now);
-
-#else
       /* Convert the system up time to seconds + hundredths of seconds */
 
-      sec       = ticktime / CLOCKS_PER_SEC;
-      remainder = (unsigned int)(ticktime % CLOCKS_PER_SEC);
-      csec      = (100 * remainder + (CLOCKS_PER_SEC / 2)) / CLOCKS_PER_SEC;
+      sec       = ticktime / CLK_TCK;
+      remainder = (unsigned int)(ticktime % CLK_TCK);
+      csec      = (100 * remainder + (CLK_TCK / 2)) / CLK_TCK;
 
       /* Make sure that rounding did not force the hundredths of
        * a second above 99
@@ -250,15 +233,9 @@ static ssize_t uptime_read(FAR struct file *filep, FAR char *buffer,
 
       /* Convert the seconds + hundredths of seconds to a string */
 
-#ifdef CONFIG_SYSTEM_TIME64
       linesize = procfs_snprintf(attr->line, UPTIME_LINELEN,
                                  "%7" PRIu64 ".%02u\n", sec, csec);
-#else
-      linesize = procfs_snprintf(attr->line, UPTIME_LINELEN,
-                                 "%7" PRIu32 ".%02u\n", sec, csec);
-#endif
 
-#endif
       /* Save the linesize in case we are re-entered with f_pos > 0 */
 
       attr->linesize = linesize;

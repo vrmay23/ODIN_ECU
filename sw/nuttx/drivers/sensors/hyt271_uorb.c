@@ -28,7 +28,7 @@
 
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -60,9 +60,6 @@
 #define HYT271_HUMIRAWDATA(x) (HYT271_HUMIDATA_SHIFT(x) & HYT271_HUMIDATA_MASK)
 #define HYT271_HUMIRAWEQUAL(x, y) \
   (HYT271_HUMIRAWDATA(x) == HYT271_HUMIRAWDATA(y))
-
-#define HYT271_TEMPDATA(x) (HYT271_TEMPRAWDATA(x) * 165.0 / 16383.0 - 40.0)
-#define HYT271_HUMIDATA(x) (HYT271_HUMIRAWDATA(x) * 100.0 / 16383.0)
 
 #define HYT271_SENSOR_HUMI    0
 #define HYT271_SENSOR_TEMP    1
@@ -159,8 +156,12 @@ static const struct sensor_ops_s g_hyt271_ops =
 static void hyt271_humi_from_rawdata(FAR struct hyt271_sensor_data_s *data,
                                      FAR struct sensor_humi *humi)
 {
-  humi->timestamp   = data->timestamp;
-  humi->humidity    = HYT271_HUMIDATA(data->data);
+  /* hum = HUM_RAW * (100 / 16383) */
+
+  humi->timestamp = data->timestamp;
+  humi->humidity  = sensor_data_mul(
+    sensor_data_itof(HYT271_HUMIRAWDATA(data->data)),
+    sensor_data_ftof(100.0f / 16383.0f));
 }
 
 /****************************************************************************
@@ -177,8 +178,14 @@ static void hyt271_humi_from_rawdata(FAR struct hyt271_sensor_data_s *data,
 static void hyt271_temp_from_rawdata(FAR struct hyt271_sensor_data_s *data,
                                      FAR struct sensor_temp *temp)
 {
+  /* temp = TEMP_RAW * (165 / 16383) - 40 */
+
   temp->timestamp   = data->timestamp;
-  temp->temperature = HYT271_TEMPDATA(data->data);
+  temp->temperature = sensor_data_subi(
+    sensor_data_mul(
+      sensor_data_itof(HYT271_TEMPRAWDATA(data->data)),
+      sensor_data_ftof(165.0f / 16383.0f)),
+    40);
 }
 
 /****************************************************************************
@@ -652,16 +659,18 @@ static int hyt271_fetch(FAR struct sensor_lowerhalf_s *lower,
     {
       case SENSOR_TYPE_AMBIENT_TEMPERATURE:
         {
-            struct sensor_temp temp;
-            hyt271_temp_from_rawdata(&data, &temp);
-            memcpy(buffer, &temp, sizeof(temp));
+          struct sensor_temp temp;
+
+          hyt271_temp_from_rawdata(&data, &temp);
+          memcpy(buffer, &temp, sizeof(temp));
         }
         break;
       case SENSOR_TYPE_RELATIVE_HUMIDITY:
         {
-            struct sensor_humi humi;
-            hyt271_humi_from_rawdata(&data, &humi);
-            memcpy(buffer, &humi, sizeof(humi));
+          struct sensor_humi humi;
+
+          hyt271_humi_from_rawdata(&data, &humi);
+          memcpy(buffer, &humi, sizeof(humi));
         }
         break;
       default:
@@ -695,6 +704,7 @@ static int hyt271_control(FAR struct sensor_lowerhalf_s *lower,
       case SNIOC_READADDR:
         {
           FAR uint8_t *ptr = (FAR uint8_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
           *ptr = priv->dev->addr;
           sninfo("readaddr: %02x\n", *ptr);
@@ -707,6 +717,7 @@ static int hyt271_control(FAR struct sensor_lowerhalf_s *lower,
       case SNIOC_CHANGEADDR:
         {
           uint8_t addr = arg;
+
           ret = hyt271_change_addr(priv->dev, addr);
           sninfo("changeaddr: %02x\n", addr);
         }
@@ -776,6 +787,7 @@ static int hyt271_set_interval(FAR struct sensor_lowerhalf_s *lower,
                                FAR uint32_t *period_us)
 {
   FAR struct hyt271_sensor_s *priv = (FAR struct hyt271_sensor_s *)lower;
+
   priv->dev->interval = *period_us;
   return OK;
 }
@@ -831,6 +843,7 @@ static int hyt271_thread(int argc, char** argv)
               !HYT271_HUMIRAWEQUAL(orawdata, data.data)))
             {
               struct sensor_humi humi;
+
               hyt271_humi_from_rawdata(&data, &humi);
               hsensor->lower.push_event(hsensor->lower.priv, &humi,
                                         sizeof(struct sensor_humi));
@@ -840,6 +853,7 @@ static int hyt271_thread(int argc, char** argv)
               !HYT271_TEMPRAWEQUAL(orawdata, data.data)))
             {
               struct sensor_temp temp;
+
               hyt271_temp_from_rawdata(&data, &temp);
               tsensor->lower.push_event(tsensor->lower.priv, &temp,
                                         sizeof(struct sensor_temp));

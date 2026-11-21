@@ -35,6 +35,7 @@
 #include <sys/param.h>
 
 #include <nuttx/arch.h>
+#include <nuttx/fs/fs.h>
 #include <nuttx/irq.h>
 #include <nuttx/net/snoop.h>
 
@@ -47,7 +48,7 @@
 
 /* microseconds since midnight, January 1st, 0 AD nominal Gregorian. */
 
-#define SNOOP_EPOCH_USEC(tv) (((tv).tv_sec - 0x386d4380ll) * 1000000ll \
+#define SNOOP_EPOCH_USEC(tv) (((tv).tv_sec - 0x386d4380) * 1000000 \
                               + (tv).tv_usec + 0x00e03ab44a676000ll)
 
 /****************************************************************************
@@ -146,7 +147,7 @@ begin_packed_struct struct snoop_packet_header_s
   {
     uint32_t flags;     /* Packet Flags: 1 hci cmd , eg: btsnoop */
     uint32_t rec_len;   /* length of record */
-  };
+  } u1;
   uint32_t cum_drops;   /* cumulative number of dropped packets */
   union
   {
@@ -156,7 +157,7 @@ begin_packed_struct struct snoop_packet_header_s
       uint32_t ts_sec;  /* timestamp seconds */
       uint32_t ts_usec; /* timestamp microseconds */
     } ts;
-  };
+  } u2;
 } end_packed_struct;
 
 /****************************************************************************
@@ -185,8 +186,8 @@ static void snoop_fill_packet_header(FAR struct snoop_s *snoop,
       case SNOOP_DATALINK_HCI_BSCP:
       case SNOOP_DATALINK_HCI_SERIAL:
         gettimeofday(&tv, NULL);
-        header->ts_usec = htobe64(SNOOP_EPOCH_USEC(tv));
-        header->flags = htobe32(flags);
+        header->u2.ts_usec = htobe64(SNOOP_EPOCH_USEC(tv));
+        header->u1.flags = htobe32(flags);
         break;
 
       case SNOOP_DATALINK_TYPE_TOKENBUS:
@@ -199,9 +200,9 @@ static void snoop_fill_packet_header(FAR struct snoop_s *snoop,
       case SNOOP_DATALINK_TYPE_FDDI:
       case SNOOP_DATALINK_TYPE_OTHER:
         gettimeofday(&tv, NULL);
-        header->ts.ts_sec = htobe32(tv.tv_sec);
-        header->ts.ts_usec = htobe32(tv.tv_usec);
-        header->rec_len = htobe32(flags);
+        header->u2.ts.ts_sec = htobe32(tv.tv_sec);
+        header->u2.ts.ts_usec = htobe32(tv.tv_usec);
+        header->u1.rec_len = htobe32(flags);
         break;
 
       default:
@@ -223,25 +224,34 @@ static void snoop_fill_packet_header(FAR struct snoop_s *snoop,
 
 static int snoop_flush(FAR struct snoop_s *snoop)
 {
+  irqstate_t flags;
+  size_t len;
   ssize_t ret;
 
-  if (snoop->next == 0)
+  flags = spin_lock_irqsave(&snoop->lock);
+  len = snoop->next;
+  spin_unlock_irqrestore(&snoop->lock, flags);
+
+  if (len == 0)
     {
       return 0;
     }
 
   do
     {
-      ret = file_write(&snoop->filep, snoop->buf, snoop->next);
+      ret = file_write(&snoop->filep, snoop->buf, len);
       if (ret < 0)
         {
           break;
         }
 
+      flags = spin_lock_irqsave(&snoop->lock);
       snoop->next -= ret;
       memmove(snoop->buf, snoop->buf + ret, snoop->next);
+      len = snoop->next;
+      spin_unlock_irqrestore(&snoop->lock, flags);
     }
-  while (snoop->next > 0);
+  while (len > 0);
 
 #ifndef CONFIG_DISABLE_MOUNTPOINT
   if (snoop->autosync)
@@ -263,14 +273,11 @@ static int snoop_flush(FAR struct snoop_s *snoop)
 
 static int snoop_flush_lock(FAR struct snoop_s *snoop)
 {
-  irqstate_t flags;
   int ret;
 
-  flags = enter_critical_section();
   nxmutex_lock(&snoop->mutex);
   ret = snoop_flush(snoop);
   nxmutex_unlock(&snoop->mutex);
-  leave_critical_section(flags);
 
   return ret;
 }
@@ -385,6 +392,7 @@ int snoop_open(FAR struct snoop_s *snoop, FAR const char *filename,
     }
 
   nxmutex_init(&snoop->mutex);
+  spin_lock_init(&snoop->lock);
   return OK;
 
 error:
@@ -426,12 +434,13 @@ int snoop_dump(FAR struct snoop_s *snoop, FAR const void *buf,
 
   snoop_fill_packet_header(snoop, nbytes, drops, flags, &header);
 
-  irqflags = enter_critical_section();
   if (up_interrupt_context())
     {
+      irqflags = spin_lock_irqsave(&snoop->lock);
       if (sizeof(snoop->buf) - snoop->next <
           nbytes + sizeof(struct snoop_packet_header_s))
         {
+          spin_unlock_irqrestore(&snoop->lock, irqflags);
           ret = -ENOMEM;
           goto out_leave;
         }
@@ -440,6 +449,7 @@ int snoop_dump(FAR struct snoop_s *snoop, FAR const void *buf,
       snoop->next += sizeof(header);
       memcpy(snoop->buf + snoop->next, buf, nbytes);
       snoop->next += nbytes;
+      spin_unlock_irqrestore(&snoop->lock, irqflags);
 
       if (work_available(&snoop->work))
         {
@@ -483,7 +493,6 @@ int snoop_dump(FAR struct snoop_s *snoop, FAR const void *buf,
 out_unlock:
   nxmutex_unlock(&snoop->mutex);
 out_leave:
-  leave_critical_section(irqflags);
   return ret;
 }
 

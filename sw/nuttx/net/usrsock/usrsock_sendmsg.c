@@ -27,14 +27,16 @@
 #include <nuttx/config.h>
 #if defined(CONFIG_NET) && defined(CONFIG_NET_USRSOCK)
 
-#include <stdint.h>
-#include <string.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <limits.h>
+#include <stdint.h>
+#include <string.h>
+#include <nuttx/debug.h>
 
 #include <arch/irq.h>
 
+#include <sys/param.h>
 #include <sys/socket.h>
 #include <nuttx/net/net.h>
 #include <nuttx/net/usrsock.h>
@@ -136,18 +138,19 @@ static uint32_t sendto_event(FAR struct net_driver_s *dev,
  ****************************************************************************/
 
 static int do_sendto_request(FAR struct usrsock_conn_s *conn,
-                             FAR struct msghdr *msg, int flags)
+                             FAR const struct msghdr *msg, int flags)
 {
   struct usrsock_request_sendto_s req =
   {
   };
 
   struct iovec bufs[2 + msg->msg_iovlen];
+  socklen_t msg_namelen = msg->msg_namelen;
   int i;
 
-  if (msg->msg_namelen > UINT16_MAX)
+  if (msg_namelen > UINT16_MAX)
     {
-      msg->msg_namelen = UINT16_MAX;
+      msg_namelen = UINT16_MAX;
     }
 
   /* Prepare request for daemon to read. */
@@ -155,22 +158,26 @@ static int do_sendto_request(FAR struct usrsock_conn_s *conn,
   req.head.reqid = USRSOCK_REQUEST_SENDTO;
   req.usockid = conn->usockid;
   req.flags = flags;
-  req.addrlen = msg->msg_namelen;
+  req.addrlen = msg_namelen;
 
   for (i = 0; i < msg->msg_iovlen; i++)
     {
-      req.buflen += msg->msg_iov[i].iov_len;
-    }
+      /* The sum of the iov_len values must fit in ssize_t and uint32_t */
 
-  if (req.buflen > UINT32_MAX)
-    {
-      req.buflen = UINT32_MAX;
+      if (msg->msg_iov[i].iov_len >
+          MIN(SSIZE_MAX, UINT32_MAX) - req.buflen)
+        {
+          nwarn("WARNING: The sum of the iov_len values is too large\n");
+          return -EINVAL;
+        }
+
+      req.buflen += msg->msg_iov[i].iov_len;
     }
 
   bufs[0].iov_base = (FAR void *)&req;
   bufs[0].iov_len  = sizeof(req);
   bufs[1].iov_base = msg->msg_name;
-  bufs[1].iov_len  = msg->msg_namelen;
+  bufs[1].iov_len  = msg_namelen;
 
   memcpy(&bufs[2], msg->msg_iov, sizeof(struct iovec) * msg->msg_iovlen);
 
@@ -202,7 +209,7 @@ static int do_sendto_request(FAR struct usrsock_conn_s *conn,
  ****************************************************************************/
 
 ssize_t usrsock_sendmsg(FAR struct socket *psock,
-                        FAR struct msghdr *msg, int flags)
+                        FAR const struct msghdr *msg, int flags)
 {
   FAR struct usrsock_conn_s *conn = psock->s_conn;
   struct usrsock_reqstate_s state =
@@ -363,7 +370,7 @@ ssize_t usrsock_sendmsg(FAR struct socket *psock,
 
       /* MSG_DONTWAIT is only use in usrsock. */
 
-       flags &= ~MSG_DONTWAIT;
+      flags &= ~MSG_DONTWAIT;
 
       /* Request user-space daemon to close socket. */
 

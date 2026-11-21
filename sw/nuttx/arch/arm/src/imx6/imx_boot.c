@@ -28,7 +28,7 @@
 
 #include <stdint.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/cache.h>
 #ifdef CONFIG_LEGACY_PAGING
@@ -495,6 +495,12 @@ void arm_boot(void)
 
   imx_earlyserialinit();
   PROGRESS('P');
+#endif
+
+#ifdef CONFIG_ARCH_PERF_EVENTS
+  /* Start the cycle counter of this CPU */
+
+  up_perf_init((void *)BOARD_CPU_FREQUENCY);
 #endif
 
   /* Now we can enable all other CPUs.  The enabled CPUs will start execution

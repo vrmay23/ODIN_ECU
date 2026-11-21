@@ -57,7 +57,7 @@ struct orb_metadata
 {
   FAR const char   *o_name;     /* Unique object name */
   uint16_t          o_size;     /* Object size */
-#ifdef CONFIG_DEBUG_UORB
+#ifdef CONFIG_UORB_FORMAT
   FAR const char   *o_format;   /* Format string used for structure input and
                                  * output.
                                  */
@@ -108,10 +108,10 @@ struct orb_handle_s
   int                events;      /* Events of interest. */
   int                fd;          /* Topic fd. */
   FAR void          *arg;         /* Callback parameter. */
-  orb_datain_cb_t    datain_cb;   /* User EPOLLIN callback funtion. */
-  orb_dataout_cb_t   dataout_cb;  /* User EPOLLOUT callback funtion. */
-  orb_eventpri_cb_t  eventpri_cb; /* User EPOLLPRI callback funtion. */
-  orb_eventerr_cb_t  eventerr_cb; /* User EPOLLERR callback funtion. */
+  orb_datain_cb_t    datain_cb;   /* User EPOLLIN callback function. */
+  orb_dataout_cb_t   dataout_cb;  /* User EPOLLOUT callback function. */
+  orb_eventpri_cb_t  eventpri_cb; /* User EPOLLPRI callback function. */
+  orb_eventerr_cb_t  eventerr_cb; /* User EPOLLERR callback function. */
 };
 
 struct orb_loop_ops_s;
@@ -165,7 +165,7 @@ struct orb_loop_s
 #  define uorbinfo             uorbnone
 #endif
 
-#ifdef CONFIG_DEBUG_UORB
+#ifdef CONFIG_UORB_FORMAT
 #  define uorbdebug(fmt, ...)  syslog(LOG_INFO, fmt "\n", ##__VA_ARGS__)
 #else
 #  define uorbdebug            uorbnone
@@ -207,7 +207,7 @@ struct orb_loop_s
  * struct  The structure the topic provides.
  * cb      The function pointer of output topic message.
  */
-#ifdef CONFIG_DEBUG_UORB
+#ifdef CONFIG_UORB_FORMAT
 #define ORB_DEFINE(name, structure, format) \
   const struct orb_metadata g_orb_##name = \
   { \
@@ -245,7 +245,7 @@ extern "C"
  *   flags        The open flags.
  *
  * Returned Value:
- *   fd on success, otherwise returns negative value and set errno.
+ *   fd on success, otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 int orb_open(FAR const char *name, int instance, int flags);
@@ -260,13 +260,13 @@ int orb_open(FAR const char *name, int instance, int flags);
  *   fd       A fd returned by orb_open.
  *
  * Returned Value:
- *   0 on success.
+ *   0 on success, otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 int orb_close(int fd);
 
 /****************************************************************************
- * Name: orb_advertise_multi_queue
+ * Name: orb_advertise_multi_queue_info
  *
  * Description:
  *   This performs the initial advertisement of a topic; it creates the topic
@@ -278,6 +278,7 @@ int orb_close(int fd);
  *   instance     Pointer to an integer which yield the instance ID,
  *                (has default 0 if pointer is NULL).
  *   queue_size   Maximum number of buffered elements.
+ *   info         A pointer to the orb_info_t.
  *
  * Returned Value:
  *   -1 on error, otherwise returns an file descriptor
@@ -287,10 +288,21 @@ int orb_close(int fd);
  *   this function will return -1 and set errno to ENOENT.
  ****************************************************************************/
 
+int orb_advertise_multi_queue_info(FAR const struct orb_metadata *meta,
+                                   FAR const void *data,
+                                   FAR int *instance,
+                                   unsigned int queue_size,
+                                   FAR orb_info_t *info);
+
+static inline
 int orb_advertise_multi_queue(FAR const struct orb_metadata *meta,
                               FAR const void *data,
                               FAR int *instance,
-                              unsigned int queue_size);
+                              unsigned int queue_size)
+{
+  return orb_advertise_multi_queue_info(meta, data, instance,
+                                        queue_size, NULL);
+}
 
 static inline int orb_advertise(FAR const struct orb_metadata *meta,
                                 FAR const void *data)
@@ -338,10 +350,22 @@ static inline int orb_advertise_multi(FAR const struct orb_metadata *meta,
  *   this function will return -1 and set errno to ENOENT.
  ****************************************************************************/
 
+int
+orb_advertise_multi_queue_persist_info(FAR const struct orb_metadata *meta,
+                                       FAR const void *data,
+                                       FAR int *instance,
+                                       unsigned int queue_size,
+                                       FAR orb_info_t *info);
+
+static inline
 int orb_advertise_multi_queue_persist(FAR const struct orb_metadata *meta,
                                       FAR const void *data,
                                       FAR int *instance,
-                                      unsigned int queue_size);
+                                      unsigned int queue_size)
+{
+  return orb_advertise_multi_queue_persist_info(meta, data, instance,
+                                                queue_size, NULL);
+}
 
 /****************************************************************************
  * Name: orb_unadvertise
@@ -353,7 +377,7 @@ int orb_advertise_multi_queue_persist(FAR const struct orb_metadata *meta,
  *   fd       A fd returned by orb_advertise or orb_advertise_multi.
  *
  * Returned Value:
- *   0 on success.
+ *   0 on success, otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 static inline int orb_unadvertise(int fd)
@@ -377,7 +401,7 @@ static inline int orb_unadvertise(int fd)
  *   len      The length of the data to be published.
  *
  * Returned Value:
- *   0 on success, -1 otherwise with errno set accordingly.
+ *   0 on success, otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 ssize_t orb_publish_multi(int fd, FAR const void *data, size_t len);
@@ -445,11 +469,11 @@ static inline int orb_publish_auto(FAR const struct orb_metadata *meta,
  *              the orb_subscribe() call.
  *
  * Returned Value:
- *   -1 on error, otherwise returns a fd
+ *   A negated errno value on failure, otherwise returns a fd
  *   that can be used to read and update the topic.
  *   If the topic in question is not known (due to an
  *   ORB_DEFINE_OPTIONAL with no corresponding ORB_DECLARE)
- *   this function will return -1 and set errno to ENOENT.
+ *   this function will return -ENOENT.
  ****************************************************************************/
 
 int orb_subscribe_multi(FAR const struct orb_metadata *meta,
@@ -458,6 +482,44 @@ int orb_subscribe_multi(FAR const struct orb_metadata *meta,
 static inline int orb_subscribe(FAR const struct orb_metadata *meta)
 {
   return orb_subscribe_multi(meta, 0);
+}
+
+/****************************************************************************
+ * Name: orb_subscribe_multi_nonwakeup/orb_subscribe_nonwakeup
+ *
+ * Description:
+ *   Subscribe to a topic in a non-wakeup ways.
+ *
+ *   The usage of orb_subscribe_multi_nonwakeup is similar to that of
+ *   orb_subscribe_multi, with the key difference lying in whether the
+ *   system's wakeup status needs to be concerned. This distinction is
+ *   particularly beneficial for low-power consumption scenarios.
+ *   If the subscription is in a non-wakeup mode, the subscriber will not
+ *   receive data while the system is in sleep mode. In such cases, new data
+ *   will overwrite old data until the system is awakened, at which point
+ *   the subscriber will be notified. Typically, the subscriber and
+ *   publisher of a topic reside in two separate systems.
+ *
+ * Input Parameters:
+ *   meta       The uORB metadata (usually from the ORB_ID() macro)
+ *   instance   The instance of the topic. Instance 0 matches the topic of
+ *              the orb_subscribe() call.
+ *
+ * Returned Value:
+ *   -1 on error, otherwise returns a fd
+ *   that can be used to read and update the topic.
+ *   If the topic in question is not known (due to an
+ *   ORB_DEFINE_OPTIONAL with no corresponding ORB_DECLARE)
+ *   this function will return -1 and set errno to ENOENT.
+ ****************************************************************************/
+
+int orb_subscribe_multi_nonwakeup(FAR const struct orb_metadata *meta,
+                                  unsigned instance);
+
+static inline
+int orb_subscribe_nonwakeup(FAR const struct orb_metadata *meta)
+{
+  return orb_subscribe_multi_nonwakeup(meta, 0);
 }
 
 /****************************************************************************
@@ -470,7 +532,7 @@ static inline int orb_subscribe(FAR const struct orb_metadata *meta)
  *   fd       A fd returned from orb_subscribe.
  *
  * Returned Value:
- *   0 on success.
+ *   0 on success, otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 static inline int orb_unsubscribe(int fd)
@@ -498,7 +560,7 @@ static inline int orb_unsubscribe(int fd)
  * Returned Value:
  *   The positive non-zero number of bytes read on success.
  *   0 on if an end-of-file condition,
- *   -1 otherwise with errno set accordingly.
+ *   otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 ssize_t orb_copy_multi(int fd, FAR void *buffer, size_t len);
@@ -531,7 +593,7 @@ static inline int orb_copy(FAR const struct orb_metadata *meta,
  *            output parameter and will be set to the current state of topic.
  *
  * Returned Value:
- *   -1 on error.
+ *   A negated errno value on failure.
  ****************************************************************************/
 
 int orb_get_state(int fd, FAR struct orb_state *state);
@@ -548,7 +610,7 @@ int orb_get_state(int fd, FAR struct orb_state *state);
  *            eg: ORB_EVENT_FLUSH_COMPLETE
  *
  * Returned Value:
- *   -1 on error.
+ *   A negated errno value on failure.
  ****************************************************************************/
 
 int orb_get_events(int fd, FAR unsigned int *events);
@@ -573,7 +635,7 @@ int orb_get_events(int fd, FAR unsigned int *events);
  *
  * Returned Value:
  *   0 if the check was successful,
- *   -1 otherwise with errno set accordingly.
+ *   otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 int orb_check(int fd, FAR bool *updated);
@@ -590,7 +652,7 @@ int orb_check(int fd, FAR bool *updated);
  *   arg      Ioctl argument.
  *
  * Returned Value:
- *   0 on success.
+ *   0 on success, otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 int orb_ioctl(int fd, int cmd, unsigned long arg);
@@ -611,7 +673,7 @@ int orb_ioctl(int fd, int cmd, unsigned long arg);
  *   fd       A fd returned from orb_advertise / orb_subscribe.
  *
  * Returned Value:
- *   0 on success.
+ *   0 on success, otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 int orb_flush(int fd);
@@ -633,7 +695,7 @@ int orb_flush(int fd);
  *   batch_interval An batch interval in us.
  *
  * Returned Value:
- *   0 on success, -1 otherwise with ERRNO set accordingly.
+ *   0 on success, otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 int orb_set_batch_interval(int fd, unsigned batch_interval);
@@ -654,7 +716,7 @@ int orb_set_batch_interval(int fd, unsigned batch_interval);
  *   batch_interval  The returned batch interval in us.
  *
  * Returned Value:
- *   0 on success, -1 otherwise with ERRNO set accordingly.
+ *   0 on success, otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 int orb_get_batch_interval(int fd, FAR unsigned *batch_interval);
@@ -670,7 +732,7 @@ int orb_get_batch_interval(int fd, FAR unsigned *batch_interval);
  *   interval   An interval period in us.
  *
  * Returned Value:
- *   0 on success, -1 otherwise with ERRNO set accordingly.
+ *   0 on success, otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 int orb_set_interval(int fd, unsigned interval);
@@ -686,26 +748,10 @@ int orb_set_interval(int fd, unsigned interval);
  *   interval   The returned interval period in us.
  *
  * Returned Value:
- *   0 on success, -1 otherwise with ERRNO set accordingly.
+ *   0 on success, otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 int orb_get_interval(int fd, FAR unsigned *interval);
-
-/****************************************************************************
- * Name: orb_set_info
- *
- * Description:
- *   Set topic information.
- *
- * Input Parameters:
- *   fd     A fd returned from orb_subscribe.
- *   info   Data to be transmitted.
- *
- * Returned Value:
- *   0 on success, -1 otherwise with ERRNO set accordingly.
- ****************************************************************************/
-
-int orb_set_info(int fd, FAR const orb_info_t *info);
 
 /****************************************************************************
  * Name: orb_get_info
@@ -718,7 +764,7 @@ int orb_set_info(int fd, FAR const orb_info_t *info);
  *   info   The returned topic info.
  *
  * Returned Value:
- *   0 on success, -1 otherwise with ERRNO set accordingly.
+ *   0 on success, otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 int orb_get_info(int fd, FAR orb_info_t *info);
@@ -735,7 +781,7 @@ int orb_get_info(int fd, FAR orb_info_t *info);
  *   frequency  A frequency in hz.
  *
  * Returned Value:
- *   0 on success, -1 otherwise with ERRNO set accordingly.
+ *   0 on success, otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 static inline int orb_set_frequency(int fd, unsigned frequency)
@@ -755,7 +801,7 @@ static inline int orb_set_frequency(int fd, unsigned frequency)
  *   frequency  The returned frequency in hz.
  *
  * Returned Value:
- *   0 on success, -1 otherwise with ERRNO set accordingly.
+ *   0 on success, otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 static inline int orb_get_frequency(int fd, FAR unsigned *frequency)
@@ -798,7 +844,7 @@ orb_abstime orb_absolute_time(void);
  *   then   Past system time.
  *
  * Returned Value:
- *   Bewteen time.
+ *   Between time.
  ****************************************************************************/
 
 static inline orb_abstime orb_elapsed_time(FAR const orb_abstime *then)
@@ -817,7 +863,8 @@ static inline orb_abstime orb_elapsed_time(FAR const orb_abstime *then)
  *   instance   ORB instance
  *
  * Returned Value:
- *   0 if the topic exists, -1 otherwise.
+ *   0 if the topic exists,
+ *   otherwise returns a negated errno value on failure.
  ****************************************************************************/
 
 int orb_exists(FAR const struct orb_metadata *meta, int instance);
@@ -852,7 +899,7 @@ int orb_group_count(FAR const struct orb_metadata *meta);
 
 FAR const struct orb_metadata *orb_get_meta(FAR const char *name);
 
-#ifdef CONFIG_DEBUG_UORB
+#ifdef CONFIG_UORB_FORMAT
 /****************************************************************************
  * Name: orb_scanf
  *

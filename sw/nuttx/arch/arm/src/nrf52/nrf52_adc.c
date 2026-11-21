@@ -30,8 +30,8 @@
 #include <string.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
 
+#include <nuttx/debug.h>
 #include <nuttx/irq.h>
 #include <nuttx/arch.h>
 #include <nuttx/analog/adc.h>
@@ -40,13 +40,47 @@
 #include "arm_internal.h"
 #include "nrf52_gpio.h"
 #include "nrf52_adc.h"
+#ifdef CONFIG_NRF52_SAADC_CONTINUOUS
+#  include "nrf52_ppi.h"
+#endif
+
+#ifdef CONFIG_NRF52_SAADC_TIMER_PPI
+#  include "nrf52_ppi.h"
+#  include "nrf52_tim.h"
+#endif
 
 #include "hardware/nrf52_saadc.h"
 #include "hardware/nrf52_utils.h"
+#ifdef CONFIG_NRF52_SAADC_TIMER_PPI
+#  include "hardware/nrf52_ppi.h"
+#  include "hardware/nrf52_tim.h"
+#endif
 
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
+
+#if !defined(CONFIG_NRF52_SAADC_TASK) && \
+    !defined(CONFIG_NRF52_SAADC_TIMER) && \
+    !defined(CONFIG_NRF52_SAADC_TIMER_PPI)
+#  error SAADC trigger not selected
+#endif
+
+#if defined(CONFIG_NRF52_SAADC_TIMER_PPI) && \
+    defined(CONFIG_NRF52_SAADC_CONTINUOUS)
+#  if CONFIG_NRF52_SAADC_PPI_CHANNEL == CONFIG_NRF52_SAADC_CONTINUOUS_PPI_CH
+#    error SAADC sample and restart PPI channels must differ
+#  endif
+#endif
+
+#ifdef CONFIG_NRF52_SAADC_CONTINUOUS
+/* Samples in each of the two EasyDMA buffers.  A scan is one conversion of
+ * every enabled channel, so a buffer holds CONTINUOUS_BUFLEN whole scans.
+ */
+
+#  define NRF52_SAADC_DMALEN (CONFIG_NRF52_SAADC_CHANNELS * \
+                              CONFIG_NRF52_SAADC_CONTINUOUS_BUFLEN)
+#endif
 
 /****************************************************************************
  * Private Types
@@ -66,10 +100,31 @@ struct nrf52_adc_s
 
   int16_t                    buffer[CONFIG_NRF52_SAADC_CHANNELS];
 
+#ifdef CONFIG_NRF52_SAADC_CONTINUOUS
+  /* Double-buffered EasyDMA for gapless continuous sampling. The SAADC
+   * fills one dmabuf while the driver processes the other; the PPI channel
+   * auto-restarts the SAADC on END and the STARTED interrupt reloads the
+   * DMA pointer to the free buffer. 'next' is the buffer being filled.
+   *
+   * With more than one channel enabled a buffer holds whole interleaved
+   * scans and 'chanmap' carries the channel index of every sample.
+   */
+
+  int16_t                    dmabuf[2][NRF52_SAADC_DMALEN];
+  uint32_t                   batch[NRF52_SAADC_DMALEN];
+  uint8_t                    chanmap[NRF52_SAADC_DMALEN];
+  uint16_t                   dmalen;  /* Samples per buffer: chan_len*BUFLEN */
+  uint8_t                    next;
+#endif
+
   uint8_t                    chan_len;   /* Configured channels */
   uint32_t                   base;       /* Base address of ADC register */
   uint32_t                   irq;        /* ADC interrupt */
   uint8_t                    resolution; /* ADC resolution */
+#ifdef CONFIG_NRF52_SAADC_TIMER_PPI
+  struct nrf52_tim_dev_s    *tim;        /* Timer used for PPI sampling */
+  bool                       ppi_en;     /* PPI channel enabled */
+#endif
 };
 
 /****************************************************************************
@@ -93,6 +148,11 @@ static uint32_t nrf52_adc_chanpsel(int psel);
 static int nrf52_adc_chancfg(struct nrf52_adc_s *priv, uint8_t chan,
                              struct nrf52_adc_channel_s *cfg);
 static int nrf52_adc_isr(int irq, void *context, void *arg);
+#ifdef CONFIG_NRF52_SAADC_TIMER_PPI
+static int nrf52_adc_ppi_setup(struct nrf52_adc_s *priv);
+static void nrf52_adc_ppi_shutdown(struct nrf52_adc_s *priv);
+static int nrf52_adc_ppi_start(struct nrf52_adc_s *priv);
+#endif
 
 /* ADC Driver Methods */
 
@@ -128,7 +188,11 @@ struct nrf52_adc_s g_nrf52_adcpriv =
   .cb         = NULL,
   .base       = NRF52_SAADC_BASE,
   .irq        = NRF52_IRQ_SAADC,
-  .resolution = CONFIG_NRF52_SAADC_RESOLUTION
+  .resolution = CONFIG_NRF52_SAADC_RESOLUTION,
+#ifdef CONFIG_NRF52_SAADC_TIMER_PPI
+  .tim        = NULL,
+  .ppi_en     = false
+#endif
 };
 
 /* Upper-half ADC device */
@@ -176,6 +240,152 @@ static inline uint32_t nrf52_adc_getreg(struct nrf52_adc_s *priv,
   return getreg32(priv->base + offset);
 }
 
+#ifdef CONFIG_NRF52_SAADC_TIMER_PPI
+/****************************************************************************
+ * Name: nrf52_adc_tim_base
+ *
+ * Description:
+ *   Get TIMER base address for configured SAADC PPI trigger timer.
+ *
+ ****************************************************************************/
+
+static inline uint32_t nrf52_adc_tim_base(void)
+{
+#if CONFIG_NRF52_SAADC_PPI_TIMER == 0
+  return NRF52_TIMER0_BASE;
+#elif CONFIG_NRF52_SAADC_PPI_TIMER == 1
+  return NRF52_TIMER1_BASE;
+#elif CONFIG_NRF52_SAADC_PPI_TIMER == 2
+  return NRF52_TIMER2_BASE;
+#elif CONFIG_NRF52_SAADC_PPI_TIMER == 3
+  return NRF52_TIMER3_BASE;
+#elif CONFIG_NRF52_SAADC_PPI_TIMER == 4
+  return NRF52_TIMER4_BASE;
+#else
+#  error Unsupported CONFIG_NRF52_SAADC_PPI_TIMER value
+#endif
+}
+
+/****************************************************************************
+ * Name: nrf52_adc_ppi_setup
+ *
+ * Description:
+ *   Configure a general purpose TIMER and route its compare event to SAADC
+ *   SAMPLE task over PPI.
+ *
+ ****************************************************************************/
+
+static int nrf52_adc_ppi_setup(struct nrf52_adc_s *priv)
+{
+  uint32_t tim_base = 0;
+  uint32_t ppi_ch   = CONFIG_NRF52_SAADC_PPI_CHANNEL;
+  int      ret      = OK;
+
+  DEBUGASSERT(priv);
+
+  priv->tim = nrf52_tim_init(CONFIG_NRF52_SAADC_PPI_TIMER);
+  if (priv->tim == NULL)
+    {
+      aerr("ERROR: failed to get TIMER%d for SAADC PPI\n",
+           CONFIG_NRF52_SAADC_PPI_TIMER);
+      ret = -EBUSY;
+      goto errout;
+    }
+
+  tim_base = nrf52_adc_tim_base();
+
+  /* Configure TIMER for periodic compare events */
+
+  NRF52_TIM_STOP(priv->tim);
+  NRF52_TIM_CLEAR(priv->tim);
+  NRF52_TIM_CONFIGURE(priv->tim, NRF52_TIM_MODE_TIMER, NRF52_TIM_WIDTH_32B);
+  NRF52_TIM_SETPRE(priv->tim, CONFIG_NRF52_SAADC_PPI_PRE);
+  NRF52_TIM_SETCC(priv->tim, NRF52_TIM_CC0, CONFIG_NRF52_SAADC_PPI_CC);
+  NRF52_TIM_SHORTS(priv->tim, NRF52_TIM_SHORT_COMPARE_CLEAR,
+                   NRF52_TIM_CC0, true);
+
+  /* Ensure compare event is clear before enabling PPI channel */
+
+  putreg32(0, tim_base + NRF52_TIM_EVENTS_COMPARE_OFFSET(0));
+
+  if ((getreg32(NRF52_PPI_CHEN) & PPI_CHEN_CH(ppi_ch)) != 0)
+    {
+      aerr("ERROR: PPI channel %ld already in use\n", (long)ppi_ch);
+      ret = -EBUSY;
+      goto errout;
+    }
+
+  nrf52_ppi_set_event_ep(ppi_ch,
+                         tim_base + NRF52_TIM_EVENTS_COMPARE_OFFSET(0));
+  nrf52_ppi_set_task_ep(ppi_ch,
+                        priv->base + NRF52_SAADC_TASKS_SAMPLE_OFFSET);
+  nrf52_ppi_channel_enable(ppi_ch, true);
+  priv->ppi_en = true;
+
+errout:
+  if (ret < 0)
+    {
+      nrf52_adc_ppi_shutdown(priv);
+    }
+
+  return ret;
+}
+
+/****************************************************************************
+ * Name: nrf52_adc_ppi_start
+ *
+ * Description:
+ *   Start TIMER used for PPI-driven sampling.
+ *
+ ****************************************************************************/
+
+static int nrf52_adc_ppi_start(struct nrf52_adc_s *priv)
+{
+  int ret = OK;
+
+  DEBUGASSERT(priv);
+  DEBUGASSERT(priv->tim != NULL);
+
+  /* Clear event/counter and then start periodic triggering */
+
+  NRF52_TIM_STOP(priv->tim);
+  NRF52_TIM_CLEAR(priv->tim);
+  ret = NRF52_TIM_START(priv->tim);
+
+  return ret;
+}
+
+/****************************************************************************
+ * Name: nrf52_adc_ppi_shutdown
+ *
+ * Description:
+ *   Release TIMER/PPI resources used for PPI-driven sampling.
+ *
+ ****************************************************************************/
+
+static void nrf52_adc_ppi_shutdown(struct nrf52_adc_s *priv)
+{
+  uint32_t ppi_ch = CONFIG_NRF52_SAADC_PPI_CHANNEL;
+
+  DEBUGASSERT(priv);
+
+  if (priv->ppi_en)
+    {
+      nrf52_ppi_channel_enable(ppi_ch, false);
+      priv->ppi_en = false;
+    }
+
+  if (priv->tim != NULL)
+    {
+      NRF52_TIM_SHORTS(priv->tim, NRF52_TIM_SHORT_COMPARE_CLEAR,
+                       NRF52_TIM_CC0, false);
+      NRF52_TIM_STOP(priv->tim);
+      nrf52_tim_deinit(priv->tim);
+      priv->tim = NULL;
+    }
+}
+#endif
+
 /****************************************************************************
  * Name: nrf52_adc_isr
  *
@@ -198,6 +408,65 @@ static int nrf52_adc_isr(int irq, void *context, void *arg)
 
   ainfo("nrf52_adc_isr\n");
 
+#ifdef CONFIG_NRF52_SAADC_CONTINUOUS
+  /* END event: the current DMA buffer is full. Hand it to the upper half
+   * as a batch. The PPI channel has already retriggered START (into the
+   * buffer the STARTED handler preloaded). END must be handled before
+   * STARTED - both can be pending at once: END consumes priv->next and
+   * advances it, then STARTED uses the advanced value to reload the free
+   * buffer's DMA pointer.
+   */
+
+  if (nrf52_adc_getreg(priv, NRF52_SAADC_EVENTS_END_OFFSET) == 1)
+    {
+      DEBUGASSERT(priv->cb != NULL);
+      DEBUGASSERT(priv->cb->au_receive_batch != NULL);
+
+      /* Give the completed buffer to the ADC driver */
+
+      for (i = 0; i < priv->dmalen; i += 1)
+        {
+          priv->batch[i] = (uint32_t)priv->dmabuf[priv->next][i];
+        }
+
+      ret = priv->cb->au_receive_batch(dev, priv->chanmap, priv->batch,
+                                       priv->dmalen);
+      if (ret == -ENOMEM)
+        {
+          /* Receive FIFO overrun */
+
+          DEBUGASSERT(priv->cb->au_reset != NULL);
+          priv->cb->au_reset(dev);
+        }
+
+      /* The next END completes the other buffer */
+
+      priv->next ^= 1;
+
+      /* Clear event (read back to flush the write so the IRQ does not
+       * spuriously re-fire before the clear takes effect).
+       */
+
+      nrf52_adc_putreg(priv, NRF52_SAADC_EVENTS_END_OFFSET, 0);
+      (void)nrf52_adc_getreg(priv, NRF52_SAADC_EVENTS_END_OFFSET);
+    }
+
+  /* STARTED event: the SAADC latched the preloaded pointer and began
+   * sampling. Point the DMA pointer at the other (now free) buffer so the
+   * PPI END->START restart fills it next.
+   */
+
+  if (nrf52_adc_getreg(priv, NRF52_SAADC_EVENTS_STARTED_OFFSET) == 1)
+    {
+      nrf52_adc_putreg(priv, NRF52_SAADC_PTR_OFFSET,
+                       (uint32_t)&priv->dmabuf[priv->next ^ 1]);
+
+      /* Clear event (read back to flush the write) */
+
+      nrf52_adc_putreg(priv, NRF52_SAADC_EVENTS_STARTED_OFFSET, 0);
+      (void)nrf52_adc_getreg(priv, NRF52_SAADC_EVENTS_STARTED_OFFSET);
+    }
+#else
   /* END event */
 
   if (nrf52_adc_getreg(priv, NRF52_SAADC_EVENTS_END_OFFSET) == 1)
@@ -215,7 +484,18 @@ static int nrf52_adc_isr(int irq, void *context, void *arg)
       /* Clear event */
 
       nrf52_adc_putreg(priv, NRF52_SAADC_EVENTS_END_OFFSET, 0);
+
+#if defined(CONFIG_NRF52_SAADC_TIMER) || defined(CONFIG_NRF52_SAADC_TIMER_PPI)
+      /* In timer mode, END means the DMA buffer is full.  Re-start the
+       * SAADC so that the trigger source keeps producing conversions
+       * after a single ANIOC_TRIGGER.  This applies to both the internal
+       * sample timer and an external TIMER feeding SAMPLE over PPI.
+       */
+
+      nrf52_adc_putreg(priv, NRF52_SAADC_TASKS_START_OFFSET, 1);
+#endif
     }
+#endif
 
   return ret;
 }
@@ -231,6 +511,9 @@ static int nrf52_adc_isr(int irq, void *context, void *arg)
 static int nrf52_adc_configure(struct nrf52_adc_s *priv)
 {
   int regval = 0;
+#ifdef CONFIG_NRF52_SAADC_CONTINUOUS
+  int i      = 0;
+#endif
 
   DEBUGASSERT(priv);
 
@@ -246,30 +529,65 @@ static int nrf52_adc_configure(struct nrf52_adc_s *priv)
 
   /* Configure sample rate */
 
-#if defined(CONFIG_NRF52_SAADC_TIMER)
-  /* Trigger from local timer */
+#ifdef CONFIG_NRF52_SAADC_TIMER
+  /* Sampling driven by the SAADC internal timer */
 
   regval = SAADC_SAMPLERATE_MODE_TIMERS;
   regval |= ((CONFIG_NRF52_SAADC_TIMER_CC & SAADC_SAMPLERATE_CC_MASK)
              << SAADC_SAMPLERATE_CC_SHIFT);
-#elif defined(CONFIG_NRF52_SAADC_TASK)
-  /* Trigger on SAMPLE tas */
+#else
+  /* Sampling driven by the SAMPLE task, written either by the CPU
+   * (NRF52_SAADC_TASK) or by a TIMER compare event over PPI
+   * (NRF52_SAADC_TIMER_PPI).
+   */
 
   regval = SAADC_SAMPLERATE_MODE_TASK;
-#else
-#  error SAADC trigger not selected
 #endif
 
   nrf52_adc_putreg(priv, NRF52_SAADC_SAMPLERATE_OFFSET, regval);
 
   /* Configure ADC buffer */
 
+#ifdef CONFIG_NRF52_SAADC_CONTINUOUS
+  /* Continuous mode: gapless double-buffered DMA auto-restarted by PPI.
+   * Each buffer holds CONTINUOUS_BUFLEN scans of all enabled channels.
+   */
+
+  priv->next   = 0;
+  priv->dmalen = priv->chan_len * CONFIG_NRF52_SAADC_CONTINUOUS_BUFLEN;
+
+  DEBUGASSERT(priv->dmalen <= SAADC_MAXCNT_MASK);
+
+  /* Samples are interleaved scan by scan, so the channel index simply
+   * cycles.  Build the map once instead of per interrupt.
+   */
+
+  for (i = 0; i < priv->dmalen; i += 1)
+    {
+      priv->chanmap[i] = i % priv->chan_len;
+    }
+
+  regval = (uint32_t)&priv->dmabuf[0];
+  DEBUGASSERT(nrf52_easydma_valid(regval));
+  nrf52_adc_putreg(priv, NRF52_SAADC_PTR_OFFSET, regval);
+
+  nrf52_adc_putreg(priv, NRF52_SAADC_MAXCNT_OFFSET, priv->dmalen);
+
+  /* Auto-restart the SAADC: END event -> START task via PPI */
+
+  nrf52_ppi_set_event_ep(CONFIG_NRF52_SAADC_CONTINUOUS_PPI_CH,
+                         priv->base + NRF52_SAADC_EVENTS_END_OFFSET);
+  nrf52_ppi_set_task_ep(CONFIG_NRF52_SAADC_CONTINUOUS_PPI_CH,
+                        priv->base + NRF52_SAADC_TASKS_START_OFFSET);
+#else
   regval = (uint32_t)&priv->buffer;
   DEBUGASSERT(nrf52_easydma_valid(regval));
   nrf52_adc_putreg(priv, NRF52_SAADC_PTR_OFFSET, regval);
 
   regval = priv->chan_len;
+  DEBUGASSERT(regval <= SAADC_MAXCNT_MASK);
   nrf52_adc_putreg(priv, NRF52_SAADC_MAXCNT_OFFSET, regval);
+#endif
 
   return OK;
 }
@@ -670,7 +988,7 @@ static int nrf52_adc_chancfg(struct nrf52_adc_s *priv, uint8_t chan,
 #ifdef CONFIG_NRF52_SAADC_LIMITS
   /* Configure limits */
 
-  regval = (cfg->limith < 16) | (cfg->limith << 0);
+  regval = ((uint32_t)cfg->limith << 16) | ((uint32_t)cfg->limitl << 0);
   nrf52_adc_putreg(priv, NRF52_SAADC_CHLIMIT_OFFSET(chan), regval);
 #endif
 
@@ -765,6 +1083,17 @@ static int nrf52_adc_setup(struct adc_dev_s *dev)
         }
     }
 
+#ifdef CONFIG_NRF52_SAADC_TIMER_PPI
+  /* Acquire the TIMER and PPI channel that drive TASKS_SAMPLE */
+
+  ret = nrf52_adc_ppi_setup(priv);
+  if (ret < 0)
+    {
+      aerr("ERROR: nrf52_adc_ppi_setup failed: %d\n", ret);
+      goto errout;
+    }
+#endif
+
   /* Enable ADC */
 
   nrf52_adc_putreg(priv, NRF52_SAADC_ENABLE_OFFSET, 1);
@@ -792,6 +1121,13 @@ static int nrf52_adc_setup(struct adc_dev_s *dev)
   up_enable_irq(priv->irq);
 
 errout:
+#ifdef CONFIG_NRF52_SAADC_TIMER_PPI
+  if (ret < 0)
+    {
+      nrf52_adc_ppi_shutdown(priv);
+    }
+#endif
+
   return ret;
 }
 
@@ -811,6 +1147,21 @@ static void nrf52_adc_shutdown(struct adc_dev_s *dev)
   DEBUGASSERT(dev);
   DEBUGASSERT(priv);
 
+#ifdef CONFIG_NRF52_SAADC_TIMER_PPI
+  /* Stop the trigger TIMER before halting the SAADC */
+
+  if (priv->tim != NULL)
+    {
+      NRF52_TIM_STOP(priv->tim);
+    }
+#endif
+
+#ifdef CONFIG_NRF52_SAADC_CONTINUOUS
+  /* Stop the auto-restart PPI channel so STOP actually halts the SAADC */
+
+  nrf52_ppi_channel_enable(CONFIG_NRF52_SAADC_CONTINUOUS_PPI_CH, false);
+#endif
+
   /* Stop SAADC */
 
   nrf52_adc_putreg(priv, NRF52_SAADC_TASKS_STOP_OFFSET, 1);
@@ -822,6 +1173,12 @@ static void nrf52_adc_shutdown(struct adc_dev_s *dev)
   /* Disable SAADC */
 
   nrf52_adc_putreg(priv, NRF52_SAADC_ENABLE_OFFSET, 0);
+
+#ifdef CONFIG_NRF52_SAADC_TIMER_PPI
+  /* Release the trigger TIMER and its PPI channel */
+
+  nrf52_adc_ppi_shutdown(priv);
+#endif
 }
 
 /****************************************************************************
@@ -842,7 +1199,13 @@ static void nrf52_adc_rxint(struct adc_dev_s *dev, bool enable)
 
   ainfo("RXINT enable: %d\n", enable ? 1 : 0);
 
+#ifdef CONFIG_NRF52_SAADC_CONTINUOUS
+  /* STARTED reloads the double-buffer DMA pointer; END delivers batches */
+
+  regval = SAADC_INT_END | SAADC_INT_STARTED;
+#else
   regval = SAADC_INT_END;
+#endif
 
   if (enable)
     {
@@ -875,13 +1238,33 @@ static int nrf52_adc_ioctl(struct adc_dev_s *dev, int cmd,
     {
       case ANIOC_TRIGGER:
         {
+#ifdef CONFIG_NRF52_SAADC_CONTINUOUS
+          /* Enable the auto-restart PPI channel so the SAADC is restarted
+           * from its own END event without the CPU in the loop.
+           */
+
+          nrf52_ppi_channel_enable(CONFIG_NRF52_SAADC_CONTINUOUS_PPI_CH,
+                                   true);
+#endif
+
           /* Start ADC */
 
           nrf52_adc_putreg(priv, NRF52_SAADC_TASKS_START_OFFSET, 1);
 
-          /* Trigger first sample */
+          /* Trigger sampling.  With NRF52_SAADC_TIMER_PPI the TIMER
+           * compare event drives TASKS_SAMPLE over PPI; otherwise the
+           * first conversion is kicked here.
+           */
 
+#ifdef CONFIG_NRF52_SAADC_TIMER_PPI
+          ret = nrf52_adc_ppi_start(priv);
+          if (ret < 0)
+            {
+              aerr("ERROR: failed to start SAADC PPI timer: %d\n", ret);
+            }
+#else
           nrf52_adc_putreg(priv, NRF52_SAADC_TASKS_SAMPLE_OFFSET, 1);
+#endif
         }
         break;
 

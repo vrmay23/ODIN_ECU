@@ -30,15 +30,13 @@
 #include <nuttx/config.h>
 #include <sys/types.h>
 
+#include "espressif/esp_rtc_gpio.h"
+
 #ifndef __ASSEMBLY__
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -72,16 +70,15 @@ int esp_ulp_load_bin(const char *buffer, size_t buflen);
  *   None
  *
  * Returned Value:
- *   None
+ *   Returns OK on success; a negated errno value on failure
  *
  ****************************************************************************/
 
-void esp_ulp_init(void);
+int esp_ulp_init(void);
 
 #ifdef __cplusplus
 }
 #endif
-#undef EXTERN
 
 #endif /* __ASSEMBLY__ */
 #endif /* __ARCH_RISCV_SRC_COMMON_ESPRESSIF_ESP_ULP_H */

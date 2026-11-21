@@ -68,6 +68,23 @@ LIBPATH ?= $(TOPDIR)$(DELIM)staging
 BINDIR ?= $(APPDIR)$(DELIM)bin
 BINDIR_DEBUG ?= $(APPDIR)$(DELIM)bin_debug
 
+# Android.mk-style shared library build primitive
+
+BUILD_SHARED_LIBRARY ?= $(APPDIR)$(DELIM)Library.mk
+
+# Locate the compiler runtime used by loadable modules.  Ask the compiler
+# that builds the modules: on macOS the simulator builds them with an ELF
+# toolchain, not with the host compiler.  GCC and Clang support these
+# queries; other compilers may need an equivalent lookup.
+
+define FIND_COMPILER_RT_LIB
+$(or $(wildcard $(shell $(MODULECC) $(ARCHCPUFLAGS) \
+	--print-libgcc-file-name)), \
+	$(wildcard $(shell $(MODULECC) $(ARCHCPUFLAGS) --print-file-name \
+	$(notdir $(shell $(MODULECC) $(ARCHCPUFLAGS) \
+	--print-libgcc-file-name)))))
+endef
+
 # The final build target
 
 BIN  ?= $(APPDIR)$(DELIM)libapps$(LIBEXT)
@@ -80,6 +97,7 @@ ifeq ($(CONFIG_WINDOWS_NATIVE),y)
 else
   MKKCONFIG ?= $(APPDIR)$(DELIM)tools$(DELIM)mkkconfig.sh
 endif
+CHECKHASH ?= $(APPDIR)$(DELIM)tools$(DELIM)check-hash.sh
 
 # Builtin Registration
 
@@ -129,6 +147,18 @@ endif
 
 CFLAGS   += ${INCDIR_PREFIX}"$(APPDIR)$(DELIM)include"
 CXXFLAGS += ${INCDIR_PREFIX}"$(APPDIR)$(DELIM)include"
+
+# EXPORTED_INCLUDES lists include directories that must be available to
+# applications built out of tree from the NuttX export package.  Each
+# entry is prefixed with ${INCDIR_PREFIX} (i.e. -I<dir>) and is added
+# to CFLAGS/CXXFLAGS so that it takes effect in the in-tree build as
+# well.  The content of the listed directories is copied to the include
+# directory of the export package by the export target in apps/Makefile.
+# Components should append their public include directories in their
+# Make.defs.
+
+CFLAGS   += $(EXPORTED_INCLUDES)
+CXXFLAGS += $(EXPORTED_INCLUDES)
 
 NUTTXLIB ?= $(call CONVERT_PATH,$(TOPDIR)$(DELIM)staging)
 

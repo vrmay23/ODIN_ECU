@@ -20,6 +20,19 @@
  *
  ****************************************************************************/
 
+/* WARNING for developers:
+ *
+ * This driver uses the legacy style of writing sensor drivers for NuttX. The
+ * project has since decided to adopt a new sensor framework in order to
+ * have a consistent API and feature-set.
+ *
+ * Sensors which use the uORB framework are typically suffixed "_uorb". You
+ * can also visit the documentation about the new sensor framework to learn
+ * more.
+ */
+
+#warning "This is a deprecated legacy sensor driver."
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
@@ -31,7 +44,7 @@
 #include <fixedmath.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <stdio.h>
 #include <poll.h>
 #include <fcntl.h>
@@ -168,7 +181,7 @@ struct cxd5602pwbimu_dev_s
   FAR cxd5602pwbimu_config_t *config;    /* Board control interface */
 
   mutex_t            devlock;            /* Device exclusion control */
-  FAR struct pollfd *fds[CONFIG_SENSORS_CXD5602PWBIMU_NPOLLWAITERS];
+  FAR struct pollfd_s *fds[CONFIG_SENSORS_CXD5602PWBIMU_NPOLLWAITERS];
 
   sem_t            dataready;            /* for notify data ready */
   sem_t            bufsem;               /* lock for buffer is in use */
@@ -238,7 +251,7 @@ static ssize_t cxd5602pwbimu_read(FAR struct file *filep, FAR char *buffer,
 static int cxd5602pwbimu_ioctl(FAR struct file *filep, int cmd,
                                unsigned long arg);
 static int cxd5602pwbimu_poll(FAR struct file *filep,
-                              FAR struct pollfd *fds, bool setup);
+                              FAR struct pollfd_s *fds, bool setup);
 
 #ifdef CONFIG_SENSORS_CXD5602PWBIMU_I2C_ADDRS_AUTO
 static int cxd5602pwbimu_detectaddrs(FAR struct cxd5602pwbimu_dev_s *priv);
@@ -1557,7 +1570,8 @@ static int cxd5602pwbimu_ioctl(FAR struct file *filep, int cmd,
  *
  ****************************************************************************/
 
-static int cxd5602pwbimu_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int cxd5602pwbimu_poll(FAR struct file *filep,
+                              FAR struct pollfd_s *fds,
                               bool setup)
 {
   FAR struct inode *inode;
@@ -1628,7 +1642,8 @@ static int cxd5602pwbimu_poll(FAR struct file *filep, FAR struct pollfd *fds,
     {
       /* This is a request to tear down the poll. */
 
-      struct pollfd **slot = (struct pollfd **)fds->priv;
+      struct pollfd_s **slot = (struct pollfd_s **)fds->priv;
+
       DEBUGASSERT(slot != NULL);
 
       /* Remove all memory of the poll setup */
@@ -1800,7 +1815,7 @@ int cxd5602pwbimu_register(FAR const char *devpath,
   nxsem_init(&priv->dataready, 0, 0);
   nxsem_init(&priv->bufsem, 0, 1);
 
-  ret = register_driver(devpath, &g_cxd5602pwbimufops, 0666, priv);
+  ret = register_driver(devpath, &g_cxd5602pwbimufops, 0600, priv);
   if (ret < 0)
     {
       snerr("Failed to register driver: %d\n", ret);

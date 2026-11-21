@@ -39,7 +39,7 @@
 #include "timer/timer.h"
 
 /****************************************************************************
- * Private Functions
+ * Public Functions
  ****************************************************************************/
 
 /****************************************************************************
@@ -49,7 +49,7 @@
  * be called to make its process ID available for reuse.
  ****************************************************************************/
 
-static void nxsched_releasepid(pid_t pid)
+void nxsched_releasepid(pid_t pid)
 {
   irqstate_t flags = enter_critical_section();
   int hash_ndx = PIDHASH(pid);
@@ -71,10 +71,6 @@ static void nxsched_releasepid(pid_t pid)
 
   leave_critical_section(flags);
 }
-
-/****************************************************************************
- * Public Functions
- ****************************************************************************/
 
 /****************************************************************************
  * Name: nxsched_release_tcb
@@ -172,6 +168,15 @@ int nxsched_release_tcb(FAR struct tcb_s *tcb, uint8_t ttype)
       /* Destroy the pthread join mutex */
 
       nxtask_joindestroy(tcb);
+#endif
+
+#ifdef CONFIG_ARCH_HAVE_VFORK
+      /* Release a suspended vfork() parent here, the last point in the
+       * child's life:  exec_swap() has already handed its pid to any
+       * program it loaded.
+       */
+
+      nxtask_resume_vfork(tcb);
 #endif
 
       /* And, finally, release the TCB itself */

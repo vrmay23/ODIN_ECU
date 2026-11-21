@@ -40,13 +40,13 @@
 #  include <nuttx/macro.h>
 #endif
 
-/* Include NuttX-specific IRQ definitions */
-
-#include <nuttx/irq.h>
-
 /* Include chip-specific IRQ definitions (including IRQ numbers) */
 
 #include <arch/chip/irq.h>
+
+/* Include NuttX-specific IRQ definitions */
+
+#include <nuttx/irq.h>
 
 /****************************************************************************
  * Pre-processor Prototypes
@@ -154,7 +154,7 @@
 #define REG_SP_EL0          (34)
 #define REG_EXE_DEPTH       (35)
 #define REG_SCTLR_EL1       (36)
-#define REG_RESERVED        (37)
+#define REG_TPIDR_EL0       (37)
 
 /* In Armv8-A Architecture, the stack must align with 16 byte */
 
@@ -243,14 +243,15 @@
 
 #define IRQ_SPSR_MASK       (IRQ_DAIF_MASK << 6)
 
+/* AArch64 the stack-pointer must be 128-bit aligned */
+
+#define STACKFRAME_ALIGN    16
+
 #ifndef __ASSEMBLY__
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -259,7 +260,12 @@ extern "C"
 
 struct xcptcontext
 {
-#ifdef CONFIG_BUILD_KERNEL
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
+  /* task context, for signal process */
+
+  uint64_t *saved_regs;
+
+#if defined(CONFIG_BUILD_KERNEL) || defined(CONFIG_BUILD_PROTECTED)
   /* This is the saved address to use when returning from a user-space
    * signal handler.
    */
@@ -267,6 +273,7 @@ struct xcptcontext
   uintptr_t sigreturn;
 
 #endif
+#endif /* CONFIG_ENABLE_ALL_SIGNALS */
   /* task stack reg context */
 
   uint64_t *regs;
@@ -274,9 +281,20 @@ struct xcptcontext
   uint64_t *initregs;
 #endif
 
-  /* task context, for signal process */
+#ifdef CONFIG_LIB_SYSCALL
+  /* The caller's register context, as saved by the SVC exception entry, for
+   * the duration of a system call.  This is what the *user* was doing when
+   * it trapped, as opposed to `regs' above, which during a system call
+   * describes the kernel.
+   *
+   * vfork() and fork() need it:  they are reached through a system call, so
+   * the return address and stack pointer their architecture entry point can
+   * see for itself are the kernel's, and a child built from those would
+   * resume at a kernel address on a kernel stack.
+   */
 
-  uint64_t *saved_regs;
+  uint64_t *sregs;
+#endif
 
 #ifdef CONFIG_ARCH_FPU
   uint64_t *fpu_regs;
@@ -319,6 +337,36 @@ struct xcptcontext
 #endif
 };
 
+/* The machine context of getcontext() and makecontext().  The assembly code
+ * in libs/libc/machine/arm64/arch_ucontext.S knows this layout.
+ */
+
+typedef struct mcontext_s
+{
+  uint64_t args[8];    /* x0-x7, the arguments of makecontext() */
+  uint64_t regs[12];   /* x19-x30, the callee-saved registers */
+  uint64_t sp;
+  uint64_t pc;
+#ifdef CONFIG_ARCH_FPU
+  uint64_t fpregs[8];  /* d8-d15, the callee-saved FP registers */
+#endif
+} mcontext_t;
+
+/* Return program counter */
+
+static inline_function uint64_t up_getpc(void)
+{
+  register uint64_t pc;
+
+  __asm__ __volatile__
+  (
+    "adr %0, .\n"
+    : "=r" (pc)
+  );
+
+  return pc;
+}
+
 /* Name: up_irq_save, up_irq_restore, and friends.
  *
  * NOTE: This function should never be called from application code and,
@@ -350,11 +398,7 @@ static inline_function irqstate_t up_irq_save(void)
       "mrs %0, daif\n"
       "msr daifset, %1\n"
       : "=r" (flags)
-#if defined(CONFIG_ARCH_TRUSTZONE_SECURE)
-      : "i" (FIQ_DAIF_MASK)
-#else
       : "i" (IRQ_DAIF_MASK)
-#endif
       : "memory"
     );
 
@@ -374,8 +418,6 @@ static inline_function irqstate_t up_irq_enable(void)
       : "=r" (flags)
 #if defined(CONFIG_ARCH_HIPRI_INTERRUPT)
       : "i" (IRQ_FIQ_DAIF_MASK)
-#elif defined(CONFIG_ARCH_TRUSTZONE_SECURE)
-      : "i" (FIQ_DAIF_MASK)
 #else
       : "i" (IRQ_DAIF_MASK)
 #endif
@@ -484,7 +526,6 @@ static inline_function void up_irq_restore(irqstate_t flags)
     ((uintptr_t)((uint64_t *)(regs))[REG_SP_EL0])
 #endif
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

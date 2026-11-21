@@ -29,7 +29,7 @@
 #include <sched.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include "sched/sched.h"
 #include "group/group.h"
@@ -61,11 +61,21 @@ struct child_pool_s
   FAR struct child_status_s *freelist;
 };
 
+/* The search state of group_has_child() */
+
+struct child_search_s
+{
+  FAR struct task_group_s *group;
+  pid_t pid;
+  bool found;
+};
+
 /****************************************************************************
  * Private Data
  ****************************************************************************/
 
 static struct child_pool_s g_child_pool;
+static spinlock_t g_child_pool_lock = SP_UNLOCKED;
 
 /****************************************************************************
  * Private Functions
@@ -105,6 +115,28 @@ static void group_dump_children(FAR struct task_group_s *group,
 #else
 #  define group_dump_children(t,m)
 #endif
+
+/****************************************************************************
+ * Name: group_child_handler
+ *
+ * Description:
+ *   The nxsched_foreach() handler of group_has_child().
+ *
+ ****************************************************************************/
+
+static void group_child_handler(FAR struct tcb_s *tcb, FAR void *arg)
+{
+  FAR struct child_search_s *search = arg;
+  FAR struct task_group_s *group = tcb->group;
+
+  if (group != NULL && group != search->group &&
+      group->tg_ppid == search->group->tg_pid &&
+      (search->pid == INVALID_PROCESS_ID || group->tg_pid == search->pid) &&
+      (tcb->flags & TCB_FLAG_EXIT_PROCESSING) == 0)
+    {
+      search->found = true;
+    }
+}
 
 /****************************************************************************
  * Public Functions
@@ -169,17 +201,21 @@ void task_initialize(void)
 FAR struct child_status_s *group_alloc_child(void)
 {
   FAR struct child_status_s *ret;
+  irqstate_t flags;
 
   /* Return the status block at the head of the free list */
 
+  flags = spin_lock_irqsave(&g_child_pool_lock);
   ret = g_child_pool.freelist;
   if (ret)
     {
       g_child_pool.freelist = ret->flink;
       ret->flink            = NULL;
+      spin_unlock_irqrestore(&g_child_pool_lock, flags);
     }
   else
     {
+      spin_unlock_irqrestore(&g_child_pool_lock, flags);
       ret = kmm_zalloc(sizeof(*ret));
     }
 
@@ -206,12 +242,16 @@ FAR struct child_status_s *group_alloc_child(void)
 
 void group_free_child(FAR struct child_status_s *child)
 {
+  irqstate_t flags;
+
   /* Return the child status structure to the free list  */
 
   if (child)
     {
+      flags = spin_lock_irqsave(&g_child_pool_lock);
       child->flink          = g_child_pool.freelist;
       g_child_pool.freelist = child;
+      spin_unlock_irqrestore(&g_child_pool_lock, flags);
     }
 }
 
@@ -271,19 +311,23 @@ FAR struct child_status_s *group_find_child(FAR struct task_group_s *group,
                                             pid_t pid)
 {
   FAR struct child_status_s *child;
+  irqstate_t flags;
 
   DEBUGASSERT(group);
 
   /* Find the status structure with the matching PID  */
 
+  flags = spin_lock_irqsave(&group->tg_lock);
   for (child = group->tg_children; child; child = child->flink)
     {
       if (child->ch_pid == pid)
         {
+          spin_unlock_irqrestore(&group->tg_lock, flags);
           return child;
         }
     }
 
+  spin_unlock_irqrestore(&group->tg_lock, flags);
   return NULL;
 }
 
@@ -309,17 +353,21 @@ FAR struct child_status_s *group_find_child(FAR struct task_group_s *group,
 FAR struct child_status_s *group_exit_child(FAR struct task_group_s *group)
 {
   FAR struct child_status_s *child;
+  irqstate_t flags;
 
   /* Find the status structure of any child task that has exited. */
 
+  flags = spin_lock_irqsave(&group->tg_lock);
   for (child = group->tg_children; child; child = child->flink)
     {
       if ((child->ch_flags & CHILD_FLAG_EXITED) != 0)
         {
+          spin_unlock_irqrestore(&group->tg_lock, flags);
           return child;
         }
     }
 
+  spin_unlock_irqrestore(&group->tg_lock, flags);
   return NULL;
 }
 
@@ -350,11 +398,13 @@ FAR struct child_status_s *group_remove_child(FAR struct task_group_s *group,
 {
   FAR struct child_status_s *curr;
   FAR struct child_status_s *prev;
+  irqstate_t flags;
 
   DEBUGASSERT(group);
 
   /* Find the status structure with the matching PID */
 
+  flags = spin_lock_irqsave(&group->tg_lock);
   for (prev = NULL, curr = group->tg_children;
        curr;
        prev = curr, curr = curr->flink)
@@ -381,9 +431,12 @@ FAR struct child_status_s *group_remove_child(FAR struct task_group_s *group,
         }
 
       curr->flink = NULL;
+      spin_unlock_irqrestore(&group->tg_lock, flags);
       group_dump_children(group, "group_remove_child");
+      return curr;
     }
 
+  spin_unlock_irqrestore(&group->tg_lock, flags);
   return curr;
 }
 
@@ -409,11 +462,13 @@ void group_remove_children(FAR struct task_group_s *group)
 {
   FAR struct child_status_s *curr;
   FAR struct child_status_s *next;
+  irqstate_t flags;
 
   /* Remove all child structures for the TCB and return them to the
    * freelist.
    */
 
+  flags = spin_lock_irqsave(&group->tg_lock);
   for (curr = group->tg_children; curr; curr = next)
     {
       next = curr->flink;
@@ -421,7 +476,39 @@ void group_remove_children(FAR struct task_group_s *group)
     }
 
   group->tg_children = NULL;
+  spin_unlock_irqrestore(&group->tg_lock, flags);
+
   group_dump_children(group, "group_remove_children");
+}
+
+/****************************************************************************
+ * Name: group_has_child
+ *
+ * Description:
+ *   Check if a child of the task group is still running.  This also finds
+ *   the children that have no child status structure.
+ *
+ * Input Parameters:
+ *   group - The parent task group.
+ *   pid   - The PID of the child, or INVALID_PROCESS_ID for any child.
+ *
+ * Returned Value:
+ *   True if the child (or any child) has a thread that is not exiting.
+ *
+ * Assumptions:
+ *   Called from a critical section.
+ *
+ ****************************************************************************/
+
+bool group_has_child(FAR struct task_group_s *group, pid_t pid)
+{
+  struct child_search_s search;
+
+  search.group = group;
+  search.pid   = pid;
+  search.found = false;
+  nxsched_foreach(group_child_handler, &search);
+  return search.found;
 }
 
 #endif /* CONFIG_SCHED_HAVE_PARENT && CONFIG_SCHED_CHILD_STATUS */

@@ -40,7 +40,7 @@
 #  define OK    (0)
 #else
 #  include <nuttx/config.h>          /* NuttX configuration */
-#  include <debug.h>                 /* For nerr, info */
+#  include <nuttx/debug.h>                 /* For nerr, info */
 #  include <nuttx/compiler.h>        /* For CONFIG_CPP_HAVE_WARNING */
 #  include "netutils/dhcpd.h"        /* Advertised DHCPD APIs */
 #endif
@@ -57,6 +57,7 @@
 #include <unistd.h>
 #include <time.h>
 #include <errno.h>
+#include <stdlib.h>
 
 #include <net/if.h>
 #include <netinet/in.h>
@@ -429,11 +430,11 @@ struct lease_s *dhcpd_setlease(const uint8_t *mac,
 
   if (ndx >= 0 && ndx < CONFIG_NETUTILS_DHCPD_MAXLEASES)
     {
-       ret = &g_state.ds_leases[ndx];
-       memcpy(ret->mac, mac, DHCP_HLEN_ETHERNET);
-       ret->allocated = true;
+      ret = &g_state.ds_leases[ndx];
+      memcpy(ret->mac, mac, DHCP_HLEN_ETHERNET);
+      ret->allocated = true;
 #ifdef HAVE_LEASE_TIME
-       ret->expiry = dhcpd_time() + expiry;
+      ret->expiry = dhcpd_time() + expiry;
 #endif
     }
 
@@ -482,6 +483,7 @@ static FAR struct lease_s *dhcpd_findbyipaddr(in_addr_t ipaddr)
     {
       FAR struct lease_s *lease =
         &g_state.ds_leases[ipaddr - g_dhcpd_config.ds_startip];
+
       if (lease->allocated > 0)
         {
           return lease;
@@ -498,7 +500,8 @@ static FAR struct lease_s *dhcpd_findbyipaddr(in_addr_t ipaddr)
 static in_addr_t dhcpd_allocipaddr(void)
 {
   struct lease_s *lease = NULL;
-  in_addr_t ipaddr, startaddr;
+  in_addr_t ipaddr;
+  in_addr_t startaddr;
 
   ipaddr = startaddr = g_dhcpd_config.ds_startip;
   for (; ipaddr <= g_dhcpd_config.ds_endip; ipaddr++)
@@ -515,10 +518,10 @@ static in_addr_t dhcpd_allocipaddr(void)
       lease = dhcpd_findbyipaddr(ipaddr);
       if ((!lease || dhcpd_leaseexpired(lease)))
         {
-#ifdef CONFIG_CPP_HAVE_WARNING
-#  warning "FIXME: Should check if anything responds to an ARP request or ping"
-#  warning "       to verify that there is no other user of this IP address"
-#endif
+          /* FIXME: Should check if anything responds to an ARP request or
+           * ping to verify that there is no other user of this IP address.
+           */
+
           memset(g_state.ds_leases[ipaddr - startaddr].mac,
           0, DHCP_HLEN_ETHERNET);
           g_state.ds_leases[ipaddr - startaddr].allocated = true;
@@ -543,6 +546,7 @@ static inline bool dhcpd_parseoptions(void)
 {
   uint32_t tmp;
   uint8_t *ptr;
+  uint8_t option;
 #ifndef CONFIG_NET_DHCP_LIGHT
   uint8_t overloaded;
   uint8_t currfield;
@@ -581,18 +585,37 @@ static inline bool dhcpd_parseoptions(void)
 
   do
     {
+      option = ptr[DHCPD_OPTION_CODE];
+
+      if (option == DHCP_OPTION_PAD)
+        {
+          optlen = 1;
+        }
+      else if (option != DHCP_OPTION_END)
+        {
+          if (remaining < 2)
+            {
+              return false;
+            }
+
+          optlen = ptr[DHCPD_OPTION_LENGTH] + 2;
+          if (optlen > remaining)
+            {
+              return false;
+            }
+        }
+
       /* The form of an option is:
        *   code   - 1 byte
        *   length - 1 byte
        *   data   - variable number of bytes
        */
 
-      switch (ptr[DHCPD_OPTION_CODE])
+      switch (option)
         {
           /* Skip over any padding bytes */
 
           case DHCP_OPTION_PAD:
-            optlen = 1;
             break;
 
           /* the Overload option is used to indicate that the DHCP 'sname'
@@ -614,8 +637,7 @@ static inline bool dhcpd_parseoptions(void)
 
 #ifndef CONFIG_NET_DHCP_LIGHT
           case DHCP_OPTION_OVERLOAD:
-            optlen = ptr[DHCPD_OPTION_LENGTH] + 2;
-            if (optlen >= 3 && optlen < remaining)
+            if (optlen >= 3)
               {
                 overloaded = ptr[DHCPD_OPTION_DATA];
               }
@@ -630,6 +652,7 @@ static inline bool dhcpd_parseoptions(void)
                 ptr       = g_state.ds_inpacket.file;
                 remaining = sizeof(g_state.ds_inpacket.file);
                 currfield = DHCPD_FILE_FIELD;
+                continue;
               }
             else if (currfield == DHCPD_FILE_FIELD &&
                      (overloaded & DHCPD_SNAME_FIELD) != 0)
@@ -637,6 +660,7 @@ static inline bool dhcpd_parseoptions(void)
                 ptr       = g_state.ds_inpacket.sname;
                 remaining = sizeof(g_state.ds_inpacket.sname);
                 currfield = DHCPD_SNAME_FIELD;
+                continue;
               }
             else
               {
@@ -648,8 +672,7 @@ static inline bool dhcpd_parseoptions(void)
 #endif
 
           case DHCP_OPTION_REQ_IPADDR: /* Requested IP Address */
-            optlen = ptr[DHCPD_OPTION_LENGTH] + 2;
-            if (optlen >= 6 && optlen < remaining)
+            if (optlen >= 6)
               {
                 memcpy(&tmp, &ptr[DHCPD_OPTION_DATA], 4);
                 g_state.ds_optreqip = (in_addr_t)ntohl(tmp);
@@ -657,25 +680,22 @@ static inline bool dhcpd_parseoptions(void)
             break;
 
           case DHCP_OPTION_LEASE_TIME: /* IP address lease time */
-             optlen = ptr[DHCPD_OPTION_LENGTH] + 2;
-            if (optlen >= 6 && optlen < remaining)
+            if (optlen >= 6)
               {
                 memcpy(&tmp, &ptr[DHCPD_OPTION_DATA], 4);
-                g_state.ds_optleasetime = (time_t)ntohl(tmp);
+                g_state.ds_optleasetime = ntohl(tmp);
               }
             break;
 
-         case DHCP_OPTION_MSG_TYPE: /* DHCP message type */
-            optlen = ptr[DHCPD_OPTION_LENGTH] + 2;
-            if (optlen >= 3 && optlen < remaining)
+          case DHCP_OPTION_MSG_TYPE: /* DHCP message type */
+            if (optlen >= 3)
               {
                 g_state.ds_optmsgtype = ptr[DHCPD_OPTION_DATA];
               }
             break;
 
           case DHCP_OPTION_SERVER_ID: /* Server identifier */
-            optlen = ptr[DHCPD_OPTION_LENGTH] + 2;
-            if (optlen >= 6 && optlen < remaining)
+            if (optlen >= 6)
               {
                 memcpy(&tmp, &ptr[DHCPD_OPTION_DATA], 4);
                 g_state.ds_optserverip = (in_addr_t)ntohl(tmp);
@@ -686,7 +706,6 @@ static inline bool dhcpd_parseoptions(void)
 
             /* Skip over unsupported options */
 
-            optlen = ptr[DHCPD_OPTION_LENGTH] + 2;
             break;
         }
 
@@ -785,7 +804,7 @@ static int dhcpd_addoption(uint8_t *option)
 
           memcpy(g_state.ds_optend, option, len);
           g_state.ds_optend += len;
-         *g_state.ds_optend  = DHCP_OPTION_END;
+          *g_state.ds_optend  = DHCP_OPTION_END;
         }
     }
 
@@ -1046,6 +1065,7 @@ static inline int dhcpd_sendoffer(int sockfd, in_addr_t ipaddr,
   in_addr_t netaddr;
 #ifdef HAVE_DNSIP
   uint32_t dnsaddr;
+
   dnsaddr = htonl(g_dhcpd_config.ds_dnsip);
 #endif
   /* IP address is in host order */
@@ -1108,6 +1128,7 @@ int dhcpd_sendack(int sockfd, in_addr_t ipaddr)
   in_addr_t netaddr;
 #ifdef HAVE_DNSIP
   uint32_t dnsaddr;
+
   dnsaddr = htonl(g_dhcpd_config.ds_dnsip);
 #endif
 
@@ -1310,6 +1331,7 @@ static inline int dhcpd_request(int sockfd)
            */
 
           uint32_t tmp = htonl(ipaddr);
+
           if (memcmp(&tmp, g_state.ds_inpacket.ciaddr, 4) == 0)
             {
               response = DHCPACK;
@@ -1519,7 +1541,8 @@ static pid_t dhcpd_get_pid(void)
 
 #if !defined(CONFIG_BUILD_KERNEL)
   pid = g_dhcpd_daemon.ds_pid;
-#elif defined(CONFIG_SYSTEM_POPEN)
+#elif defined(CONFIG_PIPES) && defined(CONFIG_LIBC_EXECFUNCS) && \
+      defined(CONFIG_SCHED_WAITPID)
   FAR FILE *fp;
   char line[32];
 
@@ -1555,6 +1578,7 @@ static pid_t dhcpd_get_pid(void)
  *
  ****************************************************************************/
 
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
 static void
 dhcpd_signal_handler(int signo, FAR siginfo_t *info, FAR void *ctx)
 {
@@ -1562,6 +1586,7 @@ dhcpd_signal_handler(int signo, FAR siginfo_t *info, FAR void *ctx)
 
   g_dhcpd_daemon.ds_state = DHCPD_STOP_REQUESTED;
 }
+#endif
 
 /****************************************************************************
  * Public Functions
@@ -1573,7 +1598,9 @@ dhcpd_signal_handler(int signo, FAR siginfo_t *info, FAR void *ctx)
 
 int dhcpd_run(FAR const char *interface)
 {
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
   struct sigaction act;
+#endif
   int sockfd = -1;
   int nbytes;
 
@@ -1602,11 +1629,12 @@ int dhcpd_run(FAR const char *interface)
 
   /* Install signal handler for CONFIG_NETUTILS_DHCPD_SIGWAKEUP */
 
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
   memset(&act, 0, sizeof(act));
   act.sa_sigaction = dhcpd_signal_handler;
   act.sa_flags = SA_SIGINFO;
   sigaction(CONFIG_NETUTILS_DHCPD_SIGWAKEUP, &act, NULL);
-
+#endif
   /* Indicate that we have started */
 
   g_dhcpd_daemon.ds_state = DHCPD_RUNNING;
@@ -1622,8 +1650,8 @@ int dhcpd_run(FAR const char *interface)
           sockfd = dhcpd_openlistener(interface);
           if (sockfd < 0)
             {
-                nerr("ERROR: Failed to create socket\n");
-                break;
+              nerr("ERROR: Failed to create socket\n");
+              break;
             }
         }
 

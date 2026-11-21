@@ -32,6 +32,7 @@
 #include <malloc.h>
 #include <sched.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -95,7 +96,7 @@ static const char g_var3_value[]   = "GoodValue3";
 static const char g_bad_value1[]   = "BadValue1";
 static const char g_bad_value2[]   = "BadValue2";
 
-static const char g_putenv_value[] = "Variable1=BadValue3";
+static char g_putenv_value[] = "Variable1=BadValue3";
 #endif
 
 /****************************************************************************
@@ -155,6 +156,7 @@ static void show_variable(const char *var_name, const char *exptd_value,
                           bool var_valid)
 {
   char *actual_value = getenv(var_name);
+
   if (actual_value)
     {
       if (var_valid)
@@ -224,6 +226,28 @@ static int user_main(int argc, char *argv[])
   g_mmbefore = mallinfo();
   g_mmprevious = g_mmbefore;
 
+  /* Run the two fork primitives first.  They exercise the lowest-level
+   * machinery in the suite, so a fault takes the process down rather than
+   * reporting a failure -- better to learn that in seconds.
+   */
+
+/* The simulator advertises vfork() but takes the process down when the test
+ * runs it.  Excluded since apps ee7642793, "temporary remove vfork test on
+ * arch/sim".
+ */
+
+#if defined(CONFIG_ARCH_HAVE_VFORK) && !defined(CONFIG_ARCH_SIM)
+  printf("\nuser_main: vfork() test\n");
+  vfork_test();
+  check_test_memory_usage();
+#endif
+
+#ifdef CONFIG_ARCH_HAVE_FORK
+  printf("\nuser_main: fork() test\n");
+  fork_test();
+  check_test_memory_usage();
+#endif
+
   printf("\nuser_main: Begin argument test\n");
   printf("user_main: Started with argc=%d\n", argc);
 
@@ -264,8 +288,15 @@ static int user_main(int argc, char *argv[])
 
   /* Test misc libc functions. */
 
+#ifdef CONFIG_TESTING_OSTEST_POLL_CLOSE
+  printf("\nuser_main: close during poll test\n");
+  poll_close_test();
+  check_test_memory_usage();
+#endif
+
   printf("\nuser_main: libc tests\n");
   memmem_test();
+  strto_test();
   check_test_memory_usage();
 
   /* If retention of child status is enable, then suppress it for this task.
@@ -278,20 +309,21 @@ static int user_main(int argc, char *argv[])
    * verify that status is retained correctly.
    */
 
-#if defined(CONFIG_SCHED_HAVE_PARENT) && defined(CONFIG_SCHED_CHILD_STATUS)
-    {
-      struct sigaction sa;
-      int ret;
+#if defined(CONFIG_SCHED_HAVE_PARENT) && defined(CONFIG_SCHED_CHILD_STATUS) && \
+    defined(CONFIG_ENABLE_ALL_SIGNALS)
+  {
+    struct sigaction sa;
+    int ret;
 
-      sa.sa_handler = SIG_IGN;
-      sa.sa_flags = SA_NOCLDWAIT;
-      ret = sigaction(SIGCHLD, &sa, NULL);
-      if (ret < 0)
-        {
-          printf("user_main: ERROR: sigaction failed: %d\n", errno);
-          ASSERT(false);
-        }
-    }
+    sa.sa_handler = SIG_IGN;
+    sa.sa_flags = SA_NOCLDWAIT;
+    ret = sigaction(SIGCHLD, &sa, NULL);
+    if (ret < 0)
+      {
+        printf("user_main: ERROR: sigaction failed: %d\n", errno);
+        ASSERT(false);
+      }
+  }
 #endif
 
 #ifndef CONFIG_DISABLE_ENVIRON
@@ -380,8 +412,48 @@ static int user_main(int argc, char *argv[])
       check_test_memory_usage();
 #endif
 
-#if !defined(CONFIG_DISABLE_PTHREAD) && defined(__KERNEL__) && \
-    defined(CONFIG_SCHED_WORKQUEUE)
+#if defined(CONFIG_FS_CHROOT) && defined(CONFIG_SCHED_WAITPID) && \
+    !defined(CONFIG_BUILD_KERNEL)
+      /* Check chroot() filesystem jail */
+
+      printf("\nuser_main: chroot test\n");
+      if (chroot_test() != 0)
+        {
+          printf("user_main: ERROR chroot test failed\n");
+          ASSERT(false);
+        }
+
+      check_test_memory_usage();
+#endif
+
+#if defined(CONFIG_SCHED_CAPABILITIES) && defined(CONFIG_SCHED_WAITPID) && \
+    !defined(CONFIG_BUILD_KERNEL)
+      /* Check process capabilities */
+
+      printf("\nuser_main: caps test\n");
+      if (caps_test() != 0)
+        {
+          printf("user_main: ERROR caps test failed\n");
+          ASSERT(false);
+        }
+
+      check_test_memory_usage();
+#endif
+
+#if defined(CONFIG_TESTING_OSTEST_MULTIUSER) && defined(CONFIG_SCHED_USER_IDENTITY)
+      /* Multi-user identity and file permission regression tests */
+
+      printf("\nuser_main: multi-user test\n");
+      if (multiuser_test() != 0)
+        {
+          printf("user_main: ERROR multi-user test failed\n");
+          ASSERT(false);
+        }
+
+      check_test_memory_usage();
+#endif
+
+#if defined(CONFIG_TESTING_OSTEST_WQUEUE) && defined(CONFIG_BUILD_FLAT)
       /* Check work queues */
 
       printf("\nuser_main: wqueue test\n");
@@ -488,6 +560,14 @@ static int user_main(int argc, char *argv[])
       check_test_memory_usage();
 #endif
 
+#ifdef CONFIG_TESTING_OSTEST_PTHREAD_SIGQUEUE
+      /* Verify pthread_sigqueue interface */
+
+      printf("\nuser_main: pthread_sigqueue test\n");
+      pthread_sigqueue_test();
+      check_test_memory_usage();
+#endif
+
       /* Verify pthreads and condition variable timed waits */
 
       printf("\nuser_main: timed wait test\n");
@@ -498,25 +578,35 @@ static int user_main(int argc, char *argv[])
 #if !defined(CONFIG_DISABLE_MQUEUE) && !defined(CONFIG_DISABLE_PTHREAD)
       /* Verify pthreads and message queues */
 
-      printf("\nuser_main: message queue test\n");
-      mqueue_test();
-      check_test_memory_usage();
-#endif
-
-#if !defined(CONFIG_DISABLE_MQUEUE) && !defined(CONFIG_DISABLE_PTHREAD)
-      /* Verify pthreads and message queues */
-
       printf("\nuser_main: timed message queue test\n");
       timedmqueue_test();
       check_test_memory_usage();
 #endif
 
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
       /* Verify that we can modify the signal mask */
 
       printf("\nuser_main: sigprocmask test\n");
       sigprocmask_test();
       check_test_memory_usage();
 
+#if !defined(CONFIG_DISABLE_MQUEUE) && !defined(CONFIG_DISABLE_PTHREAD)
+      /* Verify pthreads and message queues */
+
+      printf("\nuser_main: message queue test\n");
+      mqueue_test();
+      check_test_memory_usage();
+#endif
+
+#if defined(CONFIG_SIG_SIGSTOP_ACTION) && defined(CONFIG_SIG_SIGKILL_ACTION) && \
+    !defined(CONFIG_BUILD_KERNEL)
+      printf("\nuser_main: signal action test\n");
+      suspend_test();
+      check_test_memory_usage();
+#endif
+#endif /* !CONFIG_DISABLE_ALL_SIGNALS */
+
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
       /* Verify signal handlers */
 
       printf("\nuser_main: signal handler test\n");
@@ -527,33 +617,40 @@ static int user_main(int argc, char *argv[])
       signest_test();
       check_test_memory_usage();
 
-#if defined(CONFIG_SIG_SIGSTOP_ACTION) && defined(CONFIG_SIG_SIGKILL_ACTION) && \
-    !defined(CONFIG_BUILD_KERNEL)
-      printf("\nuser_main: signal action test\n");
-      suspend_test();
-      check_test_memory_usage();
-#endif
-
-#ifdef CONFIG_BUILD_FLAT
-      printf("\nuser_main: wdog test\n");
-      wdog_test();
-      check_test_memory_usage();
-#endif
-
 #ifndef CONFIG_DISABLE_POSIX_TIMERS
       /* Verify posix timers (with SIGEV_SIGNAL) */
 
       printf("\nuser_main: POSIX timer test\n");
       timer_test();
       check_test_memory_usage();
+#endif
+#endif
 
-#ifdef CONFIG_SIG_EVTHREAD
+#ifdef CONFIG_BUILD_FLAT
+      printf("\nuser_main: spinlock test\n");
+      spinlock_test();
+      check_test_memory_usage();
+
+      printf("\nuser_main: wdog test\n");
+      wdog_test();
+      check_test_memory_usage();
+
+      /* Verify hrtimer */
+
+#  ifdef CONFIG_HRTIMER
+      printf("\nuser_main: hrtimer test\n");
+      hrtimer_test();
+      check_test_memory_usage();
+#  endif
+#endif
+
+#if !defined(CONFIG_DISABLE_POSIX_TIMERS) && \
+    defined(CONFIG_SIG_EVTHREAD)
       /* Verify posix timers (with SIGEV_THREAD) */
 
       printf("\nuser_main: SIGEV_THREAD timer test\n");
       sigev_thread_test();
       check_test_memory_usage();
-#endif
 #endif
 
 #if !defined(CONFIG_DISABLE_PTHREAD) && CONFIG_RR_INTERVAL > 0
@@ -606,15 +703,15 @@ static int user_main(int argc, char *argv[])
       check_test_memory_usage();
 #endif
 
-#if defined(CONFIG_ARCH_HAVE_FORK) && defined(CONFIG_SCHED_WAITPID) && \
-   !defined(CONFIG_ARCH_SIM)
-      printf("\nuser_main: vfork() test\n");
-      vfork_test();
-#endif
-
 #if defined(CONFIG_SMP) && defined(CONFIG_BUILD_FLAT)
       printf("\nuser_main: smp call test\n");
       smp_call_test();
+#endif
+
+#if defined(CONFIG_SMP) && defined(CONFIG_BUILD_FLAT) && \
+    defined(CONFIG_STACK_COLORATION) && CONFIG_ARCH_INTERRUPTSTACK > 3
+      printf("\nuser_main: interrupt stack test\n");
+      intstack_test();
 #endif
 
 #if defined(CONFIG_SCHED_EVENTS) && defined(CONFIG_BUILD_FLAT)
@@ -625,11 +722,12 @@ static int user_main(int argc, char *argv[])
       check_test_memory_usage();
 #endif
 
-#if defined(CONFIG_HRTIMER) && defined(CONFIG_BUILD_FLAT)
-      /* Verify hrtimer */
+#if defined(CONFIG_ARCH_PERF_EVENTS) && \
+    !defined(CONFIG_ARCH_PERF_EVENTS_USER_ACCESS) && defined(CONFIG_BUILD_FLAT)
+      /* Verify performance event time counter */
 
-      printf("\nuser_main: hrtimer test\n");
-      hrtimer_test();
+      printf("\nuser_main: performance event time counter test\n");
+      perf_gettime_test();
       check_test_memory_usage();
 #endif
 
@@ -705,6 +803,14 @@ int main(int argc, FAR char **argv)
   if (argc >= 2 && strcmp(argv[1], "user_main") == 0)
     {
       return user_main(argc - 1 , &argv[1]);
+    }
+#endif
+
+#ifdef CONFIG_TESTING_OSTEST_WQUEUE
+  if (argc == 2 && strcmp(argv[1], "wqueue") == 0)
+    {
+      wqueue_test();
+      return EXIT_SUCCESS;
     }
 #endif
 

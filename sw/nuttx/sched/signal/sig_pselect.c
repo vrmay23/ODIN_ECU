@@ -102,7 +102,7 @@ int pselect(int nfds, FAR fd_set *readfds, FAR fd_set *writefds,
        * us to not wait. Restore the original sigprocmask.
        */
 
-      rtcb->sigprocmask = saved_sigprocmask;
+      nxsig_restoremask(rtcb, &saved_sigprocmask);
       leave_critical_section(flags);
       set_errno(EINTR);
     }
@@ -116,7 +116,7 @@ int pselect(int nfds, FAR fd_set *readfds, FAR fd_set *writefds,
       if (timeout)
         {
           timeval_buf.tv_sec  = timeout->tv_sec;
-          timeval_buf.tv_usec = NSEC2USEC(timeout->tv_nsec);
+          timeval_buf.tv_usec = (long)(timeout->tv_nsec / NSEC_PER_USEC);
           timeval = &timeval_buf;
         }
 
@@ -124,7 +124,7 @@ int pselect(int nfds, FAR fd_set *readfds, FAR fd_set *writefds,
 
       /* We are running again, restore the original sigprocmask */
 
-      rtcb->sigprocmask = saved_sigprocmask;
+      nxsig_restoremask(rtcb, &saved_sigprocmask);
       leave_critical_section(flags);
 
       /* Now, handle the (rare?) case where (a) a blocked signal was received

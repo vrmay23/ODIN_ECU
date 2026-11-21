@@ -78,12 +78,32 @@ ifeq ($(CONFIG_SENSORS_DHTXX),y)
   CSRCS += dhtxx.c
 endif
 
+# These drivers can be used with sensor connected over SPI or I2C bus
+
+ifeq ($(CONFIG_SENSORS_BMI160),y)
+  CSRCS += bmi160_base.c
+ifeq ($(CONFIG_SENSORS_BMI160_UORB),y)
+  CSRCS += bmi160_uorb.c
+else
+  CSRCS += bmi160.c
+endif
+endif
+
 ifeq ($(CONFIG_SENSORS_BMI270),y)
   CSRCS += bmi270_base.c
 ifeq ($(CONFIG_SENSORS_BMI270_UORB),y)
   CSRCS += bmi270_uorb.c
 else
   CSRCS += bmi270.c
+endif
+endif
+
+ifeq ($(CONFIG_SENSORS_BMI088),y)
+  CSRCS += bmi088_base.c
+ifeq ($(CONFIG_SENSORS_BMI088_UORB),y)
+  CSRCS += bmi088_uorb.c
+else
+  CSRCS += bmi088.c
 endif
 endif
 
@@ -143,6 +163,10 @@ ifeq ($(CONFIG_SENSORS_LSM6DSO32),y)
   CSRCS += lsm6dso32_uorb.c
 endif
 
+ifeq ($(CONFIG_SENSORS_LSM6DS3TRC),y)
+  CSRCS += lsm6ds3trc_uorb.c
+endif
+
 ifeq ($(CONFIG_SENSORS_LSM9DS1),y)
   CSRCS += lsm9ds1_base.c
   ifeq ($(CONFIG_SENSORS_LSM9DS1_UORB),y)
@@ -154,6 +178,10 @@ endif
 
 ifeq ($(CONFIG_SENSORS_MSA301),y)
   CSRCS += msa301.c
+endif
+
+ifeq ($(CONFIG_SENSORS_LPS22HB),y)
+  CSRCS += lps22hb_uorb.c
 endif
 
 ifeq ($(CONFIG_SENSORS_LPS25H),y)
@@ -173,30 +201,16 @@ else
 endif
 endif
 
+ifeq ($(CONFIG_SENSORS_BH1745NUC),y)
+  CSRCS += bh1745nuc_uorb.c
+endif
+
 ifeq ($(CONFIG_SENSORS_BH1750FVI),y)
   CSRCS += bh1750fvi.c
 endif
 
 ifeq ($(CONFIG_SENSORS_BMG160),y)
   CSRCS += bmg160.c
-endif
-
-ifeq ($(CONFIG_SENSORS_BMI160),y)
-  CSRCS += bmi160_base.c
-ifeq ($(CONFIG_SENSORS_BMI160_UORB),y)
-  CSRCS += bmi160_uorb.c
-else
-  CSRCS += bmi160.c
-endif
-endif
-
-ifeq ($(CONFIG_SENSORS_BMI088),y)
-  CSRCS += bmi088_base.c
-ifeq ($(CONFIG_SENSORS_BMI088_UORB),y)
-  CSRCS += bmi088_uorb.c
-else
-  CSRCS += bmi088.c
-endif
 endif
 
 ifeq ($(CONFIG_SENSORS_BMP180),y)
@@ -220,12 +234,16 @@ ifeq ($(CONFIG_SENSORS_BME688),y)
   CSRCS += bme688_uorb.c
 endif
 
+ifeq ($(CONFIG_SENSORS_CCS811),y)
+  CSRCS += ccs811_uorb.c
+endif
+
 ifeq ($(CONFIG_SENSORS_ISL29023),y)
   CSRCS += isl29023.c
 endif
 
 ifeq ($(CONFIG_SENSORS_HTS221),y)
-  CSRCS += hts221.c
+  CSRCS += hts221_uorb.c
 endif
 
 ifeq ($(CONFIG_SENSORS_LIS2MDL),y)
@@ -281,7 +299,11 @@ ifeq ($(CONFIG_SENSORS_INA219),y)
 endif
 
 ifeq ($(CONFIG_SENSORS_INA226),y)
+ifeq ($(CONFIG_SENSORS_INA226_UORB),y)
+  CSRCS += ina226_uorb.c
+else
   CSRCS += ina226.c
+endif
 endif
 
 ifeq ($(CONFIG_SENSORS_INA3221),y)
@@ -336,8 +358,20 @@ ifeq ($(CONFIG_SENSORS_BMM150),y)
   CSRCS += bmm150_uorb.c
 endif
 
+ifeq ($(CONFIG_SENSORS_AMG88XX),y)
+  CSRCS += amg88xx.c
+endif
+
 ifeq ($(CONFIG_SENSORS_TMP112),y)
+ifeq ($(CONFIG_SENSORS_TMP112_UORB),y)
+  CSRCS += tmp112_uorb.c
+else
   CSRCS += tmp112.c
+endif
+endif
+
+ifeq ($(CONFIG_SENSORS_TC74),y)
+  CSRCS += tc74.c
 endif
 
 endif # CONFIG_I2C
@@ -354,12 +388,20 @@ ifeq ($(CONFIG_SENSORS_ADXL362),y)
   CSRCS += adxl362_uorb.c
 endif
 
+ifeq ($(CONFIG_SENSORS_ADXL367),y)
+  CSRCS += adxl367.c
+endif
+
 ifeq ($(CONFIG_SENSORS_ADXL372),y)
 ifeq ($(CONFIG_SENSORS_ADXL372_UORB),y)
   CSRCS += adxl372_uorb.c
 else
   CSRCS += adxl372.c
 endif
+endif
+
+ifeq ($(CONFIG_SENSORS_LIS3DSH_UORB),y)
+  CSRCS += lis3dsh_uorb.c
 endif
 
 ifeq ($(CONFIG_LIS3DSH),y)
@@ -382,6 +424,10 @@ ifeq ($(CONFIG_SENSORS_MPL115A),y)
   CSRCS += mpl115a.c
 endif
 
+ifeq ($(CONFIG_SENSORS_MT6816),y)
+  CSRCS += mt6816.c
+endif
+
 ifeq ($(CONFIG_SENSORS_LIS3MDL),y)
   CSRCS += lis3mdl.c
 endif
@@ -402,6 +448,10 @@ ifeq ($(CONFIG_SENSORS_AS5048A),y)
   CSRCS += as5048a.c
 endif
 
+ifeq ($(CONFIG_SENSORS_SCL3300),y)
+  CSRCS += scl3300_uorb.c
+endif
+
 endif # CONFIG_SPI
 
 # These drivers depend on 1WIRE support
@@ -416,6 +466,10 @@ endif # CONFIG_1WIRE
 
 ifeq ($(CONFIG_SENSORS_MPU60X0),y)
   CSRCS += mpu60x0.c
+endif
+
+ifeq ($(CONFIG_SENSORS_MPU6050),y)
+  CSRCS += mpu6050_uorb.c
 endif
 
 ifeq ($(CONFIG_SENSORS_MPU9250),y)
@@ -480,6 +534,10 @@ endif
 
 ifeq ($(CONFIG_SENSORS_CXD5602PWBIMU),y)
   CSRCS += cxd5602pwbimu.c
+endif
+
+ifeq ($(CONFIG_SENSORS_SHTC3),y)
+  CSRCS += shtc3_uorb.c
 endif
 
 # Include sensor driver build support

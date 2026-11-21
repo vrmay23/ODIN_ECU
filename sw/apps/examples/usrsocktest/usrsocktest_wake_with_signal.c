@@ -24,6 +24,8 @@
  * Included Files
  ****************************************************************************/
 
+#include <signal.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <assert.h>
 #include <netinet/in.h>
@@ -146,10 +148,19 @@ static void do_usrsock_blocking_socket_thread(FAR void *param)
   TEST_ASSERT_TRUE(test_hang);
   TEST_ASSERT_TRUE(test_abort);
 
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+  pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL);
+#endif
+
   /* Allow main thread to hang usrsock daemon at this point. */
 
   sem_post(&tid_startsem);
   sem_wait(&tid_releasesem);
+
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_testcancel();
+#endif
 
   /* Attempt hanging open socket. */
 
@@ -176,6 +187,11 @@ static void do_usrsock_blocking_close_thread(FAR void *param)
   TEST_ASSERT_TRUE(test_hang);
   TEST_ASSERT_TRUE(test_abort);
 
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+  pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL);
+#endif
+
   /* Open socket. */
 
   test_sd[tidx] = socket(AF_INET, SOCK_STREAM, 0);
@@ -189,6 +205,10 @@ static void do_usrsock_blocking_close_thread(FAR void *param)
 
   sem_post(&tid_startsem);
   sem_wait(&tid_releasesem);
+
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_testcancel();
+#endif
 
   /* Attempt hanging close socket. */
 
@@ -214,6 +234,11 @@ static void do_usrsock_blocking_connect_thread(FAR void *param)
 
   TEST_ASSERT_TRUE(test_hang || !test_hang);
 
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+  pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL);
+#endif
+
   /* Open socket. */
 
   test_sd[tidx] = socket(AF_INET, SOCK_STREAM, 0);
@@ -227,6 +252,10 @@ static void do_usrsock_blocking_connect_thread(FAR void *param)
 
   sem_post(&tid_startsem);
   sem_wait(&tid_releasesem);
+
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_testcancel();
+#endif
 
   /* Attempt blocking connect. */
 
@@ -257,6 +286,11 @@ static void do_usrsock_blocking_setsockopt_thread(FAR void *param)
   bool test_abort = !!(test_flags & TEST_FLAG_DAEMON_ABORT);
   bool test_hang = !!(test_flags & TEST_FLAG_PAUSE_USRSOCK_HANDLING);
 
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+  pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL);
+#endif
+
   /* Open socket. */
 
   test_sd[tidx] = socket(AF_INET, SOCK_STREAM, 0);
@@ -273,6 +307,10 @@ static void do_usrsock_blocking_setsockopt_thread(FAR void *param)
 
   sem_post(&tid_startsem);
   sem_wait(&tid_releasesem);
+
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_testcancel();
+#endif
 
   /* Attempt hanging setsockopt. */
 
@@ -304,6 +342,11 @@ static void do_usrsock_blocking_getsockopt_thread(FAR void *param)
   bool test_abort = !!(test_flags & TEST_FLAG_DAEMON_ABORT);
   bool test_hang = !!(test_flags & TEST_FLAG_PAUSE_USRSOCK_HANDLING);
 
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+  pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL);
+#endif
+
   /* Open socket. */
 
   test_sd[tidx] = socket(AF_INET, SOCK_STREAM, 0);
@@ -320,6 +363,10 @@ static void do_usrsock_blocking_getsockopt_thread(FAR void *param)
 
   sem_post(&tid_startsem);
   sem_wait(&tid_releasesem);
+
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_testcancel();
+#endif
 
   /* Attempt hanging getsockopt. */
 
@@ -352,6 +399,11 @@ static void do_usrsock_blocking_send_thread(FAR void *param)
 
   TEST_ASSERT_TRUE(test_hang || !test_hang);
 
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+  pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL);
+#endif
+
   /* Open socket. */
 
   test_sd[tidx] = socket(AF_INET, SOCK_STREAM, 0);
@@ -371,6 +423,10 @@ static void do_usrsock_blocking_send_thread(FAR void *param)
 
   sem_post(&tid_startsem);
   sem_wait(&tid_releasesem);
+
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_testcancel();
+#endif
 
   /* Attempt blocking send. */
 
@@ -401,6 +457,11 @@ static void do_usrsock_blocking_recv_thread(FAR void *param)
 
   TEST_ASSERT_TRUE(test_hang || !test_hang);
 
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+  pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL);
+#endif
+
   /* Open socket. */
 
   test_sd[tidx] = socket(AF_INET, SOCK_STREAM, 0);
@@ -420,6 +481,10 @@ static void do_usrsock_blocking_recv_thread(FAR void *param)
 
   sem_post(&tid_startsem);
   sem_wait(&tid_releasesem);
+
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_testcancel();
+#endif
 
   /* Attempt blocking recv. */
 
@@ -445,7 +510,8 @@ static void do_usrsock_blocking_poll_thread(FAR void *param)
   intptr_t tidx = (intptr_t)param;
   struct sockaddr_in addr;
   int ret;
-  struct pollfd pfd = {
+  struct pollfd pfd =
+  {
   };
 
   bool test_abort = !!(test_flags & TEST_FLAG_DAEMON_ABORT);
@@ -453,6 +519,11 @@ static void do_usrsock_blocking_poll_thread(FAR void *param)
 
   TEST_ASSERT_TRUE(test_abort);
   TEST_ASSERT_TRUE(test_hang || !test_hang);
+
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+  pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL);
+#endif
 
   /* Open socket. */
 
@@ -473,6 +544,10 @@ static void do_usrsock_blocking_poll_thread(FAR void *param)
 
   sem_post(&tid_startsem);
   sem_wait(&tid_releasesem);
+
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  pthread_testcancel();
+#endif
 
   /* Attempt poll. */
 
@@ -502,6 +577,12 @@ static FAR void *usrsock_blocking_poll_thread(FAR void *param)
   return NULL;
 }
 
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
+static void wake_signal(int signo)
+{
+}
+#endif
+
 static void do_wake_test(enum e_test_type type, int flags)
 {
   int ret;
@@ -509,12 +590,26 @@ static void do_wake_test(enum e_test_type type, int flags)
   int tidx;
   bool test_abort = !!(flags & TEST_FLAG_DAEMON_ABORT);
   bool test_hang = !!(flags & TEST_FLAG_PAUSE_USRSOCK_HANDLING);
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
+  struct sigaction sa;
+#endif
 
   /* Start test daemon. */
 
   TEST_ASSERT_EQUAL(OK,
                     usrsocktest_daemon_start(&usrsocktest_daemon_config));
   TEST_ASSERT_EQUAL(0, usrsocktest_daemon_get_num_active_sockets());
+
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
+  /* The test wakes the threads with SIGUSR1: install a handler, because an
+   * ignored signal need not interrupt a blocking call.
+   */
+
+  memset(&sa, 0, sizeof(sa));
+  sa.sa_handler = wake_signal;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGUSR1, &sa, NULL);
+#endif
 
   /* Launch worker threads. */
 
@@ -560,8 +655,11 @@ static void do_wake_test(enum e_test_type type, int flags)
 
       for (tidx = 0; tidx < nthreads; tidx++)
         {
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+          pthread_cancel(tid[tidx]);
+#else
           pthread_kill(tid[tidx], SIGUSR1);
-
+#endif
           /* Wait threads to complete work. */
 
           ret = pthread_join(tid[tidx], NULL);

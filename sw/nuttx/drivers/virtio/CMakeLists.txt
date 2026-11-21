@@ -41,6 +41,10 @@ if(CONFIG_DRIVERS_VIRTIO_GPU)
   list(APPEND SRCS virtio-gpu.c)
 endif()
 
+if(CONFIG_DRIVERS_VIRTIO_I2C)
+  list(APPEND SRCS virtio-i2c.c)
+endif()
+
 if(CONFIG_DRIVERS_VIRTIO_INPUT)
   list(APPEND SRCS virtio-input.c)
 endif()
@@ -53,8 +57,16 @@ if(CONFIG_DRIVERS_VIRTIO_RNG)
   list(APPEND SRCS virtio-rng.c)
 endif()
 
+if(CONFIG_DRIVERS_VIRTIO_GPIO)
+  list(APPEND SRCS virtio-gpio.c)
+endif()
+
 if(CONFIG_DRIVERS_VIRTIO_RPMB)
   list(APPEND SRCS virtio-rpmb.c)
+endif()
+
+if(CONFIG_DRIVERS_VIRTIO_RPMSG)
+  list(APPEND SRCS virtio-rpmsg.c)
 endif()
 
 if(CONFIG_DRIVERS_VIRTIO_SERIAL)
@@ -63,6 +75,10 @@ endif()
 
 if(CONFIG_DRIVERS_VIRTIO_SOUND)
   list(APPEND SRCS virtio-snd.c)
+endif()
+
+if(CONFIG_DRIVERS_VIRTIO_SPI)
+  list(APPEND SRCS virtio-spi.c)
 endif()
 
 target_sources(drivers PRIVATE ${SRCS})

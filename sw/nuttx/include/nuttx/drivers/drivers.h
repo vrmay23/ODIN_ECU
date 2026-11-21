@@ -36,13 +36,9 @@
  * Public Function Prototypes
  ****************************************************************************/
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -274,7 +270,16 @@ void lwlconsole_init(void);
 
 void rpmsg_serialinit(void);
 
-#undef EXTERN
+/****************************************************************************
+ * Name: rpmsg_serialrawinit
+ *
+ * Description:
+ *   Register rpmsg serial driver
+ *
+ ****************************************************************************/
+
+void rpmsg_serialrawinit(void);
+
 #if defined(__cplusplus)
 }
 #endif

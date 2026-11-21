@@ -26,9 +26,14 @@
 
 #include <nuttx/config.h>
 #include <nuttx/hrtimer.h>
+#include <nuttx/spinlock.h>
 
+#include <assert.h>
 #include <stdio.h>
 #include <sched.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <pthread.h>
 
 #include "ostest.h"
 
@@ -36,34 +41,31 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define NSEC_PER_50MS (50 * NSEC_PER_MSEC)
+/* HRTimer test constants */
 
-/* Set a 1ms margin to allow hrtimertest to pass in QEMU.
+#define HRTIMER_TEST_RAND_ITER (64 * 2)               /* Random delay iterations */
+#define HRTIMER_TEST_CSECTION  (64)                   /* Critical section iterations */
+#define HRTIMER_TEST_THREAD_NR (CONFIG_SMP_NCPUS * 4) /* Test threads */
+
+/* Tolerable latency for timer expiration
  *
- * QEMU is a virtual platform, and its timer resolution and scheduling
- * latency may be less precise than on real hardware. Using a larger
- * margin ensures that tests do not fail due to timing inaccuracies.
+ * QEMU is a virtual platform, vCPUs can be preempted by any
+ * high priority thread. This can cause the timer to be triggered
+ * later than expected. This is especially true on QEMU because it
+ * has a lot of overhead. The timer resolution is also less precise
+ * than on real hardware. Using a larger latency ensures that tests
+ * do not fail due to timing inaccuracies.
  *
  * On real hardware (verified on the a2g-tc397-5v-tft board), this
- * margin can be reduced to less than 5 ns because timers are precise
+ * latency can be reduced to less than 5 ns because timers are precise
  * and deterministic.
  */
 
-#define HRTIMER_TEST_MARGIN    (NSEC_PER_MSEC)
+#define HRTIMER_TEST_TOLERENT_LATENCY (10 * NSEC_PER_MSEC)
 
-/* Simple assertion macro for HRTimer test cases */
-#define HRTIMER_TEST(expr, value)                                   \
-  do                                                                \
-    {                                                               \
-      ret = (expr);                                                 \
-      if (ret != (value))                                           \
-        {                                                           \
-          printf("ERROR: HRTimer test failed, line=%d ret=%d\n",   \
-                 __LINE__, ret);                                    \
-          ASSERT(false);                                            \
-        }                                                           \
-    }                                                               \
-  while (0)
+/* Helper macro for nanosecond delay */
+
+#define hrtimer_test_ndelay(delay_ns) usleep((delay_ns) / 1000 + 1)
 
 /****************************************************************************
  * Private Types
@@ -71,111 +73,756 @@
 
 /* Structure for HRTimer test tracking */
 
-struct hrtimer_test_s
+typedef struct hrtimer_test_s
 {
-  hrtimer_t timer;    /* HRTimer instance */
-  uint64_t  previous; /* Previous timestamp in nanoseconds */
-  uint32_t  count;    /* Number of timer expirations */
-  uint32_t  period;   /* Expected period between expirations */
-  bool      active;   /* True while the test is still running */
-};
+  struct hrtimer_s  timer;     /* HRTimer instance */
+  spinlock_t        lock;      /* Spinlock for thread-safe operations */
+  volatile uint64_t timestamp; /* Previous timestamp in nanoseconds */
+  uint64_t          period;    /* Expected period between expirations */
+  volatile uint32_t count;     /* Number of timer expirations */
+  volatile uint8_t  state;     /* Test state (used for synchronization tests) */
+} hrtimer_test_t;
 
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
 
 /****************************************************************************
- * Name: hrtimer_test_init
+ * Name: hrtimer_test_callback_oneshot
  *
  * Description:
- *   Initialize a hrtimer_test_s structure for a new test.
+ *   One-shot timer callback function. This callback is invoked when a
+ *   one-shot HRTimer expires. It records the exact timestamp and increments
+ *   the expiration counter.
  *
  * Input Parameters:
- *   hrtimer_test - Pointer to the test structure to initialize
- *   period       - Expected timer period in nanoseconds
+ *   timer      - Pointer to the HRTimer instance
+ *   expired_ns - Time when the timer expired (unused)
  *
  * Returned Value:
- *   None
+ *   0 (oneshot hrtimer)
  *
  ****************************************************************************/
 
-static void hrtimer_test_init(FAR struct hrtimer_test_s *hrtimer_test,
-                              uint32_t period)
+static uint64_t hrtimer_test_callback_oneshot(FAR const hrtimer_t *timer,
+                                              uint64_t expired_ns)
 {
-  hrtimer_test->previous = 0;
-  hrtimer_test->count = 0;
-  hrtimer_test->active = true;
-  hrtimer_test->period = period;
+  FAR hrtimer_test_t *param = (FAR hrtimer_test_t *)timer;
+
+  /* Record the exact timestamp when the callback was triggered */
+
+  param->timestamp = clock_systime_nsec();
+
+  /* Increment the callback count */
+
+  param->count++;
+
+  return 0;
 }
 
 /****************************************************************************
- * Name: test_hrtimer_callback
+ * Name: hrtimer_test_checkdelay
  *
  * Description:
- *   HRTimer callback function for test.
- *
- *   - Verifies the timer interval is exactly 500ms (nanosecond precision)
- *   - Stops the test after 15 expirations
- *   - Re-arms the timer in absolute mode
+ *   Check timer delay against tolerance threshold. This function verifies
+ *   that the actual timer expiration time is within the acceptable
+ *   tolerance.
+ *   It warns if the delay exceeds the threshold.
  *
  * Input Parameters:
- *   hrtimer - Pointer to the expired HRTimer instance
- *   expired - The expired value of hrtimer
+ *   timestamp - Actual expiration timestamp (nanoseconds)
+ *   expected  - Expected expiration timestamp (nanoseconds)
  *
  * Returned Value:
- *   Timer period in nanoseconds (NSEC_PER_50MS)
+ *   None.
  *
  ****************************************************************************/
 
-static uint64_t
-test_hrtimer_callback(FAR hrtimer_t *hrtimer, uint64_t expired)
+static void hrtimer_test_checkdelay(uint64_t timestamp, uint64_t expected)
 {
-  struct timespec ts;
-  uint32_t diff;
-  uint64_t now;
-  int ret;
+  int64_t diff = timestamp - expected;
 
-  UNUSED(expired);
+  /* Ensure the hrtimer trigger time is not earlier than expected. */
 
-  FAR struct hrtimer_test_s *test =
-    (FAR struct hrtimer_test_s *)hrtimer;
+  ASSERT(diff >= 0);
 
-  /* Increment expiration count */
+  /* If the timer latency exceeds the tolerance, print a warning. */
 
-  test->count++;
-
-  /* Get current system time */
-
-  clock_systime_timespec(&ts);
-  now = clock_time2nsec(&ts);
-
-  /* Skip comparison for first two invocations */
-
-  if (test->count > 2)
+  if (diff > HRTIMER_TEST_TOLERENT_LATENCY)
     {
-      /* Verify the timer interval is exactly
-       * 500ms with nsec resolution
-       */
+      printf("hrtimer_test: [WARNING] hrtimer latency %" PRId64
+             " ns is too late (> %u ns)\n", diff,
+             (unsigned)HRTIMER_TEST_TOLERENT_LATENCY);
+    }
+}
 
-      diff = (uint32_t)(now - test->previous);
+/****************************************************************************
+ * Name: hrtimer_test_oneshot
+ *
+ * Description:
+ *   Test one-shot HRTimer functionality. This function tests a one-shot
+ *   HRTimer by starting it with a specified delay and verifying that it
+ *   expires at the expected time.
+ *
+ * Input Parameters:
+ *   param - Test context structure containing timer and state information
+ *   delay - Delay in nanoseconds for the one-shot timer
+ *
+ * Returned Value:
+ *   None.
+ *
+ ****************************************************************************/
 
-      HRTIMER_TEST(NSEC_PER_50MS < diff + HRTIMER_TEST_MARGIN, true);
-      HRTIMER_TEST(NSEC_PER_50MS > diff - HRTIMER_TEST_MARGIN, true);
+static void hrtimer_test_oneshot(FAR hrtimer_test_t *param, uint64_t delay)
+{
+  uint32_t       count;
+  uint64_t       now;
+  FAR hrtimer_t *timer = &param->timer;
+
+  printf("hrtimer_test_oneshot: delay = %" PRIu64 " ns\n", delay);
+
+  /* Save the current callback count and system time */
+
+  count = param->count;
+  now = clock_systime_nsec();
+
+  /* Start the one-shot timer */
+
+  ASSERT(hrtimer_start(timer, hrtimer_test_callback_oneshot,
+                       delay + now, HRTIMER_MODE_ABS) == OK);
+
+  /* Wait until the callback is triggered exactly once */
+
+  while (param->count == count)
+    {
+      hrtimer_test_ndelay(delay);
     }
 
-  test->previous = now;
+  /* Cancel the timer to clean up */
 
-  /* Stop the test after 15 expirations */
+  hrtimer_cancel_sync(timer);
 
-  if (test->count >= 15)
+  /* Verify the delay is within acceptable tolerance */
+
+  hrtimer_test_checkdelay(param->timestamp, now + delay);
+}
+
+/****************************************************************************
+ * Name: hrtimer_test_maximum
+ *
+ * Description:
+ *   Test HRTimer with maximum delay value. This function tests the behavior
+ *   of HRTimer when started with the maximum possible delay (UINT64_MAX
+ *   nanoseconds). The timer should not expire within a reasonable test
+ *   period.
+ *
+ * Input Parameters:
+ *   param - Test context structure containing timer and state information
+ *
+ * Returned Value:
+ *   None.
+ *
+ ****************************************************************************/
+
+static void hrtimer_test_maximum(FAR hrtimer_test_t *param)
+{
+  uint32_t       count;
+  uint64_t       rest;
+  FAR hrtimer_t *timer = &param->timer;
+
+  printf("hrtimer_test_maximum: testing with %" PRIu64 " delay\n",
+         UINT64_MAX);
+
+  count = param->count;
+
+  /* Start the hrtimer with maximum delay */
+
+  ASSERT(hrtimer_start(timer, hrtimer_test_callback_oneshot, UINT64_MAX,
+                       HRTIMER_MODE_REL) == OK);
+
+  /* Sleep for at least 100ms to verify timer doesn't expire */
+
+  hrtimer_test_ndelay(USEC_PER_SEC / 100);
+
+  /* Ensure hrtimer has not expired (count should remain unchanged) */
+
+  ASSERT(count == param->count);
+
+  /* Get the remaining time until expiration */
+
+  rest = hrtimer_gettime(timer);
+
+  /* Verify the remaining time is still large (less than UINT64_MAX) */
+
+  ASSERT(rest < UINT64_MAX);
+
+  /* Cancel the timer */
+
+  ASSERT(hrtimer_cancel_sync(timer) == OK);
+
+  printf("hrtimer_test_maximum: remaining time = %" PRIu64 " ns\n", rest);
+}
+
+/****************************************************************************
+ * Name: hrtimer_test_rand
+ *
+ * Description:
+ *   Test HRTimer with random delays. This function tests HRTimer behavior
+ *   with random delay values within a specified range. It performs multiple
+ *   iterations, testing both timer expiration and cancellation scenarios.
+ *
+ * Input Parameters:
+ *   param   - Test context structure containing timer and state information
+ *   rand_ns - Maximum random delay value in nanoseconds
+ *
+ ****************************************************************************/
+
+static void hrtimer_test_rand(FAR hrtimer_test_t *param, uint64_t rand_ns)
+{
+  uint32_t       count;
+  uint64_t       now;
+  unsigned int   idx;
+  uint64_t       delay;
+  FAR hrtimer_t *timer = &param->timer;
+
+  printf("hrtimer_test_rand: max delay = %" PRIu64 " ns\n", rand_ns);
+
+  /* Perform multiple iterations with random delays */
+
+  for (idx = 0u; idx < HRTIMER_TEST_RAND_ITER; idx++)
     {
-      ret = hrtimer_cancel(hrtimer);
-      HRTIMER_TEST(ret, 0);
+      /* Generate a random delay within the specified range */
 
-      test->active = false;
+      delay = param->timer.expired % rand_ns;
+
+      ASSERT(timer->func == NULL);
+
+      count = param->count;
+
+      now = clock_systime_nsec();
+      ASSERT(hrtimer_start(timer, hrtimer_test_callback_oneshot,
+                           delay + now, HRTIMER_MODE_ABS) == 0);
+
+      /* Decide to wait for the callback or cancel the hrtimer */
+
+      if (delay % 2u)
+        {
+          /* Wait for the callback */
+
+          while (param->count == count)
+            {
+              hrtimer_test_ndelay(delay);
+            }
+
+          hrtimer_cancel_sync(timer);
+
+          /* Check the delay if the callback count is odd */
+
+          hrtimer_test_checkdelay(param->timestamp, now + delay);
+        }
+      else
+        {
+          hrtimer_cancel_sync(timer);
+        }
+
+      ASSERT(timer->func == NULL);
+    }
+}
+
+/****************************************************************************
+ * Name: hrtimer_test_cancel_callback
+ *
+ * Description:
+ *   Callback function for cancel test. This callback is used in the cancel
+ *   test to simulate a long-running callback that can be interrupted by
+ *   timer cancellation.
+ *
+ * Input Parameters:
+ *   timer      - Pointer to the HRTimer instance
+ *   expired_ns - Time when the timer expired
+ *
+ * Returned Value:
+ *   0 (oneshot hrtimer)
+ *
+ ****************************************************************************/
+
+static uint64_t hrtimer_test_cancel_callback(FAR const hrtimer_t *timer,
+                                             uint64_t expired_ns)
+{
+  FAR hrtimer_test_t *param = (FAR hrtimer_test_t *)timer;
+  FAR spinlock_t      *lock = &param->lock;
+  uint64_t            delay = 0;
+  irqstate_t          flags = spin_lock_irqsave(lock);
+
+  /* Calculate random sleep delay based on period */
+
+  delay = expired_ns % param->period;
+
+  /* Check if the version matches (prevents duplicate processing) */
+
+  if (timer->expired == expired_ns && param->state)
+    {
+      param->state     = 0u;
+      param->timestamp = clock_systime_nsec();
+
+      /* Increment the callback count */
+
+      param->count++;
     }
 
-  return test->period;
+  spin_unlock_irqrestore(lock, flags);
+
+  /* Simulate work with random delay */
+
+  up_ndelay(delay);
+
+  return 0;
+}
+
+/****************************************************************************
+ * Name: hrtimer_test_rand_cancel
+ *
+ * Description:
+ *   Test HRTimer cancellation with random delays. This function tests
+ *   HRTimer cancellation behavior with random delay values. It verifies
+ *   that timers can be properly cancelled and that callbacks behave
+ *   correctly when cancellation occurs.
+ *
+ * Input Parameters:
+ *   param   - Test context structure containing timer and state information
+ *   rand_ns - Maximum random delay value in nanoseconds
+ *
+ ****************************************************************************/
+
+static void hrtimer_test_rand_cancel(FAR hrtimer_test_t *param,
+                                     uint64_t rand_ns)
+{
+  uint64_t       now;
+  unsigned int   idx;
+  uint32_t     count;
+  uint64_t     delay;
+  irqstate_t   flags;
+  spinlock_t   *lock = &param->lock;
+
+  printf("hrtimer_test_rand_cancel: max delay = %" PRIu64 " ns\n", rand_ns);
+
+  param->period = rand_ns;
+
+  /* Perform multiple iterations with random delays */
+
+  for (idx = 0u; idx < HRTIMER_TEST_RAND_ITER; idx++)
+    {
+      /* Generate a random delay within the specified range */
+
+      delay = param->timer.expired % rand_ns;
+
+      flags = spin_lock_irqsave(lock);
+
+      count        = param->count;
+      now          = clock_systime_nsec();
+      param->state = 1u;
+      ASSERT(hrtimer_start(&param->timer, hrtimer_test_cancel_callback,
+                           now + delay, HRTIMER_MODE_ABS) == 0);
+
+      spin_unlock_irqrestore(lock, flags);
+
+      /* Decide to wait for the callback or cancel the hrtimer */
+
+      if (delay % 2u)
+        {
+          /* Wait for the callback to finish */
+
+          while (param->count == count)
+            {
+              hrtimer_test_ndelay(delay);
+            }
+
+          flags = spin_lock_irqsave(lock);
+          ASSERT(param->state == 0u);
+          spin_unlock_irqrestore(lock, flags);
+
+          hrtimer_test_checkdelay(param->timestamp, now + delay);
+        }
+
+      hrtimer_cancel(&param->timer);
+    }
+
+  hrtimer_cancel_sync(&param->timer);
+}
+
+/****************************************************************************
+ * Name: hrtimer_test_callback_period
+ *
+ * Description:
+ *   Periodic timer callback function. This callback is invoked when a
+ *   periodic HRTimer expires. It records the timestamp, increments the
+ *   count, and returns the interval for the next expiration.
+ *
+ * Input Parameters:
+ *   timer      - Pointer to the HRTimer instance
+ *   expired_ns - Time when the timer expired (unused)
+ *
+ * Returned Value:
+ *   The interval in nanoseconds for the next expiration
+ *
+ ****************************************************************************/
+
+static uint64_t hrtimer_test_callback_period(FAR const hrtimer_t *timer,
+                                             uint64_t expired_ns)
+{
+  FAR hrtimer_test_t *param = (FAR hrtimer_test_t *)timer;
+  uint64_t         interval = param->period;
+
+  param->count--;
+  param->timestamp = clock_systime_nsec();
+
+  return (int32_t)param->count > 0 ? interval : 0u;
+}
+
+/****************************************************************************
+ * Name: hrtimer_test_period
+ *
+ * Description:
+ *   Test periodic HRTimer functionality. This function tests a periodic
+ *   HRTimer by starting it with a specified interval and verifying that
+ *   it triggers multiple times as expected.
+ *
+ * Input Parameters:
+ *   param    - Test context structure containing timer and state information
+ *   delay_ns - Period interval in nanoseconds
+ *   iters    - Expected number of timer expirations
+ *
+ * Returned Value:
+ *   None.
+ *
+ ****************************************************************************/
+
+static void hrtimer_test_period(FAR hrtimer_test_t *param,
+                                uint64_t delay_ns, uint32_t iters)
+{
+  uint64_t   timestamp;
+  FAR hrtimer_t *timer = &param->timer;
+
+  param->count = iters;
+
+  printf("hrtimer_test_period: period = %" PRIu64 " ns, "
+         "iters = %" PRIu32 "\n",
+         delay_ns, iters);
+
+  param->period = delay_ns;
+  ASSERT(param->period > 0);
+
+  timestamp = clock_systime_nsec();
+
+  ASSERT(hrtimer_start(timer, hrtimer_test_callback_period,
+                       timestamp + delay_ns, HRTIMER_MODE_ABS) == OK);
+
+  /* Wait for expected number of periods */
+
+  hrtimer_test_ndelay(iters * delay_ns);
+
+  hrtimer_cancel_sync(timer);
+  ASSERT(timer->func == NULL);
+
+  /* Report results */
+
+  printf("hrtimer_test_period: triggered %" PRIu32 " times, "
+         "elapsed nsec %" PRIu64 "\n", iters - param->count,
+         param->timestamp - timestamp);
+
+  /* Warn if fewer expirations than expected */
+
+  if (iters - param->count < iters)
+    {
+      printf("hrtimer_test_period: [WARNING] periodical hrtimer "
+             "triggered times < %" PRIu32 "\n", iters);
+    }
+}
+
+#ifdef CONFIG_SMP
+/****************************************************************************
+ * Name: hrtimer_test_callback_crita
+ *
+ * Description:
+ *   Critical section test callback A. This callback is used to test
+ *   critical section protection in SMP systems. It verifies that timer
+ *   callbacks can safely access shared state.
+ *
+ * Input Parameters:
+ *   timer      - Pointer to the HRTimer instance
+ *   expired_ns - Time when the timer expired (unused)
+ *
+ * Returned Value:
+ *   0 (oneshot hrtimer)
+ *
+ ****************************************************************************/
+
+static uint64_t hrtimer_test_callback_crita(FAR const hrtimer_t *timer,
+                                            uint64_t expired_ns)
+{
+  FAR hrtimer_test_t *param = (FAR hrtimer_test_t *)timer;
+
+  /* Change status if in initial state */
+
+  if (param->state == 0u)
+    {
+      param->state = 1u;
+      param->count++;
+    }
+
+  /* Verify state wasn't changed by another critical section */
+
+  ASSERT(param->state == 1u);
+  param->state = 0u;
+
+  return 0;
+}
+
+/****************************************************************************
+ * Name: hrtimer_test_callback_critb
+ *
+ * Description:
+ *   Critical section test callback B. This callback is used to test
+ *   critical section protection in SMP systems. It verifies that timer
+ *   callbacks can safely access shared state.
+ *
+ * Input Parameters:
+ *   timer      - Pointer to the HRTimer instance
+ *   expired_ns - Time when the timer expired (unused)
+ *
+ * Returned Value:
+ *   0 (oneshot hrtimer)
+ *
+ ****************************************************************************/
+
+static uint64_t hrtimer_test_callback_critb(FAR const hrtimer_t *timer,
+                                            uint64_t expired_ns)
+{
+  FAR hrtimer_test_t *param = (FAR hrtimer_test_t *)timer;
+
+  /* Change status if in expected state */
+
+  if (param->state == 1u)
+    {
+      param->state = 0u;
+      param->count++;
+    }
+
+  /* Verify state wasn't changed by another critical section */
+
+  ASSERT(param->state == 0u);
+  param->state = 1u;
+
+  return 0;
+}
+
+/****************************************************************************
+ * Name: hrtimer_test_callback_critdelay
+ *
+ * Description:
+ *   Critical section delay test callback. This callback simulates a
+ *   long-running timer callback with spinlock protection. It's used to
+ *   test timer cancellation behavior with in-progress callbacks.
+ *
+ * Input Parameters:
+ *   timer      - Pointer to the HRTimer instance
+ *   expired_ns - Time when the timer expired (unused)
+ *
+ * Returned Value:
+ *   300 microseconds (reschedules timer for periodic behavior)
+ *
+ ****************************************************************************/
+
+static uint64_t hrtimer_test_callback_critdelay(FAR const hrtimer_t *timer,
+                                                uint64_t expired_ns)
+{
+  FAR hrtimer_test_t *param = (FAR hrtimer_test_t *)timer;
+  FAR spinlock_t     *lock  = &param->lock;
+  irqstate_t flags;
+
+  /* Protect count increment with spinlock */
+
+  flags = spin_lock_irqsave(lock);
+  param->count++;
+  spin_unlock_irqrestore(lock, flags);
+
+  /* Simulate work with 100 microsecond delay */
+
+  up_ndelay(100 * NSEC_PER_USEC);
+
+  /* Return reschedule interval for periodic behavior */
+
+  return 10000 * NSEC_PER_USEC;
+}
+
+/****************************************************************************
+ * Name: hrtimer_test_cancel_sync
+ *
+ * Description:
+ *   Test HRTimer cancel synchronization. This function tests that
+ *   hrtimer_cancel_sync properly waits for callback completion before
+ *   returning. It verifies that timer callbacks complete execution even
+ *   when cancellation is requested.
+ *
+ * Input Parameters:
+ *   param - Test context structure containing timer and state information
+ *
+ ****************************************************************************/
+
+static void hrtimer_test_cancel_sync(FAR hrtimer_test_t *param)
+{
+  unsigned int idx = 0;
+
+  ASSERT(!param->timer.func);
+
+  param->count = 0u;
+
+  printf("hrtimer_test_cancel_sync: synchronous cancellation test\n");
+
+  for (idx = 0; idx < HRTIMER_TEST_CSECTION; idx++)
+    {
+      param->state = 0u;
+      hrtimer_start(&param->timer, hrtimer_test_callback_crita,
+                    0, HRTIMER_MODE_REL);
+      hrtimer_cancel_sync(&param->timer);
+      param->state = 1u;
+      hrtimer_start(&param->timer, hrtimer_test_callback_critb,
+                    0, HRTIMER_MODE_REL);
+      hrtimer_cancel_sync(&param->timer);
+    }
+}
+
+/****************************************************************************
+ * Name: hrtimer_test_cancel_periodic
+ *
+ * Description:
+ *   Test periodic HRTimer cancellation. This function tests that periodic
+ *   timers can be properly cancelled and that they don't restart after
+ *   cancellation. It verifies that timer cancellation is effective and
+ *   persistent.
+ *
+ * Input Parameters:
+ *   param - Test context structure containing timer and state information
+ *
+ ****************************************************************************/
+
+static void hrtimer_test_cancel_periodic(FAR hrtimer_test_t *param)
+{
+  uint32_t       count;
+  unsigned int     idx = 0u;
+  FAR spinlock_t *lock = &param->lock;
+
+  ASSERT(!param->timer.func);
+
+  param->count = 0u;
+
+  printf("hrtimer_test_cancel_periodic:periodic timer cancellation test\n");
+
+  for (idx = 0; idx < HRTIMER_TEST_CSECTION; idx++)
+    {
+      irqstate_t flags = spin_lock_irqsave(lock);
+
+      hrtimer_start(&param->timer, hrtimer_test_callback_critdelay,
+                    0, HRTIMER_MODE_REL);
+
+      spin_unlock_irqrestore(lock, flags);
+
+      hrtimer_test_ndelay(10000);
+
+      flags = spin_lock_irqsave(lock);
+
+      hrtimer_start(&param->timer, hrtimer_test_callback_critdelay,
+                    0, HRTIMER_MODE_REL);
+
+      spin_unlock_irqrestore(lock, flags);
+
+      hrtimer_cancel(&param->timer);
+
+      hrtimer_test_ndelay(10000);
+
+      /* The hrtimer should not restart after cancellation */
+
+      ASSERT(!param->timer.func);
+
+      hrtimer_cancel_sync(&param->timer);
+      count = param->count;
+
+      hrtimer_test_ndelay(10000);
+
+      ASSERT(count == param->count);
+    }
+
+  hrtimer_cancel_sync(&param->timer);
+}
+#endif
+
+/****************************************************************************
+ * Name: hrtimer_test_thread
+ *
+ * Description:
+ *   HRTimer test thread function. This function runs a comprehensive test
+ *   suite for HRTimer functionality. It tests various scenarios including
+ *   one-shot timers, periodic timers, random delays, maximum delays, and
+ *   cancellation behavior.
+ *
+ * Input Parameters:
+ *   arg - Thread argument (unused)
+ *
+ * Returned Value:
+ *   NULL.
+ *
+ ****************************************************************************/
+
+static void *hrtimer_test_thread(void *arg)
+{
+  hrtimer_test_t param =
+    {
+      0
+    };
+
+  hrtimer_init(&param.timer);
+
+  /* Test one-shot timers with various delays */
+
+  /* Delay = 0 */
+
+  hrtimer_test_oneshot(&param, 0u);
+
+  /* 0 < Delay < 10000 */
+
+  hrtimer_test_oneshot(&param, 1u);
+  hrtimer_test_oneshot(&param, 10u);
+  hrtimer_test_oneshot(&param, 100u);
+  hrtimer_test_oneshot(&param, 1000u);
+  hrtimer_test_oneshot(&param, 10000u);
+
+  /* 10000 < Delay < 10000000 */
+
+  hrtimer_test_oneshot(&param, 100000u);
+  hrtimer_test_oneshot(&param, 1000000u);
+  hrtimer_test_oneshot(&param, 10000000u);
+
+#ifdef CONFIG_SMP
+  /* Test SMP-specific cancellation behavior */
+
+  hrtimer_test_cancel_sync(&param);
+  hrtimer_test_cancel_periodic(&param);
+#endif
+
+  /* Test maximum delay handling */
+
+  hrtimer_test_maximum(&param);
+
+  /* Test periodic timer with 100ms period */
+
+  hrtimer_test_period(&param, 100u * NSEC_PER_MSEC, 8u);
+
+  /* Test random delay and cancel scenarios */
+
+  hrtimer_test_rand(&param, 12345u);
+  hrtimer_test_rand_cancel(&param, 67890u);
+
+  return 0;
 }
 
 /****************************************************************************
@@ -202,29 +849,34 @@ test_hrtimer_callback(FAR hrtimer_t *hrtimer, uint64_t expired)
 
 void hrtimer_test(void)
 {
-  int ret;
-  struct hrtimer_test_s hrtimer_test;
+  unsigned int    thread_id;
+  pthread_attr_t       attr;
+  pthread_t        pthreads[HRTIMER_TEST_THREAD_NR];
 
-  /* Initialize test structure */
+  printf("hrtimer_test start...\n");
 
-  hrtimer_test_init(&hrtimer_test, NSEC_PER_50MS);
+  /* Initialize thread attributes */
 
-  /* Initialize the high-resolution timer */
+  ASSERT(pthread_attr_init(&attr) == 0);
 
-  hrtimer_init(&hrtimer_test.timer, test_hrtimer_callback);
+  /* Create multiple test threads */
 
-  /* Start the timer with 500ms relative timeout */
-
-  ret = hrtimer_start(&hrtimer_test.timer,
-                      hrtimer_test.period,
-                      HRTIMER_MODE_REL);
-
-  HRTIMER_TEST(ret, OK);
-
-  /* Wait until the test completes */
-
-  while (hrtimer_test.active)
+  for (thread_id = 0; thread_id < HRTIMER_TEST_THREAD_NR; thread_id++)
     {
-      usleep(USEC_PER_MSEC);
+      ASSERT(pthread_create(&pthreads[thread_id], &attr,
+                            hrtimer_test_thread, NULL) == 0);
     }
+
+  /* Wait for all threads to complete */
+
+  for (thread_id = 0; thread_id < HRTIMER_TEST_THREAD_NR; thread_id++)
+    {
+      pthread_join(pthreads[thread_id], NULL);
+    }
+
+  /* Clean up thread attributes */
+
+  ASSERT(pthread_attr_destroy(&attr) == 0);
+
+  printf("hrtimer_test end...\n");
 }

@@ -831,7 +831,7 @@ config LCD_ST7796
 	bool "ST7796 LCD Display"
 	default n
 	depends on SPI
-	select LCD_FRAMEBUFFER
+	depends on LCD_FRAMEBUFFER
 	---help---
 		Enable support for ST7796 LCD display driver.
 
@@ -864,7 +864,7 @@ config LCD_ST7796_RGB444
 		Lower memory usage but reduced color quality.
 
 config LCD_ST7796_RGB565
-	bool "16-bit RGB565 (recommended)"
+	bool "16-bit RGB565"
 	---help---
 		16-bit color depth (65536 colors).
 		Good balance between color quality and memory usage.
@@ -1618,7 +1618,7 @@ config LCD_ILI9341_IFACE0_HEIGHT
 	int "Height of the display"
 	default 320
 	---help---
-		Define the the height of the display.
+		Define the height of the display.
 
 choice
 	prompt "LCD Orientation"
@@ -1679,7 +1679,7 @@ config LCD_ILI9341_IFACE1_HEIGHT
 	int "Height of the display"
 	default 320
 	---help---
-		Define the the height of the display.
+		Define the height of the display.
 
 choice
 	prompt "LCD Orientation"

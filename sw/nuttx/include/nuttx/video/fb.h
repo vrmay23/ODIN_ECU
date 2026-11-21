@@ -31,8 +31,9 @@
 
 #include <sys/types.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #ifdef CONFIG_VIDEO_FB_SPLASHSCREEN
 #  include <nuttx/video/rgbcolors.h>
 #endif
@@ -312,6 +313,12 @@
 
 #define FBIOSET_VSYNCOFFSET   _FBIOC(0x001a)  /* Set VSync offset in usec
                                                * Argument:             int */
+
+#define FBIOSET_ROTATION      _FBIOC(0x001e)  /* Set display rotation
+                                               * Argument:             int */
+
+#define FBIOGET_ROTATION      _FBIOC(0x001f)  /* Get display rotation
+                                               * Argument:            int* */
 
 /* Linux Support ************************************************************/
 
@@ -648,7 +655,7 @@ struct fb_cmap_s
 struct fb_cursorimage_s
 {
   fb_coord_t     width;    /* Width of the cursor image in pixels */
-  fb_coord_t     height    /* Height of the cursor image in pixels */
+  fb_coord_t     height;   /* Height of the cursor image in pixels */
   const uint8_t *image;    /* Pointer to image data */
 };
 #endif
@@ -1003,11 +1010,8 @@ struct palette_bitmap_s
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -1217,7 +1221,6 @@ static inline_function unused_code int fb_register(int display, int plane)
   return fb_register_device(display, plane, vtable);
 }
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

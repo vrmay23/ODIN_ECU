@@ -41,6 +41,9 @@
 #include <nuttx/note/noteram_driver.h>
 #include <nuttx/note/notelog_driver.h>
 #include <nuttx/note/notestream_driver.h>
+#ifdef CONFIG_DRIVERS_NOTENET
+#  include <nuttx/note/notenet_driver.h>
+#endif
 #include <nuttx/spinlock.h>
 #include <nuttx/sched_note.h>
 
@@ -163,6 +166,9 @@ FAR static struct note_driver_s *
 #ifdef CONFIG_DRIVERS_NOTERPMSG
   (FAR struct note_driver_s *)&g_noterpmsg_driver,
 #endif
+#ifdef CONFIG_DRIVERS_NOTENET
+  (FAR struct note_driver_s *)&g_notenet,
+#endif
   NULL
 };
 
@@ -171,7 +177,8 @@ FAR static struct note_driver_s *
 static struct note_taskname_s g_note_taskname;
 #endif
 
-#if defined(CONFIG_SCHED_INSTRUMENTATION_FILTER)
+#if defined(CONFIG_SCHED_INSTRUMENTATION_FILTER) || \
+    defined(CONFIG_SCHED_INSTRUMENTATION_PREEMPTION)
 static spinlock_t g_note_lock;
 #endif
 
@@ -596,8 +603,15 @@ void sched_note_add(FAR const void *data, size_t len)
       size_t notelen = note->nc_length;
       FAR struct note_driver_s **driver;
 
-      DEBUGASSERT(notelen >= sizeof(struct note_common_s) &&
-                  len >= notelen);
+      /* nc_length comes from the peer, and len is unsigned: a note that
+       * claims more than is left would wrap len and walk off the packet.
+       */
+
+      if (notelen < sizeof(struct note_common_s) || notelen > len)
+        {
+          break;
+        }
+
       for (driver = g_note_drivers; *driver; driver++)
         {
           if ((*driver)->ops->add == NULL)
@@ -1056,7 +1070,9 @@ void sched_note_preemption(FAR struct tcb_s *tcb, bool locked)
   struct note_preempt_s note;
   FAR struct note_driver_s **driver;
   bool formatted = false;
+  irqstate_t flags;
 
+  flags = spin_lock_irqsave_notrace(&g_note_lock);
   for (driver = g_note_drivers; *driver; driver++)
     {
       if (!note_isenabled(*driver))
@@ -1088,6 +1104,8 @@ void sched_note_preemption(FAR struct tcb_s *tcb, bool locked)
 
       note_add(*driver, &note, sizeof(struct note_preempt_s));
     }
+
+  spin_unlock_irqrestore_notrace(&g_note_lock, flags);
 }
 #endif
 
@@ -1220,7 +1238,7 @@ void sched_note_syscall_enter(int nr, int argc, ...)
   struct note_syscall_enter_s note;
   FAR struct note_driver_s **driver;
   bool formatted = false;
-  FAR struct tcb_s *tcb = this_task();
+  FAR struct tcb_s *tcb = running_task();
   unsigned int length = 0;
   uintptr_t arg;
   va_list ap;
@@ -1250,7 +1268,7 @@ void sched_note_syscall_enter(int nr, int argc, ...)
 
           argc = 0;
         }
-        else
+      else
         {
           if (formatted && argc == 0)
             {
@@ -1302,7 +1320,7 @@ void sched_note_syscall_enter(int nr, int argc, ...)
       note_add(*driver, &note, length);
     }
 
-    va_end(ap);
+  va_end(ap);
 }
 
 void sched_note_syscall_leave(int nr, uintptr_t result)
@@ -1310,7 +1328,7 @@ void sched_note_syscall_leave(int nr, uintptr_t result)
   struct note_syscall_leave_s note;
   FAR struct note_driver_s **driver;
   bool formatted = false;
-  FAR struct tcb_s *tcb = this_task();
+  FAR struct tcb_s *tcb = running_task();
 
   for (driver = g_note_drivers; *driver; driver++)
     {
@@ -1355,7 +1373,7 @@ void sched_note_irqhandler(int irq, FAR void *handler, bool enter)
   struct note_irqhandler_s note;
   FAR struct note_driver_s **driver;
   bool formatted = false;
-  FAR struct tcb_s *tcb = this_task();
+  FAR struct tcb_s *tcb = running_task();
 
   for (driver = g_note_drivers; *driver; driver++)
     {
@@ -1400,7 +1418,7 @@ void sched_note_wdog(uint8_t event, FAR void *handler, FAR const void *arg)
   FAR struct tcb_s *tcb = this_task();
   irqstate_t flags;
 
-  flags = enter_critical_section_wo_note();
+  flags = enter_critical_section_notrace();
   for (driver = g_note_drivers; *driver; driver++)
     {
       if (note_wdog(*driver, event, handler, arg))
@@ -1426,7 +1444,7 @@ void sched_note_wdog(uint8_t event, FAR void *handler, FAR const void *arg)
       note_add(*driver, &note, sizeof(note));
     }
 
-  leave_critical_section_wo_note(flags);
+  leave_critical_section_notrace(flags);
 }
 #endif
 
@@ -1437,7 +1455,7 @@ void sched_note_heap(uint8_t event, FAR void *heap, FAR void *mem,
   FAR struct note_driver_s **driver;
   struct note_heap_s note;
   bool formatted = false;
-  FAR struct tcb_s *tcb = this_task();
+  FAR struct tcb_s *tcb = running_task();
 
   for (driver = g_note_drivers; *driver; driver++)
     {
@@ -1482,7 +1500,7 @@ void sched_note_event_ip(uint32_t tag, uintptr_t ip, uint8_t event,
   bool formatted = false;
   char data[256];
   unsigned int length;
-  FAR struct tcb_s *tcb = this_task();
+  FAR struct tcb_s *tcb = running_task();
 
   for (driver = g_note_drivers; *driver; driver++)
     {
@@ -1508,13 +1526,14 @@ void sched_note_event_ip(uint32_t tag, uintptr_t ip, uint8_t event,
           formatted = true;
           note = (FAR struct note_event_s *)data;
           length = SIZEOF_NOTE_EVENT(len);
-          if (length > sizeof(data))
+          if (length >= sizeof(data))
             {
-              length = sizeof(data);
+              length = sizeof(data) - 1;
             }
 
           note_common(tcb, &note->nev_cmn, length, event);
           note->nev_ip = ip;
+          note->nev_tag = tag;
           if (buf != NULL)
             {
               memcpy(note->nev_data, buf, length - SIZEOF_NOTE_EVENT(0));
@@ -1528,14 +1547,14 @@ void sched_note_event_ip(uint32_t tag, uintptr_t ip, uint8_t event,
 }
 
 void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
-                           uint32_t type, va_list va)
+                           uint32_t type, va_list *va)
 {
   FAR struct note_printf_s *note;
   FAR struct note_driver_s **driver;
   bool formatted = false;
   uint8_t data[256];
   size_t length = 0;
-  FAR struct tcb_s *tcb = this_task();
+  FAR struct tcb_s *tcb = running_task();
 
   for (driver = g_note_drivers; *driver; driver++)
     {
@@ -1544,7 +1563,7 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
           continue;
         }
 
-      if (note_vprintf(*driver, ip, fmt, va))
+      if (note_vprintf(*driver, ip, fmt, *va))
         {
           continue;
         }
@@ -1559,30 +1578,29 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
       if (!formatted)
         {
           begin_packed_struct union
-            {
-              int i;
-              long l;
-#ifdef CONFIG_HAVE_LONG_LONG
-              long long ll;
-#endif
-              intmax_t im;
-              size_t sz;
-              ptrdiff_t ptr;
-              FAR void *p;
-              FAR const char *s;
+          {
+            int i;
+            long l;
+            long long ll;
+            intmax_t im;
+            size_t sz;
+            ptrdiff_t ptr;
+            FAR void *p;
+            FAR const char *s;
 #ifdef CONFIG_HAVE_DOUBLE
-              double d;
+            double d;
 #  ifdef CONFIG_HAVE_LONG_DOUBLE
-              long double ld;
+            long double ld;
 #  endif
 #endif
-            }
+          }
 
           end_packed_struct *var;
           size_t next = 0;
+
           formatted = true;
           note = (FAR struct note_printf_s *)data;
-          length = sizeof(data) - SIZEOF_NOTE_PRINTF(0);
+          length = sizeof(data) - 1 - SIZEOF_NOTE_PRINTF(0);
 
           if (type)
             {
@@ -1596,7 +1614,7 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
                     {
                       case NOTE_PRINTF_UINT32:
                         {
-                          var->i = va_arg(va, int);
+                          var->i = va_arg(*va, int);
                           if (next + sizeof(var->i) > length)
                             {
                               break;
@@ -1604,7 +1622,7 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
 
                           next += sizeof(var->i);
                         }
-                      break;
+                        break;
                       case NOTE_PRINTF_UINT64:
                         {
                           if (next + sizeof(var->ll) > length)
@@ -1612,14 +1630,15 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
                               break;
                             }
 
-                          var->ll = va_arg(va, long long);
+                          var->ll = va_arg(*va, long long);
                           next += sizeof(var->ll);
                         }
-                      break;
+                        break;
                       case NOTE_PRINTF_STRING:
                         {
                           size_t len;
-                          var->s = va_arg(va, FAR const char *);
+
+                          var->s = va_arg(*va, FAR const char *);
                           len = strlen(var->s) + 1;
                           if (next + len > length)
                             {
@@ -1629,10 +1648,10 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
                           strlcpy(note->npt_data + next, var->s, len);
                           next += len;
                         }
-                      break;
+                        break;
                       case NOTE_PRINTF_DOUBLE:
                         {
-                          var->d = va_arg(va, double);
+                          var->d = va_arg(*va, double);
                           if (next + sizeof(var->d) > length)
                             {
                               break;
@@ -1640,7 +1659,7 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
 
                           next += sizeof(var->d);
                         }
-                      break;
+                        break;
                     }
                 }
             }
@@ -1670,10 +1689,9 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
                               break;
                             }
 
-                          var->im = va_arg(va, intmax_t);
+                          var->im = va_arg(*va, intmax_t);
                           next += sizeof(var->im);
                         }
-#ifdef CONFIG_HAVE_LONG_LONG
                       else if (*(p - 2) == 'l' && *(p - 3) == 'l')
                         {
                           if (next + sizeof(var->ll) > length)
@@ -1681,10 +1699,9 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
                               break;
                             }
 
-                          var->ll = va_arg(va, long long);
+                          var->ll = va_arg(*va, long long);
                           next += sizeof(var->ll);
                         }
-#endif
                       else if (*(p - 2) == 'l')
                         {
                           if (next + sizeof(var->l) > length)
@@ -1692,7 +1709,7 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
                               break;
                             }
 
-                          var->l = va_arg(va, long);
+                          var->l = va_arg(*va, long);
                           next += sizeof(var->l);
                         }
                       else if (*(p - 2) == 'z')
@@ -1702,7 +1719,7 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
                               break;
                             }
 
-                          var->sz = va_arg(va, size_t);
+                          var->sz = va_arg(*va, size_t);
                           next += sizeof(var->sz);
                         }
                       else if (*(p - 2) == 't')
@@ -1712,7 +1729,7 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
                               break;
                             }
 
-                          var->ptr = va_arg(va, ptrdiff_t);
+                          var->ptr = va_arg(*va, ptrdiff_t);
                           next += sizeof(var->ptr);
                         }
                       else
@@ -1722,7 +1739,7 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
                               break;
                             }
 
-                          var->i = va_arg(va, int);
+                          var->i = va_arg(*va, int);
                           next += sizeof(var->i);
                         }
 
@@ -1740,7 +1757,7 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
                               break;
                             }
 
-                          var->ld = va_arg(va, long double);
+                          var->ld = va_arg(*va, long double);
                           next += sizeof(var->ld);
                         }
                       else
@@ -1751,7 +1768,7 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
                               break;
                             }
 
-                          var->d = va_arg(va, double);
+                          var->d = va_arg(*va, double);
                           next += sizeof(var->d);
                         }
 #endif
@@ -1760,13 +1777,14 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
                     }
                   else if (c == '*')
                     {
-                      var->i = va_arg(va, int);
+                      var->i = va_arg(*va, int);
                       next += sizeof(var->i);
                     }
                   else if (c == 's')
                     {
                       size_t len;
-                      var->s = va_arg(va, FAR char *);
+
+                      var->s = va_arg(*va, FAR char *);
                       len = strlen(var->s) + 1;
                       if (next + len > length)
                         {
@@ -1784,7 +1802,7 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
                           break;
                         }
 
-                      var->p = va_arg(va, FAR void *);
+                      var->p = va_arg(*va, FAR void *);
                       next += sizeof(var->p);
                       infmt = false;
                     }
@@ -1794,6 +1812,7 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
           length = SIZEOF_NOTE_PRINTF(next);
           note_common(tcb, &note->npt_cmn, length, NOTE_DUMP_PRINTF);
           note->npt_ip = ip;
+          note->npt_tag = tag;
           note->npt_fmt = fmt;
           note->npt_type = type;
         }
@@ -1803,16 +1822,6 @@ void sched_note_vprintf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
       note_add(*driver, note, length);
     }
 }
-
-void sched_note_printf_ip(uint32_t tag, uintptr_t ip, FAR const char *fmt,
-                          uint32_t type, ...)
-{
-  va_list va;
-  va_start(va, type);
-  sched_note_vprintf_ip(tag, ip, fmt, type, va);
-  va_end(va);
-}
-
 #endif /* CONFIG_SCHED_INSTRUMENTATION_DUMP */
 
 #ifdef CONFIG_SCHED_INSTRUMENTATION_FILTER
@@ -1869,12 +1878,12 @@ void sched_note_filter_mode(FAR struct note_filter_named_mode_s *oldm,
         {
           if (newm->name[0] == '\0')
             {
-               (*driver)->filter.mode = newm->mode;
+              (*driver)->filter.mode = newm->mode;
             }
           else if (0 == strcmp((*driver)->name, newm->name))
             {
-               (*driver)->filter.mode = newm->mode;
-               break;
+              (*driver)->filter.mode = newm->mode;
+              break;
             }
         }
     }
@@ -1935,12 +1944,12 @@ void sched_note_filter_syscall(FAR struct note_filter_named_syscall_s *oldf,
         {
           if (newf->name[0] == '\0')
             {
-               (*driver)->filter.syscall_mask = newf->syscall_mask;
+              (*driver)->filter.syscall_mask = newf->syscall_mask;
             }
           else if (0 == strcmp((*driver)->name, newf->name))
             {
-               (*driver)->filter.syscall_mask = newf->syscall_mask;
-               break;
+              (*driver)->filter.syscall_mask = newf->syscall_mask;
+              break;
             }
         }
     }
@@ -2002,12 +2011,12 @@ void sched_note_filter_irq(FAR struct note_filter_named_irq_s *oldf,
         {
           if (newf->name[0] == '\0')
             {
-               (*driver)->filter.irq_mask = newf->irq_mask;
+              (*driver)->filter.irq_mask = newf->irq_mask;
             }
           else if (0 == strcmp((*driver)->name, newf->name))
             {
-               (*driver)->filter.irq_mask = newf->irq_mask;
-               break;
+              (*driver)->filter.irq_mask = newf->irq_mask;
+              break;
             }
         }
     }
@@ -2069,12 +2078,12 @@ void sched_note_filter_tag(FAR struct note_filter_named_tag_s *oldf,
         {
           if (newf->name[0] == '\0')
             {
-               (*driver)->filter.tag_mask = newf->tag_mask;
+              (*driver)->filter.tag_mask = newf->tag_mask;
             }
           else if (0 == strcmp((*driver)->name, newf->name))
             {
-               (*driver)->filter.tag_mask = newf->tag_mask;
-               break;
+              (*driver)->filter.tag_mask = newf->tag_mask;
+              break;
             }
         }
     }

@@ -132,6 +132,7 @@ enum eeprom_24xx_e
   EEPROM_24XX1025,
   EEPROM_24XX1026,
   EEPROM_24CM02,
+  EEPROM_24CW160,
 
   /* Atmel geometries - none... */
 
@@ -230,11 +231,8 @@ enum eeprom_25xx_e
 #ifndef __ASSEMBLY__
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -333,7 +331,6 @@ void ee25xx_teardown(FAR struct eeprom_dev_s *dev);
 #endif /* CONFIG_MTD_AT25EE */
 #endif /* CONFIG_SPI_EE_25XX */
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

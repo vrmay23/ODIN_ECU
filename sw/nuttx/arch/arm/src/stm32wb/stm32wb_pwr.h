@@ -40,13 +40,9 @@
 
 #ifndef __ASSEMBLY__
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -54,7 +50,7 @@ extern "C"
  ****************************************************************************/
 
 /****************************************************************************
- * Name: stm32wb_pwr_enablebkp
+ * Name: stm32_pwr_enablebkp
  *
  * Description:
  *   Enables access to the backup domain (RTC registers, RTC backup data
@@ -68,10 +64,10 @@ extern "C"
  *
  ****************************************************************************/
 
-bool stm32wb_pwr_enablebkp(bool writable);
+bool stm32_pwr_enablebkp(bool writable);
 
 /****************************************************************************
- * Name: stm32wb_pwr_enableusv
+ * Name: stm32_pwr_enableusv
  *
  * Description:
  *   Enables or disables the USB Supply Valid monitoring.  Setting this bit
@@ -86,7 +82,7 @@ bool stm32wb_pwr_enablebkp(bool writable);
  *
  ****************************************************************************/
 
-bool stm32wb_pwr_enableusv(bool set);
+bool stm32_pwr_enableusv(bool set);
 
 /****************************************************************************
  * Name: stm32_pwr_setvos
@@ -109,7 +105,6 @@ bool stm32wb_pwr_enableusv(bool set);
 
 void stm32_pwr_setvos(int vos);
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

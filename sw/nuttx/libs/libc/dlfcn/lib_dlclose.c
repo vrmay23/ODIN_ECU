@@ -29,6 +29,7 @@
 #include <dlfcn.h>
 
 #include <nuttx/lib/elf.h>
+#include <nuttx/tls.h>
 
 /****************************************************************************
  * Private Functions
@@ -82,6 +83,7 @@
 int dlclose(FAR void *handle)
 {
 #if defined(CONFIG_BUILD_FLAT) || defined(CONFIG_BUILD_PROTECTED)
+
   /* In the FLAT build, a shared library is essentially the same as a kernel
    * module.
    *
@@ -93,7 +95,17 @@ int dlclose(FAR void *handle)
    * dlremove() is essentially a clone of rmmod().
    */
 
-  return libelf_remove(handle);
+  /* libelf_remove() gives back a reference and unloads only when the last
+   * one goes, so closing one of two handles leaves the other usable.
+   */
+
+  FAR struct list_node *registry;
+  int ret;
+
+  registry = task_modules_lock();
+  ret = libelf_remove(registry, handle);
+  task_modules_unlock();
+  return ret;
 
 #else /* if defined(CONFIG_BUILD_KERNEL) */
   /* The KERNEL build is considerably more complex:  In order to be shared,

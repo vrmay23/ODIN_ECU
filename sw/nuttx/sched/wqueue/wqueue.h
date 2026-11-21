@@ -78,8 +78,9 @@ struct kwork_wqueue_s
   sem_t            sem;       /* The counting semaphore of the wqueue */
   sem_t            exsem;     /* Sync waiting for thread exit */
   spinlock_t       lock;      /* Spinlock */
-  uint8_t          nthreads;  /* Number of worker threads */
+  int              nthreads;  /* Number of worker threads */
   bool             exit;      /* A flag to request the thread to exit */
+  bool             dynamic;   /* Dynamically allocated queue */
   struct wdog_s    timer;     /* Timer to pending. */
 };
 
@@ -179,9 +180,35 @@ bool work_insert_pending(FAR struct kwork_wqueue_s *wqueue,
 
   DEBUGASSERT(wqueue != NULL && work != NULL);
 
+  /* Empty list: insert directly as the first pending work. */
+
+  if (list_is_empty(&wqueue->pending))
+    {
+      list_add_head(&wqueue->pending, &work->node);
+      return true;
+    }
+
   /* Insert the work into the wait queue sorted by the expired time. */
 
   head = list_first_entry(&wqueue->pending, struct work_s, node);
+
+  /* New earliest expiration: insert at the head and restart the timer. */
+
+  if (!clock_compare(head->qtime, work->qtime))
+    {
+      list_add_head(&wqueue->pending, &work->node);
+      return true;
+    }
+
+  curr = list_last_entry(&wqueue->pending, struct work_s, node);
+
+  /* New latest expiration: append at the tail without scanning. */
+
+  if (clock_compare(curr->qtime, work->qtime))
+    {
+      list_add_tail(&wqueue->pending, &work->node);
+      return false;
+    }
 
   list_for_every_entry(&wqueue->pending, curr, struct work_s, node)
     {
@@ -214,11 +241,12 @@ bool work_insert_pending(FAR struct kwork_wqueue_s *wqueue,
  *
  * Description:
  *   Internal public function to remove the work from the workqueue.
+ *   The caller must hold wqueue->lock, and work must be queued on wqueue.
  *   Require wqueue != NULL and work != NULL.
  *
  * Input Parameters:
  *   wqueue - The work queue.
- *   work   - The work to be inserted.
+ *   work   - The work to be removed.
  *
  * Returned Value:
  *   Return whether the head of the pending queue has changed.

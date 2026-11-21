@@ -24,10 +24,11 @@
 
 #include <nuttx/config.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 #include <sys/param.h>
 
+#include <nuttx/fdpic.h>
 #include <nuttx/lib/lib.h>
 #include <nuttx/lib/elf.h>
 
@@ -85,6 +86,7 @@ void libelf_dumploadinfo(FAR struct mod_loadinfo_s *loadinfo)
       for (i = 0; i < loadinfo->ehdr.e_shnum; i++)
         {
           FAR Elf_Shdr *shdr = &loadinfo->shdr[i];
+
           binfo("Sections %d:\n", i);
 #  ifdef CONFIG_ARCH_USE_SEPARATED_SECTION
           if (loadinfo->ehdr.e_type == ET_REL)
@@ -119,10 +121,8 @@ void libelf_dumpmodule(FAR struct module_s *modp)
   binfo("  modname:      %s\n", modp->modname);
 #endif
   binfo("  textalloc:    %08lx\n", (long)modp->textalloc);
-#if defined(CONFIG_FS_PROCFS) && !defined(CONFIG_FS_PROCFS_EXCLUDE_MODULE)
   binfo("  dataalloc:    %08lx\n", (long)modp->dataalloc);
   binfo("  textsize:     %ld\n",   (long)modp->textsize);
-#endif
 
 #ifdef CONFIG_ARCH_USE_SEPARATED_SECTION
   binfo("  sectalloc:    %p\n", modp->sectalloc);
@@ -247,9 +247,21 @@ static int libelf_loadsymtab(FAR struct module_s *modp,
       if (sym[i].st_shndx != SHN_UNDEF &&
           sym[i].st_shndx < loadinfo->ehdr.e_shnum)
         {
-          FAR Elf_Shdr *s = &loadinfo->shdr[sym[i].st_shndx];
+          if (loadinfo->ehdr.e_type == ET_DYN)
+            {
+              /* A shared object's symbol value is already the full
+               * link-time address.  It only needs translating onto where
+               * the object was placed.
+               */
 
-          sym[i].st_value = sym[i].st_value + s->sh_addr;
+              sym[i].st_value = libelf_addr(loadinfo, sym[i].st_value);
+            }
+          else
+            {
+              FAR Elf_Shdr *s = &loadinfo->shdr[sym[i].st_shndx];
+
+              sym[i].st_value = sym[i].st_value + s->sh_addr;
+            }
         }
     }
 
@@ -278,6 +290,7 @@ static int libelf_loadsymtab(FAR struct module_s *modp,
  *
  * Input Parameters:
  *
+ *   registry - The registry to load into, or to find the module on.
  *   filename - Full path to the module binary to be loaded
  *   modname  - The name that can be used to refer to the module after
  *     it has been loaded.
@@ -288,9 +301,14 @@ static int libelf_loadsymtab(FAR struct module_s *modp,
  *   unable to load the module libelf_insert() will return a NULL handle
  *   and the errno variable will be set appropriately.
  *
+ * Assumptions:
+ *   The caller holds the lock of the registry.  Constructors run with it
+ *   held, so it must be recursive.
+ *
  ****************************************************************************/
 
-FAR void *libelf_insert(FAR const char *filename, FAR const char *modname)
+FAR void *libelf_insert(FAR struct list_node *registry,
+                        FAR const char *filename, FAR const char *modname)
 {
   FAR const struct symtab_s *exports;
   struct mod_loadinfo_s loadinfo;
@@ -300,21 +318,26 @@ FAR void *libelf_insert(FAR const char *filename, FAR const char *modname)
   int ret;
   int i;
 
-  DEBUGASSERT(filename != NULL && modname != NULL);
+  DEBUGASSERT(registry != NULL && filename != NULL && modname != NULL);
   binfo("Loading file: %s\n", filename);
 
-  /* Get exclusive access to the module registry */
-
-  libelf_registry_lock();
-
-  /* Check if this module is already installed */
+  /* Already on this registry?  Take another reference rather than load a
+   * second copy.  The count is kept here so that insmod()/rmmod() and
+   * dlopen()/dlclose() get the same behaviour from the same code.
+   */
 
 #ifdef HAVE_LIBC_ELF_NAMES
-  if (libelf_registry_find(modname) != NULL)
+  modp = libelf_registry_find(registry, modname);
+  if (modp != NULL)
     {
-      libelf_registry_unlock();
-      set_errno(EEXIST);
-      return NULL;
+      if (modp->nopen == UINT8_MAX)
+        {
+          set_errno(EMFILE);
+          return NULL;
+        }
+
+      modp->nopen++;
+      return modp;
     }
 #endif
 
@@ -327,6 +350,10 @@ FAR void *libelf_insert(FAR const char *filename, FAR const char *modname)
       berr("ERROR: Failed to initialize to load module: %d\n", ret);
       goto errout_with_loadinfo;
     }
+
+  /* Its DT_NEEDED libraries go on the same registry */
+
+  loadinfo.registry = registry;
 
   /* Allocate a module registry entry to hold the module data */
 
@@ -342,6 +369,7 @@ FAR void *libelf_insert(FAR const char *filename, FAR const char *modname)
   /* Save the module name in the registry entry */
 
   strlcpy(modp->modname, modname, sizeof(modp->modname));
+  modp->nopen = 1;
 #endif
 
   /* Load the program binary */
@@ -378,52 +406,58 @@ FAR void *libelf_insert(FAR const char *filename, FAR const char *modname)
 
   modp->textalloc = (FAR void *)loadinfo.textalloc;
   modp->dataalloc = (FAR void *)loadinfo.datastart;
+  modp->gotbase   = loadinfo.fdpic ? loadinfo.gotbase : 0;
+#ifdef HAVE_LIBC_ELF_PIN
+  modp->pinfile     = loadinfo.pinfile;
+  loadinfo.pinfile  = NULL;
+#endif
 #ifdef CONFIG_ARCH_USE_SEPARATED_SECTION
   modp->sectalloc = (FAR void **)loadinfo.sectalloc;
   modp->nsect = loadinfo.ehdr.e_shnum;
 #endif
 
-#if defined(CONFIG_FS_PROCFS) && !defined(CONFIG_FS_PROCFS_EXCLUDE_MODULE)
   modp->textsize  = loadinfo.textsize;
   modp->datasize  = loadinfo.datasize;
-#endif
 
-  /* Call the module initializer */
+  /* Call the module initializer.  An FDPIC object's constructors reach its
+   * globals through its own data base, which the loading thread does not
+   * carry; for anything else modp->gotbase is zero and they are called
+   * directly.
+   */
 
   switch (loadinfo.ehdr.e_type)
     {
       case ET_REL :
       case ET_DYN :
 
-          /* Process any preinit_array entries */
+        /* Process any preinit_array entries */
 
-          array = (FAR void (**)(void))loadinfo.preiarr;
-          for (i = 0; i < loadinfo.nprei; i++)
-            {
-              array[i]();
-            }
+        array = (FAR void (**)(void))loadinfo.preiarr;
+        for (i = 0; i < loadinfo.nprei; i++)
+          {
+            fdpic_call(0, array[i], modp->gotbase);
+          }
 
-          /* Process any init_array entries */
+        /* Process any init_array entries */
 
-          array = (FAR void (**)(void))loadinfo.initarr;
-          for (i = 0; i < loadinfo.ninit; i++)
-            {
-              array[i]();
-            }
+        array = (FAR void (**)(void))loadinfo.initarr;
+        for (i = 0; i < loadinfo.ninit; i++)
+          {
+            fdpic_call(0, array[i], modp->gotbase);
+          }
 
-          modp->initarr = loadinfo.initarr;
-          modp->ninit = loadinfo.ninit;
-          modp->finiarr = loadinfo.finiarr;
-          modp->nfini = loadinfo.nfini;
-          break;
+        modp->initarr = loadinfo.initarr;
+        modp->ninit = loadinfo.ninit;
+        modp->finiarr = loadinfo.finiarr;
+        modp->nfini = loadinfo.nfini;
+        break;
     }
 
   /* Add the new module entry to the registry */
 
-  libelf_registry_add(modp);
+  libelf_registry_add(registry, modp);
 
   libelf_uninitialize(&loadinfo);
-  libelf_registry_unlock();
   return modp;
 
 errout_with_load:
@@ -435,7 +469,6 @@ errout_with_registry_entry:
   lib_free(modp);
 errout_with_loadinfo:
   libelf_uninitialize(&loadinfo);
-  libelf_registry_unlock();
   set_errno(-ret);
   return NULL;
 }

@@ -2,7 +2,7 @@
 # boards/arm/stm32h7/nucleo-h753zi/src/CMakeLists.txt
 # ##############################################################################
 
-set(SRCS stm32_boot.c stm32_bringup.c stm32_appinitialize.c)
+set(SRCS stm32_boot.c stm32_bringup.c)
 
 if(CONFIG_ADC)
   list(APPEND SRCS drivers/driver_generic/stm32_adc.c)
@@ -22,11 +22,11 @@ if(CONFIG_STM32_ROMFS)
   list(APPEND SRCS drivers/driver_middleware/stm32_romfs_initialize.c)
 endif()
 
-if(CONFIG_STM32H7_I2C)
+if(CONFIG_STM32_I2C)
   list(APPEND SRCS drivers/driver_bus/stm32_i2c.c)
 endif()
 
-if(CONFIG_STM32H7_SPI)
+if(CONFIG_STM32_SPI)
   list(APPEND SRCS drivers/driver_bus/stm32_spi.c)
 endif()
 
@@ -34,7 +34,7 @@ if(CONFIG_NUCLEO_H753ZI_MFRC522_ENABLE)
   list(APPEND SRCS drivers/driver_modules/stm32_mfrc522.c)
 endif()
 
-if(CONFIG_STM32H7_OTGFS)
+if(CONFIG_STM32_OTGFS)
   list(APPEND SRCS drivers/driver_middleware/stm32_usb.c)
 endif()
 
@@ -66,7 +66,7 @@ if(CONFIG_LCD_ST7796)
   list(APPEND SRCS drivers/driver_modules/stm32_st7796.c)
 endif()
 
-if(CONFIG_STM32H7_PROGMEM)
+if(CONFIG_STM32_PROGMEM)
   list(APPEND SRCS drivers/driver_middleware/stm32_progmem.c)
 endif()
 
@@ -102,6 +102,10 @@ if(CONFIG_MMCSD)
   list(APPEND SRCS drivers/driver_modules/stm32_mmcsd.c)
 endif()
 
+if(CONFIG_SENSORS_QENCODER)
+  list(APPEND SRCS stm32_qencoder.c)
+endif()
+
 if(CONFIG_ETC_ROMFS)
   nuttx_add_romfs(
     NAME
@@ -116,6 +120,10 @@ if(CONFIG_ETC_ROMFS)
 endif()
 
 target_sources(board PRIVATE ${SRCS})
+
+if(CONFIG_ETC_ROMFS)
+  target_link_libraries(board PRIVATE romfs_etc)
+endif()
 
 # Adiciona os paths de drivers ao include path do target 'board'
 target_include_directories(board PRIVATE 

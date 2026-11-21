@@ -26,12 +26,15 @@
 
 #include <nuttx/config.h>
 
-#include <libgen.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <stdint.h>
+#include <string.h>
 
 #include <nuttx/envpath.h>
 #include <nuttx/lib/elf.h>
 #include <nuttx/lib/lib.h>
+#include <nuttx/tls.h>
 
 /****************************************************************************
  * Private Functions
@@ -82,23 +85,25 @@
 
 static inline FAR void *dlinsert(FAR const char *filename)
 {
+  FAR struct list_node *registry;
+  FAR const char *modname;
   FAR void *handle;
-  FAR char *name;
 
   DEBUGASSERT(filename != NULL);
 
-  name = strdup(filename);
-  if (name == NULL)
-    {
-      return NULL;
-    }
+  /* The module name is the basename of the file */
 
-  /* Then install the file using the basename of the file as the module
-   * name.
+  modname = strrchr(filename, '/');
+  modname = modname != NULL ? modname + 1 : filename;
+
+  /* libelf_insert() returns the module already loaded under this name in
+   * this task group, with another reference taken, so a library opened
+   * twice in a task group is one instance.
    */
 
-  handle = libelf_insert(filename, basename(name));
-  lib_free(name);
+  registry = task_modules_lock();
+  handle = libelf_insert(registry, filename, modname);
+  task_modules_unlock();
   return handle;
 }
 #else /* if defined(CONFIG_BUILD_KERNEL) */

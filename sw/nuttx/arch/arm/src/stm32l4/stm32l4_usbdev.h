@@ -40,29 +40,24 @@
 
 #ifndef __ASSEMBLY__
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
- * Name:  stm32l4_usbsuspend
+ * Name:  stm32_usbsuspend
  *
  * Description:
- *   Board logic must provide the stm32l4_usbsuspend logic if the USBDEV
+ *   Board logic must provide the stm32_usbsuspend logic if the USBDEV
  *   driver is used.  This function is called whenever the USB enters or
  *   leaves suspend mode. This is an opportunity for the board logic to
  *   shutdown clocks, power, etc. while the USB is suspended.
  *
  ****************************************************************************/
 
-void stm32l4_usbsuspend(struct usbdev_s *dev, bool resume);
+void stm32_usbsuspend(struct usbdev_s *dev, bool resume);
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

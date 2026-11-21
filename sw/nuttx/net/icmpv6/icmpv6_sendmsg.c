@@ -32,7 +32,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <netinet/in.h>
 #include <net/if.h>
@@ -262,8 +262,8 @@ end_wait:
  *
  ****************************************************************************/
 
-ssize_t icmpv6_sendmsg(FAR struct socket *psock, FAR struct msghdr *msg,
-                       int flags)
+ssize_t icmpv6_sendmsg(FAR struct socket *psock,
+                       FAR const struct msghdr *msg, int flags)
 {
   FAR const void *buf = msg->msg_iov->iov_base;
   size_t len = msg->msg_iov->iov_len;

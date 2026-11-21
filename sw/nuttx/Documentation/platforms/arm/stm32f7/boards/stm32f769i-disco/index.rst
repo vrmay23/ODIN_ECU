@@ -2,7 +2,7 @@
 ST STM32F769I-DISCO
 ===================
 
-.. tags:: chip:stm32, chip:stm32f7, chip:stm32f769
+.. tags:: arch:arm, chip:stm32f7, part:stm32f769, vendor:st
 
 This page discusses issues unique to NuttX configurations for the
 STMicro STM32F769I-DISCO development board featuring the STM32F769NIH6
@@ -129,9 +129,9 @@ configuration no builtin applications are selected.
 
        And these for enabling the STM32 timer PWM channel:
 
-       CONFIG_STM32F7_TIM1=y
-       CONFIG_STM32F7_TIM1_PWM=y
-       CONFIG_STM32F7_TIM1_CHANNEL=4
+       CONFIG_STM32_TIM1=y
+       CONFIG_STM32_TIM1_PWM=y
+       CONFIG_STM32_TIM1_CHANNEL=4
 
 nsh-ehternet
 ------------

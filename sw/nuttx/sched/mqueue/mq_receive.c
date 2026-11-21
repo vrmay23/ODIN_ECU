@@ -31,7 +31,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <mqueue.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <fcntl.h>
 
 #include <nuttx/irq.h>
@@ -62,35 +62,49 @@
  *   On success, zero (OK) is returned.  A negated errno value is returned
  *   on any failure:
  *
- *   EBADF    Message queue opened not opened for reading.
+ *   EBADF    Not a message queue, or opened not opened for reading.
  *   EMSGSIZE 'msglen' was less than the maxmsgsize attribute of the message
  *            queue.
  *   EINVAL   Invalid 'msg' or 'msgq'
  *
  ****************************************************************************/
 
-#ifdef CONFIG_DEBUG_FEATURES
 static int nxmq_verify_receive(FAR struct file *mq,
                                FAR char *msg, size_t msglen)
 {
   FAR struct inode *inode = mq->f_inode;
   FAR struct mqueue_inode_s *msgq;
 
+#ifdef CONFIG_DEBUG_FEATURES
   if (inode == NULL)
+    {
+      return -EBADF;
+    }
+#endif
+
+  /* The descriptor must refer to a message queue, otherwise i_private
+   * belongs to some other driver.
+   */
+
+  if (!INODE_IS_MQUEUE(inode))
     {
       return -EBADF;
     }
 
   msgq = inode->i_private;
 
-  /* Verify the input parameters */
+#ifdef CONFIG_DEBUG_FEATURES
+  /* Verify the pointers (sanity check only) */
 
   if (!msg || !msgq)
     {
       return -EINVAL;
     }
+#endif
 
-  if ((mq->f_oflags & O_RDOK) == 0)
+  /* The checks below are required by POSIX and are always enforced */
+
+  if ((mq->f_oflags & O_ACCMODE) == O_WRONLY)
     {
       return -EBADF;
     }
@@ -102,7 +116,6 @@ static int nxmq_verify_receive(FAR struct file *mq,
 
   return OK;
 }
-#endif
 
 /****************************************************************************
  * Name: file_mq_timedreceive_internal
@@ -138,14 +151,12 @@ static
 ssize_t file_mq_timedreceive_internal(FAR struct file *mq, FAR char *msg,
                                       size_t msglen, FAR unsigned int *prio,
                                       FAR const struct timespec *abstime,
-                                      sclock_t ticks)
+                                      clock_t ticks)
 {
   FAR struct mqueue_inode_s *msgq;
   FAR struct mqueue_msg_s *mqmsg;
   irqstate_t flags;
   ssize_t ret = 0;
-
-  DEBUGASSERT(up_interrupt_context() == false);
 
   /* Verify the input parameters */
 
@@ -159,7 +170,6 @@ ssize_t file_mq_timedreceive_internal(FAR struct file *mq, FAR char *msg,
       return -EINVAL;
     }
 
-#ifdef CONFIG_DEBUG_FEATURES
   /* Verify the input parameters and, in case of an error, set
    * errno appropriately.
    */
@@ -169,7 +179,6 @@ ssize_t file_mq_timedreceive_internal(FAR struct file *mq, FAR char *msg,
     {
       return ret;
     }
-#endif
 
   msgq = mq->f_inode->i_private;
 
@@ -185,6 +194,14 @@ ssize_t file_mq_timedreceive_internal(FAR struct file *mq, FAR char *msg,
   if (mqmsg == NULL)
     {
       if ((mq->f_oflags & O_NONBLOCK) != 0)
+        {
+          leave_critical_section(flags);
+          return -EAGAIN;
+        }
+
+      /* If we are in interrupt context, return EAGAIN instead of blocking */
+
+      if (up_interrupt_context())
         {
           leave_critical_section(flags);
           return -EAGAIN;
@@ -319,7 +336,7 @@ ssize_t file_mq_timedreceive(FAR struct file *mq, FAR char *msg,
 
 ssize_t file_mq_tickreceive(FAR struct file *mq, FAR char *msg,
                             size_t msglen, FAR unsigned int *prio,
-                            sclock_t ticks)
+                            clock_t ticks)
 {
   return file_mq_timedreceive_internal(mq, msg, msglen, prio, NULL, ticks);
 }
@@ -562,7 +579,7 @@ ssize_t nxmq_receive(mqd_t mqdes, FAR char *msg, size_t msglen,
  *
  *   EAGAIN   The queue was empty, and the O_NONBLOCK flag was set
  *            for the message queue description referred to by 'mqdes'.
- *   EBADF    Message queue opened not opened for reading.
+ *   EBADF    Not a message queue, or opened not opened for reading.
  *   EMSGSIZE 'msglen' was less than the maxmsgsize attribute of the
  *            message queue.
  *   EINTR    The call was interrupted by a signal handler.

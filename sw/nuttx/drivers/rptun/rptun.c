@@ -26,51 +26,64 @@
 
 #include <nuttx/config.h>
 
-#include <inttypes.h>
+#include <nuttx/debug.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdbool.h>
+#include <sys/boardctl.h>
 #include <sys/param.h>
-#include <fcntl.h>
+#include <sys/wait.h>
 
-#include <nuttx/arch.h>
-#include <nuttx/board.h>
+#include <nuttx/clock.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/kthread.h>
-#include <nuttx/mutex.h>
+#include <nuttx/mm/mm.h>
 #include <nuttx/nuttx.h>
-#include <nuttx/power/pm.h>
+#include <nuttx/queue.h>
+#include <nuttx/rpmsg/rpmsg_virtio.h>
 #include <nuttx/rptun/rptun.h>
-#include <nuttx/semaphore.h>
-#include <metal/utilities.h>
+#include <nuttx/vhost/vhost.h>
+#include <nuttx/virtio/virtio.h>
+#include <nuttx/panic_notifier.h>
+#include <nuttx/reboot_notifier.h>
 #include <openamp/remoteproc_loader.h>
 #include <openamp/remoteproc_virtio.h>
-#include <rpmsg/rpmsg_internal.h>
+#include <openamp/rsc_table_parser.h>
 
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define RPTUN_TIMEOUT_MS            20
+#define RPTUN_RETRY_PERIOD_US  1000000
+
+#define RPTUN_STATUS_CHECK(s, v) ((s) & (1u << (v))) != 0
+#define RPTUN_STATUS_SET(s, v)   ((s) |= (1u << (v)))
+#define RPTUN_REASON_GET(s)      (ffs(s) - 1u)
+
+#define RPTUN_RSC2STATUS(r)      \
+  ((FAR struct rptun_status_s *)&((FAR struct resource_table *)(r))->reserved[0])
 
 /****************************************************************************
  * Private Types
  ****************************************************************************/
 
+struct rptun_carveout_s
+{
+  FAR struct mm_heap_s       *heap;
+  FAR void                   *base;
+  size_t                      size;
+};
+
 struct rptun_priv_s
 {
-  struct rpmsg_s               rpmsg;
-  struct rpmsg_virtio_device   rvdev;
-  FAR struct rptun_dev_s       *dev;
-  struct remoteproc            rproc;
-  struct metal_list            node;
-  struct rpmsg_virtio_shm_pool pool[2];
-  sem_t                        semtx;
-  sem_t                        semrx;
-  pid_t                        tid;
-  uint16_t                     headrx;
-#ifdef CONFIG_RPTUN_PM
-  struct pm_wakelock_s         wakelock;
-  struct wdog_s                wdog;
+  FAR struct rptun_dev_s      *dev;
+  struct remoteproc           rproc;
+  dq_entry_t                  entry;
+  bool                        rreset;
+  bool                        stop;
+  pid_t                       pid;
+#if defined(CONFIG_BOARDCTL_RESET) || defined(CONFIG_BOARDCTL_POWEROFF)
+  struct work_s               work;
 #endif
 };
 
@@ -79,6 +92,12 @@ struct rptun_store_s
   struct file file;
   FAR char   *buf;
 };
+
+begin_packed_struct struct rptun_status_s
+{
+  uint32_t master;
+  uint32_t slave;
+} end_packed_struct;
 
 /****************************************************************************
  * Private Function Prototypes
@@ -100,10 +119,11 @@ rptun_get_mem(FAR struct remoteproc *rproc,
               metal_phys_addr_t da,
               FAR void *va, size_t size,
               FAR struct remoteproc_mem *buf);
-static int rptun_notify_wait(FAR struct rpmsg_device *rdev, uint32_t id);
 
-static int rptun_dev_start(FAR struct remoteproc *rproc);
-static int rptun_dev_stop(FAR struct remoteproc *rproc, bool stop_ns);
+static int rptun_dev_start(FAR struct rptun_priv_s *priv);
+static int rptun_dev_stop(FAR struct remoteproc *rproc);
+static int rptun_dev_ioctl(FAR struct file *filep, int cmd,
+                           unsigned long arg);
 
 #ifdef CONFIG_RPTUN_LOADER
 static int rptun_store_open(FAR void *store_, FAR const char *path,
@@ -121,14 +141,24 @@ static metal_phys_addr_t rptun_pa_to_da(FAR struct rptun_dev_s *dev,
 static metal_phys_addr_t rptun_da_to_pa(FAR struct rptun_dev_s *dev,
                                         metal_phys_addr_t da);
 
-static int rptun_wait(FAR struct rpmsg_s *rpmsg, FAR sem_t *sem);
-static int rptun_post(FAR struct rpmsg_s *rpmsg, FAR sem_t *sem);
-static int rptun_ioctl(FAR struct rpmsg_s *rpmsg, int cmd,
-                       unsigned long arg);
-static void rptun_panic(FAR struct rpmsg_s *rpmsg);
-static void rptun_dump(FAR struct rpmsg_s *rpmsg);
-static FAR const char *rptun_get_local_cpuname(FAR struct rpmsg_s *rpmsg);
-static FAR const char *rptun_get_cpuname(FAR struct rpmsg_s *rpmsg);
+static FAR void *rptun_alloc_buf(FAR struct virtio_device *vdev,
+                                 size_t size, size_t align);
+static void rptun_free_buf(FAR struct virtio_device *vdev, FAR void *buf);
+static size_t rptun_free_largest(FAR struct virtio_device *vdev);
+static FAR void *rptun_map_buf(FAR struct virtio_device *vdev,
+                               FAR void *buf, size_t len,
+                               enum virtio_dma_map dir);
+static void rptun_unmap_buf(FAR struct virtio_device *vdev,
+                            FAR void *buf, size_t len,
+                            enum virtio_dma_map dir, FAR void *mapped);
+
+static void rptun_set_status(FAR struct rptun_priv_s *priv,
+                             unsigned long reason);
+
+#ifndef CONFIG_RPTUN_AUTO_RESET_DISABLE
+static int rptun_notifier(FAR struct notifier_block *block,
+                          unsigned long action, void *data);
+#endif
 
 /****************************************************************************
  * Private Data
@@ -145,6 +175,16 @@ static const struct remoteproc_ops g_rptun_ops =
   .get_mem     = rptun_get_mem,
 };
 
+static const struct file_operations g_rptun_fops =
+{
+  0,                /* open */
+  0,                /* close */
+  0,                /* read */
+  0,                /* write */
+  0,                /* seek */
+  rptun_dev_ioctl,  /* ioctl */
+};
+
 #ifdef CONFIG_RPTUN_LOADER
 static const struct image_store_ops g_rptun_store_ops =
 {
@@ -155,278 +195,44 @@ static const struct image_store_ops g_rptun_store_ops =
 };
 #endif
 
-static const struct rpmsg_ops_s g_rptun_rpmsg_ops =
+static const struct virtio_memory_ops g_rptun_mmops =
 {
-  rptun_wait,
-  rptun_post,
-  rptun_ioctl,
-  rptun_panic,
-  rptun_dump,
-  rptun_get_local_cpuname,
-  rptun_get_cpuname,
+  .alloc        = rptun_alloc_buf,
+  .free         = rptun_free_buf,
+  .free_largest = rptun_free_largest,
+  .map          = rptun_map_buf,
+  .unmap        = rptun_unmap_buf,
 };
 
-static struct metal_list g_rptun_priv = METAL_INIT_LIST(g_rptun_priv);
-static metal_mutex_t g_rptun_lock = METAL_MUTEX_INIT(g_rptun_lock);
+static dq_queue_t g_rptun_priv;
+static rmutex_t g_rptun_lock = NXRMUTEX_INITIALIZER;
+
+#ifdef CONFIG_RPTUN_AUTO_RESET_IN_PANIC_NOTIFIER
+static struct notifier_block g_rptun_panic_nb =
+{
+  .notifier_call = rptun_notifier,
+  .priority = INT_MIN, /* Panic notifier should be called at the last */
+};
+#endif
+
+#ifndef CONFIG_RPTUN_AUTO_RESET_DISABLE
+static struct notifier_block g_rptun_reboot_nb =
+{
+  .notifier_call = rptun_notifier,
+  .priority = INT_MIN, /* Reboot notifier should be called at the last */
+};
+#endif
 
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
-
-static int rptun_buffer_nused(FAR struct rpmsg_virtio_device *rvdev, bool rx)
-{
-  FAR struct virtqueue *vq = rx ? rvdev->rvq : rvdev->svq;
-  uint16_t nused;
-  bool is_host = rpmsg_virtio_get_role(rvdev) == RPMSG_HOST;
-
-  if (is_host)
-    {
-      RPTUN_INVALIDATE(vq->vq_ring.used->idx);
-    }
-  else
-    {
-      RPTUN_INVALIDATE(vq->vq_ring.avail->idx);
-    }
-
-  nused = vq->vq_ring.avail->idx - vq->vq_ring.used->idx;
-  if (is_host ^ rx)
-    {
-      return nused;
-    }
-  else
-    {
-      return vq->vq_nentries - nused;
-    }
-}
-
-static void rptun_wakeup_tx(FAR struct rptun_priv_s *priv)
-{
-  int semcount;
-
-  nxsem_get_value(&priv->semtx, &semcount);
-  while (semcount++ < 1)
-    {
-      nxsem_post(&priv->semtx);
-    }
-}
-
-#ifdef CONFIG_RPTUN_PM
-
-#ifdef CONFIG_RPTUN_PM_AUTORELAX
-static void rptun_pm_callback(wdparm_t arg)
-{
-  FAR struct rptun_priv_s *priv = (FAR struct rptun_priv_s *)arg;
-
-  if (priv->rproc.state != RPROC_RUNNING)
-    {
-      return;
-    }
-
-  if (rptun_buffer_nused(&priv->rvdev, false))
-    {
-      rptun_wakeup_tx(priv);
-
-      wd_start(&priv->wdog, MSEC2TICK(RPTUN_TIMEOUT_MS),
-               rptun_pm_callback, (wdparm_t)priv);
-    }
-  else
-    {
-      pm_wakelock_relax(&priv->wakelock);
-    }
-}
-#endif
-
-static inline void rptun_pm_action(FAR struct rptun_priv_s *priv,
-                                   bool stay)
-{
-  irqstate_t flags;
-  int count;
-
-  flags = enter_critical_section();
-
-  count = pm_wakelock_staycount(&priv->wakelock);
-  if (stay && count == 0)
-    {
-      pm_wakelock_stay(&priv->wakelock);
-#ifdef CONFIG_RPTUN_PM_AUTORELAX
-      wd_start(&priv->wdog, MSEC2TICK(RPTUN_TIMEOUT_MS),
-               rptun_pm_callback, (wdparm_t)priv);
-#endif
-    }
-
-#ifndef CONFIG_RPTUN_PM_AUTORELAX
-  if (!stay && count > 0 && rptun_buffer_nused(&priv->rvdev, false) == 0)
-    {
-      pm_wakelock_relax(&priv->wakelock);
-    }
-#endif
-
-  leave_critical_section(flags);
-}
-
-static inline bool rptun_available_rx(FAR struct rptun_priv_s *priv)
-{
-  FAR struct rpmsg_virtio_device *rvdev = &priv->rvdev;
-  FAR struct virtqueue *rvq = rvdev->rvq;
-
-  if (priv->rproc.state != RPROC_RUNNING)
-    {
-      return false;
-    }
-
-  if (rpmsg_virtio_get_role(rvdev) == RPMSG_HOST)
-    {
-      return priv->headrx != rvq->vq_used_cons_idx;
-    }
-  else
-    {
-      return priv->headrx != rvq->vq_available_idx;
-    }
-}
-
-#else
-#  define rptun_pm_action(priv, stay)
-#  define rptun_available_rx(priv) true
-#endif
-
-static inline void rptun_update_rx(FAR struct rptun_priv_s *priv)
-{
-  FAR struct rpmsg_virtio_device *rvdev = &priv->rvdev;
-  FAR struct virtqueue *rvq = rvdev->rvq;
-
-  if (priv->rproc.state != RPROC_RUNNING)
-    {
-      return;
-    }
-
-  if (rpmsg_virtio_get_role(rvdev) == RPMSG_HOST)
-    {
-      RPTUN_INVALIDATE(rvq->vq_ring.used->idx);
-      priv->headrx = rvq->vq_ring.used->idx;
-    }
-  else
-    {
-      RPTUN_INVALIDATE(rvq->vq_ring.avail->idx);
-      priv->headrx = rvq->vq_ring.avail->idx;
-    }
-}
-
-static void rptun_start_worker(FAR void *arg)
-{
-  FAR struct rptun_priv_s *priv = arg;
-
-  if (priv->rproc.state == RPROC_OFFLINE)
-    {
-      rptun_dev_start(&priv->rproc);
-    }
-}
-
-static void rptun_worker(FAR void *arg)
-{
-  FAR struct rptun_priv_s *priv = arg;
-
-  if (rptun_available_rx(priv))
-    {
-      remoteproc_get_notification(&priv->rproc, RPTUN_NOTIFY_ALL);
-    }
-}
-
-static int rptun_thread(int argc, FAR char *argv[])
-{
-  FAR struct rptun_priv_s *priv;
-
-  priv = (FAR struct rptun_priv_s *)((uintptr_t)strtoul(argv[2], NULL, 16));
-  priv->tid = nxsched_gettid();
-
-  if (RPTUN_IS_AUTOSTART(priv->dev))
-    {
-      rptun_start_worker(priv);
-    }
-
-  while (1)
-    {
-      nxsem_wait_uninterruptible(&priv->semrx);
-      rptun_worker(priv);
-    }
-
-  return 0;
-}
-
-static void rptun_wakeup_rx(FAR struct rptun_priv_s *priv)
-{
-  int semcount;
-
-  nxsem_get_value(&priv->semrx, &semcount);
-  if (semcount < 1)
-    {
-      nxsem_post(&priv->semrx);
-    }
-}
-
-static bool rptun_is_recursive(FAR struct rptun_priv_s *priv)
-{
-  return nxsched_gettid() == priv->tid;
-}
-
-static void rptun_command(FAR struct rptun_priv_s *priv)
-{
-  FAR struct rptun_cmd_s *rptun_cmd = RPTUN_RSC2CMD(priv->rproc.rsc_table);
-  uint32_t cmd;
-
-  if (RPTUN_IS_MASTER(priv->dev))
-    {
-      cmd = rptun_cmd->cmd_slave;
-      rptun_cmd->cmd_slave = 0;
-    }
-  else
-    {
-      cmd = rptun_cmd->cmd_master;
-      rptun_cmd->cmd_master = 0;
-    }
-
-  switch (RPTUN_GET_CMD(cmd))
-    {
-      case RPTUN_CMD_PANIC:
-        PANIC();
-        break;
-
-      default:
-        break;
-    }
-}
-
-static int rptun_callback(FAR void *arg, uint32_t vqid)
-{
-  FAR struct rptun_priv_s *priv = arg;
-  FAR struct rpmsg_virtio_device *rvdev = &priv->rvdev;
-  FAR struct virtio_device *vdev = rvdev->vdev;
-  FAR struct virtqueue *svq = rvdev->svq;
-  FAR struct virtqueue *rvq = rvdev->rvq;
-
-  rptun_command(priv);
-
-  if (vqid == RPTUN_NOTIFY_ALL ||
-      vqid == vdev->vrings_info[rvq->vq_queue_index].notifyid)
-    {
-      rptun_update_rx(priv);
-      rptun_wakeup_rx(priv);
-    }
-
-  if (vqid == RPTUN_NOTIFY_ALL ||
-      vqid == vdev->vrings_info[svq->vq_queue_index].notifyid)
-    {
-      rptun_wakeup_tx(priv);
-      rptun_pm_action(priv, false);
-    }
-
-  return OK;
-}
 
 static FAR struct remoteproc *
 rptun_init(FAR struct remoteproc *rproc,
            FAR const struct remoteproc_ops *ops,
            FAR void *arg)
 {
+  rproc->lock.is_mutex = true;
   rproc->ops = ops;
   rproc->priv = arg;
 
@@ -441,51 +247,45 @@ static void rptun_remove(FAR struct remoteproc *rproc)
 static int rptun_config(struct remoteproc *rproc, void *data)
 {
   struct rptun_priv_s *priv = rproc->priv;
+  int ret = OK;
 
   if (RPTUN_IS_MASTER(priv->dev))
     {
-      return RPTUN_CONFIG(priv->dev, data);
+      ret = RPTUN_CONFIG(priv->dev, data);
     }
 
-  return 0;
+  return ret;
 }
 
 static int rptun_start(FAR struct remoteproc *rproc)
 {
   FAR struct rptun_priv_s *priv = rproc->priv;
+  int ret = OK;
 
   if (RPTUN_IS_MASTER(priv->dev))
     {
-      return RPTUN_START(priv->dev);
+      ret = RPTUN_START(priv->dev);
     }
 
-  return 0;
+  return ret;
 }
 
 static int rptun_stop(FAR struct remoteproc *rproc)
 {
   FAR struct rptun_priv_s *priv = rproc->priv;
+  int ret = OK;
 
   if (RPTUN_IS_MASTER(priv->dev))
     {
-      return RPTUN_STOP(priv->dev);
+      ret = RPTUN_STOP(priv->dev);
     }
 
-  return 0;
+  return ret;
 }
 
 static int rptun_notify(FAR struct remoteproc *rproc, uint32_t id)
 {
   FAR struct rptun_priv_s *priv = rproc->priv;
-  FAR struct rpmsg_virtio_device *rvdev = &priv->rvdev;
-  FAR struct virtio_device *vdev = rvdev->vdev;
-  FAR struct virtqueue *svq = rvdev->svq;
-
-  if (priv->rproc.state == RPROC_RUNNING &&
-      id == vdev->vrings_info[svq->vq_queue_index].notifyid)
-    {
-      rptun_pm_action(priv, true);
-    }
 
   RPTUN_NOTIFY(priv->dev, id);
   return 0;
@@ -524,125 +324,868 @@ rptun_get_mem(FAR struct remoteproc *rproc,
 
   if (buf->pa == METAL_BAD_PHYS || buf->da == METAL_BAD_PHYS)
     {
-      return NULL;
+      buf = NULL;
     }
 
   return buf;
 }
 
-static int rptun_notify_wait(FAR struct rpmsg_device *rdev, uint32_t id)
+/****************************************************************************
+ * Name: rptun_alloc_buf
+ ****************************************************************************/
+
+static FAR void *rptun_alloc_buf(FAR struct virtio_device *vdev,
+                                 size_t size, size_t align)
 {
-  FAR struct rptun_priv_s *priv = (FAR struct rptun_priv_s *)
-    metal_container_of(rdev, struct rpmsg_s, rdev);
+  FAR struct rptun_carveout_s *carveout =
+    (FAR struct rptun_carveout_s *)vdev->mm_priv;
 
-  if (!rptun_is_recursive(priv))
-    {
-      return RPMSG_EOPNOTSUPP;
-    }
-
-  /* Wait to wakeup */
-
-  nxsem_tickwait(&priv->semtx, MSEC2TICK(RPTUN_TIMEOUT_MS));
-  rptun_worker(priv);
-
-  return 0;
+  return mm_memalign(carveout->heap, align, size);
 }
 
-static void rptun_dump_buffer(FAR struct rpmsg_virtio_device *rvdev,
-                              bool rx)
+/****************************************************************************
+ * Name: rptun_free_buf
+ ****************************************************************************/
+
+static void rptun_free_buf(FAR struct virtio_device *vdev, FAR void *buf)
 {
-  FAR struct virtqueue *vq = rx ? rvdev->rvq : rvdev->svq;
-  FAR void *addr;
-  int desc_idx;
-  int num;
-  int i;
+  FAR struct rptun_carveout_s *carveout =
+    (FAR struct rptun_carveout_s *)vdev->mm_priv;
 
-  num = rptun_buffer_nused(rvdev, rx);
-  metal_log(METAL_LOG_EMERGENCY,
-            "    %s buffer, total %d, pending %d\n",
-            rx ? "RX" : "TX", vq->vq_nentries, num);
+  mm_free(carveout->heap, buf);
+}
 
-  for (i = 0; i < num; i++)
+/****************************************************************************
+ * Name: rptun_map_align
+ *
+ * Description:
+ *   Return the alignment used for bounce buffers. Use the dcache line size
+ *   so a bounce buffer never shares a cache line with a neighbour (avoids
+ *   clobbering adjacent data on invalidate). Fall back to MM_ALIGN when the
+ *   arch has no dcache, so the value is never zero.
+ *
+ ****************************************************************************/
+
+static inline_function size_t rptun_map_align(void)
+{
+  size_t linesize = up_get_dcache_linesize();
+
+  return linesize > MM_ALIGN ? linesize : MM_ALIGN;
+}
+
+/****************************************************************************
+ * Name: rptun_free_largest
+ *
+ * Description:
+ *   Return the largest buffer a single rptun_map_buf call can satisfy.
+ *   mm_heapfree_largest gives the largest mm_malloc allocation; subtract the
+ *   extra space mm_memalign consumes for alignment so a map of the returned
+ *   size is guaranteed to succeed.
+ *
+ ****************************************************************************/
+
+static size_t rptun_free_largest(FAR struct virtio_device *vdev)
+{
+  FAR struct rptun_carveout_s *carveout =
+    (FAR struct rptun_carveout_s *)vdev->mm_priv;
+  size_t align = rptun_map_align();
+  size_t largest = mm_heapfree_largest(carveout->heap);
+
+  /* mm_memalign over-allocates by up to 2 * align to find an aligned point,
+   * and map rounds len up to align. Reserve 3 * align to stay safe.
+   */
+
+  size_t overhead = 3 * align;
+
+  return largest > overhead ? largest - overhead : 0;
+}
+
+/****************************************************************************
+ * Name: rptun_map_buf
+ *
+ * Description:
+ *   Map a buffer so the remote side can access it. The remote can only
+ *   touch the carveout shared memory, so a buffer outside the carveout is
+ *   bounced through a buffer allocated from the carveout heap. Returns NULL
+ *   when the carveout heap cannot satisfy the allocation; the caller may
+ *   query rptun_free_largest and retry with a smaller length.
+ *
+ ****************************************************************************/
+
+static FAR void *rptun_map_buf(FAR struct virtio_device *vdev,
+                               FAR void *buf, size_t len,
+                               enum virtio_dma_map dir)
+{
+  FAR struct rptun_carveout_s *carveout =
+    (FAR struct rptun_carveout_s *)vdev->mm_priv;
+  size_t align = rptun_map_align();
+  FAR void *bounce;
+  size_t maplen;
+
+  /* Already inside the carveout heap: the remote can access it directly. */
+
+  if (mm_heapmember(carveout->heap, buf))
     {
-      if ((rpmsg_virtio_get_role(rvdev) == RPMSG_HOST) ^ rx)
+      return buf;
+    }
+
+  maplen = ALIGN_UP(len, align);
+  bounce = mm_memalign(carveout->heap, align, maplen);
+  if (bounce == NULL)
+    {
+      /* Out of shared memory: the caller decides whether to query
+       * rptun_free_largest and retry with a smaller length.
+       */
+
+      return NULL;
+    }
+
+  if (dir != VIRTIO_DMA_FROM_DEVICE)
+    {
+      memcpy(bounce, buf, len);
+    }
+
+  /* Flush for every direction: a dirty line left by an earlier user of
+   * this carveout block must not be written back over the peer's data.
+   */
+
+  RPTUN_FLUSH(bounce, maplen);
+  return bounce;
+}
+
+/****************************************************************************
+ * Name: rptun_unmap_buf
+ *
+ * Description:
+ *   Release a buffer mapped by rptun_map_buf, copying the device-written
+ *   data back to the original buffer when the direction requires it. Pass
+ *   the same direction that was given to rptun_map_buf.
+ *
+ ****************************************************************************/
+
+static void rptun_unmap_buf(FAR struct virtio_device *vdev,
+                            FAR void *buf, size_t len,
+                            enum virtio_dma_map dir, FAR void *mapped)
+{
+  FAR struct rptun_carveout_s *carveout =
+    (FAR struct rptun_carveout_s *)vdev->mm_priv;
+
+  /* Not bounced (buffer was already inside the carveout): nothing to do. */
+
+  if (mapped == buf)
+    {
+      return;
+    }
+
+  if (dir != VIRTIO_DMA_TO_DEVICE)
+    {
+      /* Device wrote data: drop stale cache lines, then copy it back. */
+
+      RPTUN_INVALIDATE(mapped, ALIGN_UP(len, rptun_map_align()));
+      memcpy(buf, mapped, len);
+    }
+
+  mm_free(carveout->heap, mapped);
+}
+
+/****************************************************************************
+ * Name: rptun_init_carveout
+ ****************************************************************************/
+
+static int rptun_init_carveout(FAR struct rptun_priv_s *priv,
+                               FAR struct virtio_device *vdev,
+                               FAR const char *shmname,
+                               FAR void *shmbase, size_t shmlen)
+{
+  FAR struct rptun_carveout_s *carveout;
+  struct mm_heap_config_s config;
+  int ret = -ENOMEM;
+
+  carveout = kmm_zalloc(sizeof(*carveout));
+  if (carveout != NULL)
+    {
+      memset(&config, 0, sizeof(config));
+      config.name      = shmname;
+      config.start     = shmbase;
+      config.size      = shmlen;
+      config.nokasan   = true;
+      config.allocheap = true;
+
+      carveout->base = shmbase;
+      carveout->size = shmlen;
+      carveout->heap = mm_initialize_heap(&config);
+      if (carveout->heap != NULL)
         {
-          RPTUN_INVALIDATE(vq->vq_ring.used->idx);
-          desc_idx = (vq->vq_ring.used->idx + i) & (vq->vq_nentries - 1);
-          RPTUN_INVALIDATE(vq->vq_ring.avail->ring[desc_idx]);
-          desc_idx = vq->vq_ring.avail->ring[desc_idx];
+          ret = OK;
+          vdev->mmops = &g_rptun_mmops;
+          vdev->mm_priv = carveout;
+
+          rptuninfo("caveouts=%p heap=%p name=%s base=%p size=%zu\n",
+                    carveout, carveout->heap, shmname, shmbase, shmlen);
         }
       else
         {
-          RPTUN_INVALIDATE(vq->vq_ring.avail->idx);
-          desc_idx = (vq->vq_ring.avail->idx + i) & (vq->vq_nentries - 1);
-          RPTUN_INVALIDATE(vq->vq_ring.used->ring[desc_idx].id);
-          desc_idx = vq->vq_ring.used->ring[desc_idx].id;
+          rptunerr("ERROR: Failed to initialize heap\n");
+          kmm_free(carveout);
         }
+    }
 
-      addr = metal_io_phys_to_virt(vq->shm_io,
-                                   vq->vq_ring.desc[desc_idx].addr);
-      if (addr)
+  return ret;
+}
+
+/****************************************************************************
+ * Name: rptun_uninit_carveout
+ ****************************************************************************/
+
+static void rptun_uninit_carveout(FAR struct virtio_device *vdev)
+{
+  FAR struct rptun_carveout_s *carveout = vdev->mm_priv;
+
+  if (carveout != NULL && vdev->role != VIRTIO_DEV_DEVICE)
+    {
+      mm_uninitialize(carveout->heap);
+      kmm_free(carveout);
+    }
+}
+
+/****************************************************************************
+ * Name: rptun_get_carveout_memory
+ ****************************************************************************/
+
+static FAR void *
+rptun_get_carveout_memory(FAR struct rptun_priv_s *priv,
+                          FAR struct fw_rsc_carveout *carveout,
+                          FAR size_t *size)
+{
+  metal_phys_addr_t da = carveout->da;
+
+  *size = carveout->len;
+  return remoteproc_mmap(&priv->rproc, NULL, &da, carveout->len, 0, NULL);
+}
+
+static void rptun_update_vring_da(FAR struct remoteproc *rproc,
+                                  FAR struct fw_rsc_vdev *vdev_rsc,
+                                  FAR char **shmbase, size_t *shmlen)
+{
+  uint8_t i;
+
+  /* Calculate the da of all vrings and assign back to the resource table */
+
+  for (i = 0; i < vdev_rsc->num_of_vrings; i++)
+    {
+      FAR struct fw_rsc_vdev_vring *vring = &vdev_rsc->vring[i];
+      metal_phys_addr_t vring_da = METAL_BAD_PHYS;
+      metal_phys_addr_t vring_pa;
+      size_t vring_sz;
+
+      vring_sz = ALIGN_UP(vring_size(vring->num, vring->align),
+                          vring->align);
+      vring_pa = metal_io_virt_to_phys(metal_io_get_region(), *shmbase);
+
+      if (!remoteproc_mmap(rproc, &vring_pa, &vring_da, vring_sz, 0, NULL))
         {
-          FAR struct rpmsg_hdr *hdr = addr;
-          FAR struct rpmsg_endpoint *ept;
-
-          ept = rpmsg_get_ept_from_addr(&rvdev->rdev,
-                                        rx ? hdr->dst : hdr->src);
-          if (ept)
-            {
-              metal_log(METAL_LOG_EMERGENCY,
-                        "      %s buffer %p hold by %s\n",
-                        rx ? "RX" : "TX", hdr, ept->name);
-            }
+          rptunerr("vr[%u] da=0x%lx pa=0x%lx sz=%zu\n",
+                   i, vring_da, vring_pa, vring_sz);
+        }
+      else if (vring->da == 0u || vring->da == FW_RSC_U32_ADDR_ANY)
+        {
+          rptuninfo("vr[%u] shm=%p len=%zu da=0x%lx pa=0x%lx sz=%zu\n",
+                    i, *shmbase, *shmlen, vring_da, vring_pa, vring_sz);
+          vring->da = vring_da;
+          *shmbase  += vring_sz;
+          *shmlen   -= vring_sz;
         }
     }
 }
 
-static int rptun_wait(FAR struct rpmsg_s *rpmsg, FAR sem_t *sem)
-{
-  FAR struct rptun_priv_s *priv = (FAR struct rptun_priv_s *)rpmsg;
-  int ret;
+/****************************************************************************
+ * Name: rptun_create_device
+ ****************************************************************************/
 
-  if (!rptun_is_recursive(priv))
+static int rptun_create_device(FAR struct rptun_priv_s *priv,
+                               FAR struct virtio_device **vdev_,
+                               unsigned int index)
+{
+  FAR struct remoteproc *rproc = &priv->rproc;
+  FAR struct fw_rsc_carveout *carveout_rsc = NULL;
+  FAR struct fw_rsc_vdev *vdev_rsc;
+  FAR struct remoteproc_virtio *rvdev;
+  FAR struct virtio_device *vdev;
+  FAR struct metal_list *node;
+  FAR char *rsc = rproc->rsc_table;
+  FAR char *shmbase = NULL;
+  unsigned int role;
+  size_t shmlen = 0;
+  size_t off;
+  int ret = OK;
+
+  off = find_rsc(rsc, RSC_VDEV, index);
+  if (off == 0u)
     {
-      return nxsem_wait_uninterruptible(sem);
+      ret = index ? -ENODEV : -EINVAL;
+    }
+  else
+    {
+      vdev_rsc = (FAR struct fw_rsc_vdev *)(rsc + off);
+
+      /* Check that this virtio device/driver is not created before */
+
+      metal_mutex_acquire(&rproc->lock);
+      metal_list_for_each(&rproc->vdevs, node)
+        {
+          rvdev = container_of(node, struct remoteproc_virtio, node);
+          if (rvdev->vdev_rsc == vdev_rsc)
+            {
+              ret = -EEXIST;
+              break;
+            }
+        }
+
+      metal_mutex_release(&rproc->lock);
+
+      /* Get virtio device role from virtio device resource table */
+
+      role = RPTUN_IS_MASTER(priv->dev) ^
+             (vdev_rsc->reserved[0] == VIRTIO_DEV_DRIVER);
+      if (ret >= 0 && role == VIRTIO_DEV_DEVICE &&
+          !(vdev_rsc->status & VIRTIO_CONFIG_STATUS_DRIVER_OK))
+        {
+          ret = -EAGAIN;
+        }
     }
 
-  while (1)
+  if (ret >= 0)
     {
-      ret = nxsem_trywait(sem);
-      if (ret >= 0)
+      /* If provided the carveout, init the vring->da (driver side)
+       * and init a share memory heap based on the carveout defined
+       * memory region.
+       * Note: do not return error because the carveout is optional
+       * for the virtio device side.
+       */
+
+      off = find_rsc(rsc, RSC_CARVEOUT, index);
+      if (off != 0u)
         {
+          carveout_rsc = (FAR struct fw_rsc_carveout *)(rsc + off);
+
+          /* Get share memory from carveout resource table */
+
+          shmbase = rptun_get_carveout_memory(priv, carveout_rsc, &shmlen);
+          DEBUGASSERT(shmbase != NULL);
+
+          /* Update the vring->da address for driver if needed  */
+
+          if (role == VIRTIO_DEV_DRIVER)
+            {
+              rptun_update_vring_da(rproc, vdev_rsc, &shmbase, &shmlen);
+            }
+        }
+
+      vdev = remoteproc_create_virtio(rproc, index, role, 0);
+      if (vdev != NULL)
+        {
+          ret = rproc_virtio_set_shm_io(vdev, metal_io_get_region());
+          if (ret >= 0 && carveout_rsc != NULL &&
+              vdev->role != VIRTIO_DEV_DEVICE)
+            {
+              ret = rptun_init_carveout(priv, vdev,
+                                        (FAR const char *)carveout_rsc->name,
+                                        shmbase, shmlen);
+            }
+
+          if (ret < 0)
+            {
+              remoteproc_remove_virtio(rproc, vdev);
+            }
+          else
+            {
+              *vdev_ = vdev;
+            }
+        }
+      else
+        {
+          ret = -ENOMEM;
+        }
+    }
+
+  return ret;
+}
+
+/****************************************************************************
+ * Name: rptun_remove_device
+ ****************************************************************************/
+
+static void rptun_remove_device(FAR struct rptun_priv_s *priv,
+                                FAR struct virtio_device *vdev)
+{
+  rptun_uninit_carveout(vdev);
+  remoteproc_remove_virtio(&priv->rproc, vdev);
+}
+
+/****************************************************************************
+ * Name: rptun_register_device
+ ****************************************************************************/
+
+static int rptun_register_device(FAR struct rptun_priv_s *priv,
+                                 FAR struct virtio_device *vdev)
+{
+  int ret = -ENODEV;
+
+  if (vdev->id.device == VIRTIO_ID_RPMSG)
+    {
+      ret = rpmsg_virtio_probe_cpuname(vdev, RPTUN_GET_CPUNAME(priv->dev));
+      if (ret < 0)
+        {
+          rptunerr("rpmsg_virtio_probe failed, ret=%d\n", ret);
+        }
+    }
+  else
+#ifdef CONFIG_DRIVERS_VIRTIO
+  if (vdev->role == VIRTIO_DEV_DRIVER)
+    {
+      ret = virtio_register_device(vdev);
+      if (ret < 0)
+        {
+          rptunerr("virtio_register_device failed, ret=%d\n", ret);
+        }
+    }
+  else
+#endif
+#ifdef CONFIG_DRIVERS_VHOST
+  if (vdev->role == VIRTIO_DEV_DEVICE)
+    {
+      ret = vhost_register_device(vdev);
+      if (ret < 0)
+        {
+          rptunerr("vhost_register_device failed, ret=%d\n", ret);
+        }
+    }
+  else
+#endif
+    {
+      rptunerr("virtio device id = %"PRIu32" not supported\n",
+               vdev->id.device);
+    }
+
+  return ret;
+}
+
+/****************************************************************************
+ * Name: rptun_unregister_device
+ ****************************************************************************/
+
+static void rptun_unregister_device(FAR struct virtio_device *vdev)
+{
+  if (vdev->id.device == VIRTIO_ID_RPMSG)
+    {
+      rpmsg_virtio_remove(vdev);
+    }
+  else
+#ifdef CONFIG_DRIVERS_VIRTIO
+  if (vdev->role == VIRTIO_DEV_DRIVER)
+    {
+      virtio_unregister_device(vdev);
+    }
+  else
+#endif
+#ifdef CONFIG_DRIVERS_VHOST
+  if (vdev->role == VIRTIO_DEV_DEVICE)
+    {
+      vhost_unregister_device(vdev);
+    }
+  else
+#endif
+    {
+      rptunerr("virtio device id = %"PRIu32" not supported\n",
+               vdev->id.device);
+    }
+}
+
+/****************************************************************************
+ * Name: rptun_remove_devices
+ ****************************************************************************/
+
+static void rptun_remove_devices(FAR struct rptun_priv_s *priv)
+{
+  FAR struct remoteproc *rproc = &priv->rproc;
+  FAR struct remoteproc_virtio *rvdev;
+  FAR struct metal_list *node;
+  FAR struct metal_list *temp;
+
+  metal_mutex_acquire(&rproc->lock);
+  metal_list_for_each_safe(&rproc->vdevs, temp, node)
+    {
+      rvdev = container_of(node, struct remoteproc_virtio, node);
+      rptun_unregister_device(&rvdev->vdev);
+      rptun_remove_device(priv, &rvdev->vdev);
+    }
+
+  metal_mutex_release(&rproc->lock);
+}
+
+/****************************************************************************
+ * Name: rptun_create_devices
+ ****************************************************************************/
+
+static int rptun_create_devices(FAR struct rptun_priv_s *priv)
+{
+  FAR struct virtio_device *vdev = NULL;
+  bool remain = false;
+  unsigned int i;
+  int ret;
+
+  for (i = 0u; ; i++)
+    {
+      ret = rptun_create_device(priv, &vdev, i);
+      if (ret == -ENODEV)
+        {
+          ret = remain ? -EAGAIN : OK;
+          break;
+        }
+      else if (ret == -EEXIST)
+        {
+          continue;
+        }
+      else if (ret == -EAGAIN)
+        {
+          remain = true;
+          continue;
+        }
+      else if (ret < 0)
+        {
+          rptunerr("rptun_create_device failed, ret=%d i=%d\n", ret, i);
+          rptun_remove_devices(priv);
           break;
         }
 
-      nxsem_wait(&priv->semtx);
-      rptun_worker(priv);
+      ret = rptun_register_device(priv, vdev);
+      if (ret < 0)
+        {
+          rptunerr("rptun_register_device failed, ret=%d i=%d\n", ret, i);
+          rptun_remove_device(priv, vdev);
+          rptun_remove_devices(priv);
+          break;
+        }
     }
 
   return ret;
 }
 
-static int rptun_post(FAR struct rpmsg_s *rpmsg, FAR sem_t *sem)
+static inline_function uint32_t
+rptun_get_peer_status(FAR struct rptun_priv_s *priv)
 {
-  FAR struct rptun_priv_s *priv = (FAR struct rptun_priv_s *)rpmsg;
-  int semcount;
+  FAR struct rptun_status_s *status =
+    RPTUN_RSC2STATUS(priv->rproc.rsc_table);
+
+  RPTUN_INVALIDATE(status, sizeof(*status));
+
+  return RPTUN_IS_MASTER(priv->dev) ?
+         status->slave : status->master;
+}
+
+static void rptun_set_status(FAR struct rptun_priv_s *priv,
+                             unsigned long reason)
+{
+  FAR struct rptun_status_s *status;
+
+  if (priv->rproc.rsc_table == NULL)
+    {
+      return;
+    }
+
+  status = RPTUN_RSC2STATUS(priv->rproc.rsc_table);
+
+  if (RPTUN_IS_MASTER(priv->dev))
+    {
+      RPTUN_STATUS_SET(status->master, reason);
+    }
+  else
+    {
+      RPTUN_STATUS_SET(status->slave, reason);
+    }
+
+  RPTUN_FLUSH(status, sizeof(*status));
+
+  rptun_notify(&priv->rproc, RPTUN_NOTIFY_ALL);
+}
+
+#if defined(CONFIG_BOARDCTL_RESET) || defined(CONFIG_BOARDCTL_POWEROFF)
+static void rptun_boardctl_work(FAR void *arg)
+{
+  if ((unsigned long)arg == BOARDIOC_SOFTRESETCAUSE_POWEROFF)
+    {
+      boardctl(BOARDIOC_POWEROFF, 0u);
+    }
+  else
+    {
+      boardctl(BOARDIOC_RESET, (unsigned long)arg);
+    }
+}
+#endif
+
+static void rptun_check_peer_status(FAR struct rptun_priv_s *priv)
+{
+  uint32_t status;
+
+  if (priv->rproc.rsc_table == NULL)
+    {
+      return;
+    }
+
+  status = rptun_get_peer_status(priv);
+
+  if (RPTUN_STATUS_CHECK(status, BOARDIOC_SOFTRESETCAUSE_PANIC))
+    {
+      syslog(LOG_EMERG, "FATAL: Panic by remote core: %s\n",
+             RPTUN_GET_CPUNAME(priv->dev));
+      PANIC();
+    }
+  else if(status != 0u)
+    {
+      syslog(LOG_EMERG, "FATAL: Reset by remote core: %s reason: %u\n",
+             RPTUN_GET_CPUNAME(priv->dev), RPTUN_REASON_GET(status));
+      if (RPTUN_STATUS_CHECK(status, BOARDIOC_SOFTRESETCAUSE_POWEROFF))
+        {
+#ifdef CONFIG_BOARDCTL_POWEROFF
+          work_queue(HPWORK, &priv->work, rptun_boardctl_work,
+            (FAR void *)(uintptr_t)BOARDIOC_SOFTRESETCAUSE_POWEROFF, 0);
+#else
+          rptun_set_status(priv,
+                           (unsigned long)BOARDIOC_SOFTRESETCAUSE_POWEROFF);
+#endif
+        }
+      else
+        {
+#ifdef CONFIG_BOARDCTL_RESET
+          work_queue(HPWORK, &priv->work, rptun_boardctl_work,
+                     (FAR void *)(uintptr_t)RPTUN_REASON_GET(status), 0);
+#else
+          rptun_set_status(priv, (unsigned long)RPTUN_REASON_GET(status));
+#endif
+        }
+    }
+}
+
+static int rptun_callback(FAR void *arg, uint32_t vqid)
+{
+  FAR struct rptun_priv_s *priv = arg;
+
+  rptun_check_peer_status(priv);
+  return remoteproc_get_notification(&priv->rproc, vqid);
+}
+
+static int rptun_do_start(FAR struct remoteproc *rproc)
+{
+  FAR struct rptun_priv_s *priv = rproc->priv;
+  FAR struct resource_table *rsc;
   int ret;
 
-  nxsem_get_value(sem, &semcount);
-  ret = nxsem_post(sem);
-
-  if (priv && semcount >= 0)
+  ret = remoteproc_config(rproc, NULL);
+  if (ret >= 0)
     {
-      rptun_wakeup_tx(priv);
+#ifdef CONFIG_RPTUN_LOADER
+      if (RPTUN_GET_FIRMWARE(priv->dev))
+        {
+          struct rptun_store_s store =
+          {
+            0
+          };
+
+          ret = remoteproc_load(rproc, RPTUN_GET_FIRMWARE(priv->dev),
+                                &store, &g_rptun_store_ops, NULL);
+          if (ret >= 0)
+            {
+              rsc = rproc->rsc_table;
+            }
+          else
+            {
+              rptunerr("remoteproc load failed, ret=%d\n", ret);
+            }
+        }
+      else
+#endif
+        {
+          rsc = RPTUN_GET_RESOURCE(priv->dev);
+          if (rsc != NULL)
+            {
+              ret = remoteproc_set_rsc_table(rproc,
+                                             (struct resource_table *)rsc,
+                                             sizeof(struct rptun_rsc_s));
+              if (ret < 0)
+                {
+                  rptunerr("remoteproc set rsc_table failed, ret=%d\n", ret);
+                }
+            }
+          else
+            {
+              rptunerr("RPTUN_GET_RESOURCE failed\n");
+              ret = -EINVAL;
+            }
+        }
+
+      /* Remote proc start */
+
+      if (ret >= 0)
+        {
+          ret = remoteproc_start(rproc);
+          if (ret >= 0)
+            {
+              /* Register callback to mbox for receiving remote message */
+
+              RPTUN_REGISTER_CALLBACK(priv->dev, rptun_callback, priv);
+            }
+          else
+            {
+              remoteproc_shutdown(rproc);
+              rptunerr("remoteproc_start failed, ret=%d\n", ret);
+            }
+        }
+    }
+  else
+    {
+      rptunerr("remoteproc config failed, ret=%d\n", ret);
     }
 
   return ret;
 }
 
-static int rptun_ioctl(FAR struct rpmsg_s *rpmsg, int cmd, unsigned long arg)
+static int rptun_start_thread(int argc, FAR char *argv[])
 {
-  FAR struct rptun_priv_s *priv = (FAR struct rptun_priv_s *)rpmsg;
+  FAR struct rptun_priv_s *priv =
+  (FAR struct rptun_priv_s *)((uintptr_t)strtoul(argv[2], NULL, 16));
+  int ret;
+
+  ret = rptun_do_start(&priv->rproc);
+  if (ret >= 0)
+    {
+      while (!priv->stop)
+        {
+          ret = rptun_create_devices(priv);
+          if (ret != -EAGAIN)
+            {
+              break;
+            }
+
+          nxsig_usleep(RPTUN_RETRY_PERIOD_US);
+        }
+    }
+
+  return ret;
+}
+
+static int rptun_dev_start(FAR struct rptun_priv_s *priv)
+{
+  FAR struct rptun_dev_s *dev = priv->dev;
+  FAR char *argv[3];
+  char arg1[32];
+
+  /* Create a thread to register the virtio and vhost devices */
+
+  snprintf(arg1, sizeof(arg1), "%p", priv);
+  argv[0] = (FAR char *)RPTUN_GET_CPUNAME(dev);
+  argv[1] = arg1;
+  argv[2] = NULL;
+
+  if (dev->stack != NULL && dev->stack_size != 0u)
+    {
+      priv->pid = kthread_create_with_stack("rptun",
+                                            CONFIG_RPTUN_PRIORITY,
+                                            dev->stack,
+                                            dev->stack_size,
+                                            rptun_start_thread, argv);
+    }
+  else
+    {
+      priv->pid = kthread_create("rptun",
+                                 CONFIG_RPTUN_PRIORITY,
+                                 CONFIG_RPTUN_STACKSIZE,
+                                 rptun_start_thread,
+                                 argv);
+    }
+
+  return priv->pid;
+}
+
+static int rptun_dev_stop(FAR struct remoteproc *rproc)
+{
+  FAR struct rptun_priv_s *priv = rproc->priv;
+  int ret = OK;
+
+  if (priv->rproc.state == RPROC_CONFIGURED ||
+      priv->rproc.state == RPROC_READY)
+    {
+      ret = -EBUSY;
+    }
+  else if (priv->rproc.state != RPROC_OFFLINE)
+    {
+      if (priv->pid >= 0)
+        {
+          priv->stop = true;
+          nxsig_kill(priv->pid, SIGKILL);
+#ifdef CONFIG_SCHED_WAITPID
+          nxsched_waitpid(priv->pid, NULL, WEXITED);
+#endif
+          priv->stop = false;
+          priv->pid = -EINVAL;
+        }
+
+      RPTUN_UNREGISTER_CALLBACK(priv->dev);
+      rptun_remove_devices(priv);
+      remoteproc_shutdown(rproc);
+    }
+
+  return ret;
+}
+
+static int rptun_dev_reset(FAR struct rptun_priv_s *priv, unsigned long val)
+{
+  int timeout = CONFIG_RPTUN_STATUS_TIMEOUT_MS;
+  int ret = -ENOTSUP;
+
+  if (priv->rproc.rsc_table == NULL)
+    {
+      return -EINVAL;
+    }
+
+  if (priv->dev->ops->reset)
+    {
+      syslog(LOG_EMERG, "Rptun driver reset remote %s reason: %lu\n",
+             RPTUN_GET_CPUNAME(priv->dev), val);
+      ret = priv->dev->ops->reset(priv->dev, val);
+      syslog(LOG_EMERG, "Rptun driver reset remote %s ret %d\n",
+             RPTUN_GET_CPUNAME(priv->dev), ret);
+    }
+
+  if (ret == -ENOTSUP)
+    {
+      rptun_set_status(priv, val);
+
+      ret = -ETIMEDOUT;
+      while (timeout-- > 0)
+        {
+          if (RPTUN_STATUS_CHECK(rptun_get_peer_status(priv), val))
+            {
+              ret = OK;
+              break;
+            }
+
+          if (up_interrupt_context())
+            {
+              up_udelay(1000);
+            }
+          else
+            {
+              nxsig_usleep(1000);
+            }
+        }
+    }
+
+  return ret;
+}
+
+static int rptun_do_ioctl(FAR struct rptun_priv_s *priv, int cmd,
+                          unsigned long arg)
+{
   int ret = OK;
 
   switch (cmd)
@@ -650,22 +1193,22 @@ static int rptun_ioctl(FAR struct rpmsg_s *rpmsg, int cmd, unsigned long arg)
       case RPTUNIOC_START:
         if (priv->rproc.state == RPROC_OFFLINE)
           {
-            ret = rptun_dev_start(&priv->rproc);
+            ret = rptun_dev_start(priv);
           }
         else
           {
-            ret = rptun_dev_stop(&priv->rproc, false);
+            ret = rptun_dev_stop(&priv->rproc);
             if (ret == OK)
               {
-                ret = rptun_dev_start(&priv->rproc);
+                ret = rptun_dev_start(priv);
               }
           }
         break;
       case RPTUNIOC_STOP:
-        ret = rptun_dev_stop(&priv->rproc, true);
+        ret = rptun_dev_stop(&priv->rproc);
         break;
       case RPTUNIOC_RESET:
-        RPTUN_RESET(priv->dev, arg);
+        ret = rptun_dev_reset(priv, arg);
         break;
       default:
         ret = -ENOTTY;
@@ -675,318 +1218,43 @@ static int rptun_ioctl(FAR struct rpmsg_s *rpmsg, int cmd, unsigned long arg)
   return ret;
 }
 
-static void rptun_panic(FAR struct rpmsg_s *rpmsg)
+static int rptun_dev_ioctl(FAR struct file *filep, int cmd,
+                           unsigned long arg)
 {
-  FAR struct rptun_priv_s *priv = (FAR struct rptun_priv_s *)rpmsg;
-  FAR struct rptun_cmd_s *cmd = RPTUN_RSC2CMD(priv->rproc.rsc_table);
+  FAR struct inode *inode = filep->f_inode;
 
-  if (priv->dev->ops->panic != NULL)
-    {
-      RPTUN_PANIC(priv->dev);
-      return;
-    }
-
-  if (RPTUN_IS_MASTER(priv->dev))
-    {
-      cmd->cmd_master = RPTUN_CMD(RPTUN_CMD_PANIC, 0);
-    }
-  else
-    {
-      cmd->cmd_slave = RPTUN_CMD(RPTUN_CMD_PANIC, 0);
-    }
-
-  rptun_notify(&priv->rproc, RPTUN_NOTIFY_ALL);
+  return rptun_do_ioctl(inode->i_private, cmd, arg);
 }
 
-static void rptun_dump(FAR struct rpmsg_s *rpmsg)
+static int rptun_ioctl_foreach(FAR const char *cpuname, int cmd,
+                               unsigned long value)
 {
-  FAR struct rptun_priv_s *priv = (FAR struct rptun_priv_s *)rpmsg;
-  FAR struct rpmsg_virtio_device *rvdev = &priv->rvdev;
-  FAR struct rpmsg_device *rdev = rpmsg->rdev;
-  FAR struct rpmsg_endpoint *ept;
-  FAR struct metal_list *node;
-  bool needlock = true;
+  FAR struct rptun_priv_s *priv;
+  int ret = OK;
 
-  metal_log(METAL_LOG_EMERGENCY, "Remote: %s headrx %d\n",
-            RPTUN_GET_CPUNAME(priv->dev), priv->headrx);
-
-  if (!rvdev->vdev)
+  if (!up_interrupt_context())
     {
-      return;
+      nxrmutex_lock(&g_rptun_lock);
     }
 
-  if (up_interrupt_context() || sched_idletask())
+  dq_for_every_entry(&g_rptun_priv, priv, struct rptun_priv_s, entry)
     {
-      needlock = false;
-    }
-
-  if (needlock)
-    {
-      metal_mutex_acquire(&rdev->lock);
-    }
-
-  metal_log(METAL_LOG_EMERGENCY,
-            "Dump rpmsg info between cpu (master: %s)%s <==> %s:\n",
-            rpmsg_virtio_get_role(rvdev) == RPMSG_HOST ? "yes" : "no",
-            CONFIG_RPMSG_LOCAL_CPUNAME, rpmsg_get_cpuname(rdev));
-
-  metal_log(METAL_LOG_EMERGENCY, "rpmsg vq RX:\n");
-  virtqueue_dump(rvdev->rvq);
-  metal_log(METAL_LOG_EMERGENCY, "rpmsg vq TX:\n");
-  virtqueue_dump(rvdev->svq);
-
-  metal_log(METAL_LOG_EMERGENCY, "  rpmsg ept list:\n");
-
-  metal_list_for_each(&rdev->endpoints, node)
-    {
-      ept = metal_container_of(node, struct rpmsg_endpoint, node);
-      metal_log(METAL_LOG_EMERGENCY, "    ept %s\n", ept->name);
-    }
-
-  metal_log(METAL_LOG_EMERGENCY, "  rpmsg buffer list:\n");
-
-  rptun_dump_buffer(rvdev, true);
-  rptun_dump_buffer(rvdev, false);
-
-  if (needlock)
-    {
-      metal_mutex_release(&rdev->lock);
-    }
-}
-
-static FAR const char *rptun_get_local_cpuname(FAR struct rpmsg_s *rpmsg)
-{
-  FAR struct rptun_priv_s *priv = (FAR struct rptun_priv_s *)rpmsg;
-
-  return RPTUN_GET_LOCAL_CPUNAME(priv->dev);
-}
-
-static FAR const char *rptun_get_cpuname(FAR struct rpmsg_s *rpmsg)
-{
-  FAR struct rptun_priv_s *priv = (FAR struct rptun_priv_s *)rpmsg;
-
-  return RPTUN_GET_CPUNAME(priv->dev);
-}
-
-static int rptun_dev_start(FAR struct remoteproc *rproc)
-{
-  FAR struct rptun_priv_s *priv = rproc->priv;
-  FAR struct virtio_device *vdev;
-  FAR struct rptun_rsc_s *rsc;
-  unsigned int role = RPMSG_REMOTE;
-  int ret;
-
-  ret = remoteproc_config(rproc, NULL);
-  if (ret)
-    {
-      return ret;
-    }
-
-#ifdef CONFIG_RPTUN_LOADER
-  if (RPTUN_GET_FIRMWARE(priv->dev))
-    {
-      struct rptun_store_s store =
-      {
-        0
-      };
-
-      ret = remoteproc_load(rproc, RPTUN_GET_FIRMWARE(priv->dev),
-                            &store, &g_rptun_store_ops, NULL);
-      if (ret)
+      if (!cpuname || !strcmp(RPTUN_GET_CPUNAME(priv->dev), cpuname))
         {
-          return ret;
-        }
-
-      rsc = rproc->rsc_table;
-    }
-  else
-#endif
-    {
-      rsc = RPTUN_GET_RESOURCE(priv->dev);
-      if (!rsc)
-        {
-          return -EINVAL;
-        }
-
-      ret = remoteproc_set_rsc_table(rproc, (struct resource_table *)rsc,
-                                     sizeof(struct rptun_rsc_s));
-      if (ret)
-        {
-          return ret;
+          ret = rptun_do_ioctl(priv, cmd, value);
+          if (ret < 0)
+            {
+              break;
+            }
         }
     }
 
-  /* Update resource table on MASTER side */
-
-  if (RPTUN_IS_MASTER(priv->dev))
+  if (!up_interrupt_context())
     {
-      uint32_t tbsz;
-      uint32_t v0sz;
-      uint32_t v1sz;
-      uint32_t shbufsz;
-      metal_phys_addr_t da0;
-      metal_phys_addr_t da1;
-      uint32_t align0;
-      uint32_t align1;
-      FAR void *va0;
-      FAR void *va1;
-      FAR void *shbuf;
-      FAR struct metal_io_region *io;
-      metal_phys_addr_t pa0;
-      metal_phys_addr_t pa1;
-
-      align0 = rsc->rpmsg_vring0.align;
-      align1 = rsc->rpmsg_vring1.align;
-
-      v0sz = ALIGN_UP(vring_size(rsc->rpmsg_vring0.num, align0), align0);
-      v1sz = ALIGN_UP(vring_size(rsc->rpmsg_vring1.num, align1), align1);
-
-      if (rsc->rpmsg_vring0.da == 0 ||
-          rsc->rpmsg_vring0.da == FW_RSC_U32_ADDR_ANY ||
-          rsc->rpmsg_vring1.da == 0 ||
-          rsc->rpmsg_vring1.da == FW_RSC_U32_ADDR_ANY)
-        {
-          tbsz = ALIGN_UP(sizeof(struct rptun_rsc_s), MAX(align0, align1));
-
-          va0 = (FAR char *)rsc + tbsz;
-          va1 = (FAR char *)rsc + tbsz + v0sz;
-
-          io  = metal_io_get_region();
-          pa0 = metal_io_virt_to_phys(io, va0);
-          pa1 = metal_io_virt_to_phys(io, va1);
-
-          da0 = da1 = METAL_BAD_PHYS;
-
-          remoteproc_mmap(rproc, &pa0, &da0, v0sz, 0, NULL);
-          remoteproc_mmap(rproc, &pa1, &da1, v1sz, 0, NULL);
-
-          rsc->rpmsg_vring0.da = da0;
-          rsc->rpmsg_vring1.da = da1;
-
-          shbuf   = (FAR char *)rsc + tbsz + v0sz + v1sz;
-          shbufsz = rsc->config.r2h_buf_size * rsc->rpmsg_vring0.num +
-                    rsc->config.h2r_buf_size * rsc->rpmsg_vring1.num;
-
-          rpmsg_virtio_init_shm_pool(priv->pool, shbuf, shbufsz);
-        }
-      else
-        {
-          da0 = rsc->rpmsg_vring0.da;
-          shbuf = (FAR char *)remoteproc_mmap(rproc, NULL, &da0,
-                                              v0sz, 0, NULL) + v0sz;
-          shbufsz = rsc->config.r2h_buf_size * rsc->rpmsg_vring0.num;
-          rpmsg_virtio_init_shm_pool(&priv->pool[0], shbuf, shbufsz);
-
-          da1 = rsc->rpmsg_vring1.da;
-          shbuf = (FAR char *)remoteproc_mmap(rproc, NULL, &da1,
-                                              v1sz, 0, NULL) + v1sz;
-          shbufsz = rsc->config.h2r_buf_size * rsc->rpmsg_vring1.num;
-          rpmsg_virtio_init_shm_pool(&priv->pool[1], shbuf, shbufsz);
-        }
-
-      role = RPMSG_HOST;
+      nxrmutex_unlock(&g_rptun_lock);
     }
 
-  /* Remote proc create */
-
-  vdev = remoteproc_create_virtio(rproc, 0, role, NULL);
-  if (!vdev)
-    {
-      return -ENOMEM;
-    }
-
-  if (priv->pool[1].base)
-    {
-      struct rpmsg_virtio_config config =
-        {
-          RPMSG_BUFFER_SIZE,
-          RPMSG_BUFFER_SIZE,
-          true,
-        };
-
-      ret = rpmsg_init_vdev_with_config(&priv->rvdev, vdev, rpmsg_ns_bind,
-                                        metal_io_get_region(),
-                                        priv->pool,
-                                        &config);
-    }
-  else
-    {
-      ret = rpmsg_init_vdev(&priv->rvdev, vdev, rpmsg_ns_bind,
-                            metal_io_get_region(), priv->pool);
-    }
-
-  if (ret)
-    {
-      remoteproc_remove_virtio(rproc, vdev);
-      return ret;
-    }
-
-  priv->rvdev.rdev.ns_unbind_cb = rpmsg_ns_unbind;
-  priv->rvdev.notify_wait_cb = rptun_notify_wait;
-
-  /* Remote proc start */
-
-  ret = remoteproc_start(rproc);
-  if (ret)
-    {
-      rpmsg_deinit_vdev(&priv->rvdev);
-      remoteproc_remove_virtio(rproc, vdev);
-      remoteproc_shutdown(rproc);
-      return ret;
-    }
-
-  /* Register callback to mbox for receiving remote message */
-
-  RPTUN_REGISTER_CALLBACK(priv->dev, rptun_callback, priv);
-
-  rptun_update_rx(priv);
-  rptun_wakeup_rx(priv);
-
-  /* Broadcast device_created to all registers */
-
-  rpmsg_device_created(&priv->rpmsg);
-
-  /* Open tx buffer return callback */
-
-  virtqueue_enable_cb(priv->rvdev.svq);
-
-  return 0;
-}
-
-static int rptun_dev_stop(FAR struct remoteproc *rproc, bool stop_ns)
-{
-  FAR struct rptun_priv_s *priv = rproc->priv;
-  FAR struct rpmsg_device *rdev = &priv->rvdev.rdev;
-  FAR struct virtio_device *vdev = priv->rvdev.vdev;
-
-  if (priv->rproc.state == RPROC_OFFLINE)
-    {
-      return OK;
-    }
-  else if (priv->rproc.state == RPROC_CONFIGURED ||
-           priv->rproc.state == RPROC_READY)
-    {
-      return -EBUSY;
-    }
-
-  rdev->support_ns = stop_ns;
-
-  /* Unregister callback from mbox */
-
-  RPTUN_UNREGISTER_CALLBACK(priv->dev);
-
-  rpmsg_device_destory(&priv->rpmsg);
-
-  /* Remote proc remove */
-
-  rpmsg_deinit_vdev(&priv->rvdev);
-  remoteproc_remove_virtio(rproc, vdev);
-
-  /* Remote proc stop and shutdown */
-
-  remoteproc_shutdown(rproc);
-
-  return OK;
+  return ret;
 }
 
 #ifdef CONFIG_RPTUN_LOADER
@@ -1016,6 +1284,7 @@ static int rptun_store_open(FAR void *store_,
   ret = file_read(&store->file, store->buf, len);
   if (ret < 0)
     {
+      kmm_free(store->buf);
       file_close(&store->file);
     }
 
@@ -1075,47 +1344,82 @@ static metal_phys_addr_t rptun_pa_to_da(FAR struct rptun_dev_s *dev,
                                         metal_phys_addr_t pa)
 {
   FAR const struct rptun_addrenv_s *addrenv;
+  metal_phys_addr_t da = pa;
   uint32_t i;
 
   addrenv = RPTUN_GET_ADDRENV(dev);
-  if (!addrenv)
+  if (addrenv != NULL)
     {
-      return pa;
-    }
-
-  for (i = 0; addrenv[i].size; i++)
-    {
-      if (pa - addrenv[i].pa < addrenv[i].size)
+      for (i = 0; addrenv[i].size; i++)
         {
-          return addrenv[i].da + (pa - addrenv[i].pa);
+          if (pa - addrenv[i].pa < addrenv[i].size)
+            {
+              da = addrenv[i].da + (pa - addrenv[i].pa);
+              break;
+            }
         }
     }
 
-  return pa;
+  return da;
 }
 
 static metal_phys_addr_t rptun_da_to_pa(FAR struct rptun_dev_s *dev,
                                         metal_phys_addr_t da)
 {
   FAR const struct rptun_addrenv_s *addrenv;
+  metal_phys_addr_t pa = da;
   uint32_t i;
 
   addrenv = RPTUN_GET_ADDRENV(dev);
-  if (!addrenv)
+  if (addrenv != NULL)
     {
-      return da;
-    }
-
-  for (i = 0; addrenv[i].size; i++)
-    {
-      if (da - addrenv[i].da < addrenv[i].size)
+      for (i = 0; addrenv[i].size; i++)
         {
-          return addrenv[i].pa + (da - addrenv[i].da);
+          if (da - addrenv[i].da < addrenv[i].size)
+            {
+              pa = addrenv[i].pa + (da - addrenv[i].da);
+              break;
+            }
         }
     }
 
-  return da;
+  return pa;
 }
+
+#ifndef CONFIG_RPTUN_AUTO_RESET_DISABLE
+static int rptun_notifier(FAR struct notifier_block *block,
+                          unsigned long action, void *data)
+{
+  unsigned long val;
+
+  if (block == &g_rptun_reboot_nb)
+    {
+      if (action == SYS_POWER_OFF)
+        {
+          val = BOARDIOC_SOFTRESETCAUSE_POWEROFF;
+        }
+      else if (action == SYS_HALT)
+        {
+          val = BOARDIOC_SOFTRESETCAUSE_PANIC;
+        }
+      else
+        {
+          val = (unsigned long)data;
+        }
+
+      rptun_ioctl_foreach(NULL, RPTUNIOC_RESET, val);
+    }
+#ifdef CONFIG_RPTUN_AUTO_RESET_IN_PANIC_NOTIFIER
+  else if (action == PANIC_KERNEL_FINAL)
+    {
+      rptun_ioctl_foreach(NULL, RPTUNIOC_RESET,
+                          (unsigned long)BOARDIOC_SOFTRESETCAUSE_PANIC);
+    }
+#endif
+
+  return 0;
+}
+#endif
 
 /****************************************************************************
  * Public Functions
@@ -1124,94 +1428,50 @@ static metal_phys_addr_t rptun_da_to_pa(FAR struct rptun_dev_s *dev,
 int rptun_initialize(FAR struct rptun_dev_s *dev)
 {
   FAR struct rptun_priv_s *priv;
-  FAR char *argv[3];
-  char arg1[32];
   char name[32];
-  int ret;
+  int ret = -ENOMEM;
 
   priv = kmm_zalloc(sizeof(struct rptun_priv_s));
-  if (priv == NULL)
+  if (priv != NULL)
     {
-      return -ENOMEM;
-    }
+      priv->dev = dev;
+      priv->pid = -EINVAL;
+      remoteproc_init(&priv->rproc, &g_rptun_ops, priv);
 
-  priv->dev = dev;
-  nxsem_init(&priv->semtx, 0, 0);
-  nxsem_init(&priv->semrx, 0, 0);
+      snprintf(name, sizeof(name), "/dev/rptun/%s", RPTUN_GET_CPUNAME(dev));
+      ret = register_driver(name, &g_rptun_fops, 0200, priv);
+      if (ret >= 0)
+        {
+          if (RPTUN_IS_AUTOSTART(priv->dev))
+            {
+              ret = rptun_dev_start(priv);
+              if (ret < 0)
+                {
+                  unregister_driver(name);
+                  kmm_free(priv);
+                  rptunerr("rptun start failed %d\n", ret);
+                }
+            }
 
-  remoteproc_init(&priv->rproc, &g_rptun_ops, priv);
-
-  snprintf(name, sizeof(name), "/dev/rptun/%s", RPTUN_GET_CPUNAME(dev));
-  ret = rpmsg_register(name, &priv->rpmsg, &g_rptun_rpmsg_ops);
-  if (ret < 0)
-    {
-      goto err_driver;
-    }
-
-  snprintf(arg1, sizeof(arg1), "%p", priv);
-  argv[0] = (FAR char *)RPTUN_GET_CPUNAME(dev);
-  argv[1] = arg1;
-  argv[2] = NULL;
-
-  ret = kthread_create("rptun", CONFIG_RPTUN_PRIORITY,
-                       CONFIG_RPTUN_STACKSIZE, rptun_thread, argv);
-  if (ret < 0)
-    {
-      goto err_thread;
-    }
-
-#ifdef CONFIG_RPTUN_PM
-  snprintf(name, sizeof(name), "rptun-%s", RPTUN_GET_CPUNAME(dev));
-  pm_wakelock_init(&priv->wakelock, name, PM_IDLE_DOMAIN, PM_IDLE);
+          if (ret >= 0)
+            {
+#ifdef CONFIG_RPTUN_AUTO_RESET_IN_PANIC_NOTIFIER
+              panic_notifier_chain_register(&g_rptun_panic_nb);
+#endif
+#ifndef CONFIG_RPTUN_AUTO_RESET_DISABLE
+              register_reboot_notifier(&g_rptun_reboot_nb);
 #endif
 
-  metal_mutex_acquire(&g_rptun_lock);
-  metal_list_add_tail(&g_rptun_priv, &priv->node);
-  metal_mutex_release(&g_rptun_lock);
-  return OK;
-
-err_thread:
-  rpmsg_unregister(name, &priv->rpmsg);
-
-err_driver:
-  nxsem_destroy(&priv->semtx);
-  nxsem_destroy(&priv->semrx);
-  kmm_free(priv);
-
-  return ret;
-}
-
-static int rptun_ioctl_foreach(FAR const char *cpuname, int cmd,
-                               unsigned long value)
-{
-  FAR struct metal_list *node;
-  bool needlock = !up_interrupt_context() && !sched_idletask();
-  int ret = OK;
-
-  if (needlock)
-    {
-      metal_mutex_acquire(&g_rptun_lock);
-    }
-
-  metal_list_for_each(&g_rptun_priv, node)
-    {
-      FAR struct rptun_priv_s *priv;
-
-      priv = metal_container_of(node, struct rptun_priv_s, node);
-
-      if (!cpuname || !strcmp(RPTUN_GET_CPUNAME(priv->dev), cpuname))
-        {
-          ret = rptun_ioctl(&priv->rpmsg, cmd, value);
-          if (ret < 0)
-            {
-              break;
+              nxrmutex_lock(&g_rptun_lock);
+              dq_addlast(&priv->entry, &g_rptun_priv);
+              nxrmutex_unlock(&g_rptun_lock);
             }
         }
-    }
-
-  if (needlock)
-    {
-      metal_mutex_release(&g_rptun_lock);
+      else
+        {
+          kmm_free(priv);
+          rptunerr("rptun register driver failed %d\n", ret);
+        }
     }
 
   return ret;
@@ -1227,7 +1487,7 @@ int rptun_poweroff(FAR const char *cpuname)
   return rptun_ioctl_foreach(cpuname, RPTUNIOC_STOP, 0);
 }
 
-int rptun_reset(FAR const char *cpuname, int value)
+int rptun_reset(FAR const char *cpuname, unsigned long value)
 {
   return rptun_ioctl_foreach(cpuname, RPTUNIOC_RESET, value);
 }

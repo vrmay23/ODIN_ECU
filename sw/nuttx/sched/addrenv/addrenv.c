@@ -27,7 +27,10 @@
 #include <nuttx/config.h>
 
 #include <assert.h>
-#include <debug.h>
+#include <errno.h>
+#include <nuttx/debug.h>
+#include <signal.h>
+#include <unistd.h>
 
 #include <nuttx/addrenv.h>
 #include <nuttx/atomic.h>
@@ -55,6 +58,19 @@
  */
 
 static FAR struct addrenv_s *g_addrenv[CONFIG_SMP_NCPUS];
+static spinlock_t g_addrenv_lock = SP_UNLOCKED;
+
+#if defined(CONFIG_BUILD_KERNEL) && defined(CONFIG_SMP)
+/* The SMP call of addrenv_wake(): no argument, so one call data serves
+ * every CPU.
+ */
+
+static int addrenv_leave_cpu(FAR void *arg);
+static struct smp_call_data_s g_addrenv_leave_call =
+{
+  addrenv_leave_cpu
+};
+#endif
 
 /****************************************************************************
  * Private Functions
@@ -90,6 +106,149 @@ static void addrenv_destroy(FAR void *arg)
 }
 
 /****************************************************************************
+ * Name: addrenv_switch_kernel
+ *
+ * Description:
+ *   A kernel thread runs next on this CPU.  When no task owns the address
+ *   environment of the CPU any more, select the kernel page tables and drop
+ *   the reference of the CPU, so that the memory of the process is freed.
+ *
+ * Input Parameters:
+ *   None
+ *
+ * Returned Value:
+ *   None
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_BUILD_KERNEL
+static void addrenv_switch_kernel(void)
+{
+  FAR struct addrenv_s *drop = NULL;
+  FAR struct addrenv_s *curr;
+  irqstate_t flags;
+  int users = 0;
+  int cpu;
+  int i;
+
+  flags = spin_lock_irqsave_nopreempt(&g_addrenv_lock);
+
+  cpu = this_cpu();
+  curr = g_addrenv[cpu];
+  if (curr != NULL)
+    {
+      /* Each CPU that has it holds a reference: when the CPUs hold all of
+       * them, no task owns it.
+       */
+
+      for (i = 0; i < CONFIG_SMP_NCPUS; i++)
+        {
+          if (g_addrenv[i] == curr)
+            {
+              users++;
+            }
+        }
+
+      if (atomic_read(&curr->refs) == users)
+        {
+          up_addrenv_coherent(&curr->addrenv);
+          if (up_addrenv_select_kernel() >= 0)
+            {
+              g_addrenv[cpu] = NULL;
+              drop = curr;
+            }
+        }
+    }
+
+  spin_unlock_irqrestore_nopreempt(&g_addrenv_lock, flags);
+
+  /* Drop it after the lock is released, as addrenv_switch() does */
+
+  addrenv_drop(drop, true);
+}
+#endif
+
+#if defined(CONFIG_BUILD_KERNEL) && defined(CONFIG_SMP)
+
+/****************************************************************************
+ * Name: addrenv_leave_cpu
+ *
+ * Description:
+ *   The SMP call of addrenv_wake(): leave the address environment of this
+ *   CPU at once if the CPU runs a kernel thread or the idle task.
+ *
+ * Input Parameters:
+ *   arg - Not used
+ *
+ * Returned Value:
+ *   Zero (OK)
+ *
+ ****************************************************************************/
+
+static int addrenv_leave_cpu(FAR void *arg)
+{
+  if (this_task()->addrenv_curr == NULL)
+    {
+      addrenv_switch_kernel();
+    }
+
+  return OK;
+}
+
+/****************************************************************************
+ * Name: addrenv_wake
+ *
+ * Description:
+ *   When only CPUs have the address environment now, ask them to leave it:
+ *   an idle CPU can wait long for its next context switch.
+ *
+ * Input Parameters:
+ *   addrenv - The address environment.
+ *
+ * Returned Value:
+ *   None
+ *
+ ****************************************************************************/
+
+static void addrenv_wake(FAR struct addrenv_s *addrenv)
+{
+  irqstate_t flags;
+  cpu_set_t cpuset;
+  int users = 0;
+  int cpu;
+
+  CPU_ZERO(&cpuset);
+
+  flags = spin_lock_irqsave(&g_addrenv_lock);
+  for (cpu = 0; cpu < CONFIG_SMP_NCPUS; cpu++)
+    {
+      if (g_addrenv[cpu] == addrenv)
+        {
+          CPU_SET(cpu, &cpuset);
+          users++;
+        }
+    }
+
+  /* Read refs only while a CPU has it: a CPU clears its entry under the
+   * lock before it drops its reference.
+   */
+
+  if (users == 0 || atomic_read(&addrenv->refs) != users)
+    {
+      CPU_ZERO(&cpuset);
+    }
+
+  spin_unlock_irqrestore(&g_addrenv_lock, flags);
+
+  if (CPU_COUNT(&cpuset) > 0)
+    {
+      nxsched_smp_call_async(cpuset, &g_addrenv_leave_call);
+    }
+}
+
+#endif
+
+/****************************************************************************
  * Public Functions
  ****************************************************************************/
 
@@ -123,6 +282,7 @@ static void addrenv_destroy(FAR void *arg)
 
 int addrenv_switch(FAR struct tcb_s *tcb)
 {
+  FAR struct addrenv_s *drop = NULL;
   FAR struct addrenv_s *curr;
   FAR struct addrenv_s *next;
   irqstate_t flags;
@@ -136,13 +296,16 @@ int addrenv_switch(FAR struct tcb_s *tcb)
   if (!next)
     {
       /* No... just return perhaps leaving a different address environment
-       * intact.
+       * intact.  Leave it only when its process has ended.
        */
 
+#ifdef CONFIG_BUILD_KERNEL
+      addrenv_switch_kernel();
+#endif
       return OK;
     }
 
-  flags = enter_critical_section();
+  flags = spin_lock_irqsave_nopreempt(&g_addrenv_lock);
 
   cpu = this_cpu();
   curr = g_addrenv[cpu];
@@ -178,19 +341,23 @@ int addrenv_switch(FAR struct tcb_s *tcb)
           berr("ERROR: up_addrenv_select failed: %d\n", ret);
         }
 
-      /* This is a safe spot to drop the current address environment */
+      /* The current address environment is dropped below */
 
-      if (curr)
-        {
-          addrenv_drop(curr, true);
-        }
+      drop = curr;
 
       /* Save the new, current address environment group */
 
       g_addrenv[cpu] = next;
     }
 
-  leave_critical_section(flags);
+  spin_unlock_irqrestore_nopreempt(&g_addrenv_lock, flags);
+
+  /* Drop the old address environment after the lock is released:
+   * addrenv_drop() may queue work, which enters the critical section.
+   * Another CPU can hold the critical section and wait for this lock.
+   */
+
+  addrenv_drop(drop, true);
   return OK;
 }
 
@@ -217,7 +384,7 @@ FAR struct addrenv_s *addrenv_allocate(void)
     {
       /* Take reference so this won't get freed */
 
-      addrenv->refs = 1;
+      atomic_set(&addrenv->refs, 1);
     }
 
   return addrenv;
@@ -291,6 +458,70 @@ int addrenv_join(FAR struct tcb_s *ptcb, FAR struct tcb_s *tcb)
   return OK;
 }
 
+#ifdef CONFIG_ARCH_HAVE_FORK
+/****************************************************************************
+ * Name: addrenv_fork
+ *
+ * Description:
+ *   Duplicate the parent process's address environment for a POSIX fork()
+ *   child, and attach the duplicate to the child.
+ *
+ *   This is the counterpart of addrenv_join():  where join gives the child
+ *   the parent's memory, fork gives it a copy -- its own pages, holding a
+ *   snapshot of the parent's contents, mapped at the same virtual addresses.
+ *   Mapping at the same addresses is what lets the copy be exact: every
+ *   pointer the parent held into its own memory remains valid in the child,
+ *   including the pointers inside the copied heap's own metadata.
+ *
+ *   The copy is eager -- there is no copy-on-write, because NuttX has no
+ *   demand paging to build it on -- so forking a large process needs as much
+ *   free memory as the process occupies, and fails with -ENOMEM if that is
+ *   not available.  That is the nature of the primitive on this class of
+ *   system, not a defect of this implementation; spawn-heavy code should
+ *   prefer posix_spawn() or vfork().
+ *
+ * Input Parameters:
+ *   ptcb - The tcb of the parent process
+ *   tcb  - The tcb of the child process
+ *
+ * Returned Value:
+ *   This is a NuttX internal function so it follows the convention that
+ *   0 (OK) is returned on success and a negated errno is returned on
+ *   failure.
+ *
+ ****************************************************************************/
+
+int addrenv_fork(FAR struct tcb_s *ptcb, FAR struct tcb_s *tcb)
+{
+  FAR struct addrenv_s *addrenv;
+  int ret;
+
+  DEBUGASSERT(ptcb->addrenv_own != NULL);
+
+  addrenv = addrenv_allocate();
+  if (addrenv == NULL)
+    {
+      return -ENOMEM;
+    }
+
+  /* Duplicate the parent's regions into freshly allocated pages, mapped at
+   * the same virtual addresses.
+   */
+
+  ret = up_addrenv_fork(&ptcb->addrenv_own->addrenv, &addrenv->addrenv);
+  if (ret < 0)
+    {
+      berr("ERROR: up_addrenv_fork failed: %d\n", ret);
+      addrenv_drop(addrenv, false);
+      return ret;
+    }
+
+  /* Hand the reference taken by addrenv_allocate() to the child */
+
+  return addrenv_attach(tcb, addrenv);
+}
+#endif /* CONFIG_ARCH_HAVE_FORK */
+
 /****************************************************************************
  * Name: addrenv_leave
  *
@@ -348,6 +579,7 @@ int addrenv_select(FAR struct addrenv_s *addrenv,
                    FAR struct addrenv_s **oldenv)
 {
   FAR struct tcb_s *tcb = this_task();
+
   addrenv_take(addrenv);
   *oldenv = tcb->addrenv_curr;
   tcb->addrenv_curr = addrenv;
@@ -373,6 +605,7 @@ int addrenv_select(FAR struct addrenv_s *addrenv,
 int addrenv_restore(FAR struct addrenv_s *addrenv)
 {
   FAR struct tcb_s *tcb = this_task();
+
   addrenv_give(tcb->addrenv_curr);
   tcb->addrenv_curr = addrenv;
   return addrenv_switch(tcb);
@@ -394,7 +627,17 @@ int addrenv_restore(FAR struct addrenv_s *addrenv)
 
 void addrenv_take(FAR struct addrenv_s *addrenv)
 {
-  atomic_fetch_add(&addrenv->refs, 1);
+  /* A task can legitimately have no address environment -- addrenv_switch()
+   * and addrenv_drop() both treat that as "nothing to do".  A kernel thread
+   * never owns one, and in a protected build no task does:  there is a
+   * single address space for the whole system and the architecture's
+   * up_addrenv_*() are stubs.  There is then nothing to reference count.
+   */
+
+  if (addrenv != NULL)
+    {
+      atomic_add(&addrenv->refs, 1);
+    }
 }
 
 /****************************************************************************
@@ -414,7 +657,12 @@ void addrenv_take(FAR struct addrenv_s *addrenv)
 
 int addrenv_give(FAR struct addrenv_s *addrenv)
 {
-  return atomic_fetch_sub(&addrenv->refs, 1) - 1;
+  /* See addrenv_take():  nothing was counted, so nothing is given back.  A
+   * non-zero count is returned so that callers never conclude the (absent)
+   * address environment has become unreferenced and should be destroyed.
+   */
+
+  return addrenv ? atomic_sub(&addrenv->refs, 1) - 1 : 1;
 }
 
 /****************************************************************************
@@ -459,4 +707,37 @@ void addrenv_drop(FAR struct addrenv_s *addrenv, bool deferred)
           addrenv_destroy(addrenv);
         }
     }
+#if defined(CONFIG_BUILD_KERNEL) && defined(CONFIG_SMP)
+  else
+    {
+      /* Let the CPUs that still have it leave it, when no task owns it */
+
+      addrenv_wake(addrenv);
+    }
+#endif
 }
+
+#ifdef CONFIG_BUILD_KERNEL
+bool uaccess_ok(FAR const void *ptr, size_t len)
+{
+  uintptr_t start = (uintptr_t)ptr;
+  uintptr_t end = start + len - 1;
+
+  return up_addrenv_user_vaddr(start) &&
+         (len == 0 || (end >= start && up_addrenv_user_vaddr(end)));
+}
+
+void uaccess_check(FAR const void *ptr, size_t len)
+{
+  if (!uaccess_ok(ptr, len))
+    {
+      uaccess_fault(ptr);
+    }
+}
+
+void uaccess_fault(FAR const void *ptr)
+{
+  _alert("%s: %p is not user memory\n", get_task_name(this_task()), ptr);
+  _exit(SIGSEGV);
+}
+#endif

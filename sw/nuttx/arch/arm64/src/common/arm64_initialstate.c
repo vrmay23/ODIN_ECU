@@ -26,7 +26,7 @@
 
 #include <nuttx/config.h>
 
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <arch/limits.h>
 
 #include <nuttx/arch.h>
@@ -43,7 +43,6 @@
 #include <nuttx/power/pm.h>
 #include <arch/chip/chip.h>
 
-#include "addrenv.h"
 #include "arm64_arch.h"
 #include "arm64_internal.h"
 #include "chip.h"
@@ -86,9 +85,12 @@ void arm64_new_task(struct tcb_s * tcb)
   xcp->regs[REG_SPSR]      = SPSR_MODE_EL1H;
 #endif
 
-  xcp->regs[REG_SCTLR_EL1] = read_sysreg(sctlr_el1);
 #ifdef CONFIG_ARM64_MTE
-  xcp->regs[REG_SCTLR_EL1] |= SCTLR_TCF1_BIT;
+  xcp->regs[REG_SCTLR_EL1] = read_sysreg(sctlr_el1) | SCTLR_TCF1_BIT;
+#endif
+
+#ifndef CONFIG_ARCH_HIPRI_INTERRUPT
+  xcp->regs[REG_SPSR]     |= DAIF_FIQ_BIT;
 #endif
 
 #ifdef CONFIG_SUPPRESS_INTERRUPTS
@@ -102,6 +104,10 @@ void arm64_new_task(struct tcb_s * tcb)
   xcp->regs[REG_SP_EL0]    = (uint64_t)stack_ptr - XCPTCONTEXT_SIZE;
 #endif
   xcp->regs[REG_EXE_DEPTH] = 0;
+
+  /* TPIDR_EL0 points to the TLS info of the thread, see up_tls_info() */
+
+  xcp->regs[REG_TPIDR_EL0] = (uint64_t)tcb->stack_alloc_ptr;
 
 #ifndef CONFIG_BUILD_FLAT
   tcb->xcp.initregs        = tcb->xcp.regs;
@@ -151,6 +157,7 @@ void up_initial_state(struct tcb_s *tcb)
        */
 
       write_sysreg(0, tpidrro_el0);
+      write_sysreg(tcb->stack_alloc_ptr, tpidr_el0);
 
 #ifdef CONFIG_STACK_COLORATION
 

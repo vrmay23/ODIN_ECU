@@ -68,13 +68,16 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#undef EXTERN
+/* The compatibility IOCTL definitions */
+
+#define _IO(type,nr)        _IOC((type),(nr))
+
+#define FS_IOC_GETFLAGS     FIOC_GETFLAGS
+#define FS_IOC_SETFLAGS     FIOC_SETFLAGS
+
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -115,7 +118,6 @@ extern "C"
 
 int ioctl(int fd, int req, ...);
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

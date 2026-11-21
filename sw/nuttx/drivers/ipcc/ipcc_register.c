@@ -25,6 +25,7 @@
  ****************************************************************************/
 
 #include <nuttx/config.h>
+#include <nuttx/fs/fs.h>
 #include <nuttx/ipcc.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/circbuf.h>
@@ -167,7 +168,7 @@ int ipcc_register(FAR struct ipcc_lower_s *ipcc)
   /* Create the character device name */
 
   snprintf(devname, sizeof(devname), DEVNAME_FMT, ipcc->chan);
-  if ((ret = register_driver(devname, &g_ipcc_fops, 0666, priv)))
+  if ((ret = register_driver(devname, &g_ipcc_fops, 0600, priv)))
     {
       goto error;
     }

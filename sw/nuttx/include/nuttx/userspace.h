@@ -32,7 +32,8 @@
 #include <sys/types.h>
 #include <stdint.h>
 #include <signal.h>
-#include <pthread.h>
+
+#include <nuttx/lib/builtin.h>
 
 #ifdef CONFIG_BUILD_PROTECTED
 
@@ -77,6 +78,11 @@
 
 struct mm_heap_s; /* Forward reference */
 
+struct userspace_data_s
+{
+  FAR struct mm_heap_s **us_heap;
+};
+
 /* Every user-space blob starts with a header that provides information about
  * the blob.  The form of that header is provided by struct userspace_s. An
  * instance of this is expected to reside at CONFIG_NUTTX_USERSPACE.
@@ -96,9 +102,9 @@ struct userspace_s
   uintptr_t us_bssend;
   uintptr_t us_heapend;
 
-  /* Memory manager heap structure */
+  /* User data memory structure */
 
-  FAR struct mm_heap_s **us_heap;
+  FAR struct userspace_data_s *us_data;
 
   /* Task startup routine */
 
@@ -106,13 +112,22 @@ struct userspace_s
 
   /* Signal handler trampoline */
 
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
   CODE void (*signal_handler)(_sa_sigaction_t sighand, int signo,
     FAR siginfo_t *info, FAR void *ucontext);
+#endif
 
   /* User-space work queue support */
 
 #ifdef CONFIG_LIBC_USRWORK
   CODE int (*work_usrstart)(void);
+#endif
+
+  /* Builtin support */
+
+#ifdef CONFIG_BUILTIN
+  FAR const int *builtin_count;
+  FAR const struct builtin_s *builtins;
 #endif
 };
 
@@ -121,18 +136,20 @@ struct userspace_s
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
  * Public Function Prototypes
  ****************************************************************************/
 
-#undef EXTERN
+/* This entry point must be supplied by the application */
+
+#ifdef CONFIG_INIT_ENTRYPOINT
+int CONFIG_INIT_ENTRYPOINT(int argc, FAR char *argv[]);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

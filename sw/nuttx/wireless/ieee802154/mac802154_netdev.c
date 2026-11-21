@@ -32,7 +32,7 @@
 #include <string.h>
 #include <errno.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <arpa/inet.h>
 
@@ -147,10 +147,12 @@ struct macnet_driver_s
 
   /* MAC Service notification information */
 
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
   bool    md_notify_registered;
   pid_t   md_notify_pid;
   struct sigevent md_notify_event;
   struct sigwork_s md_notify_work;
+#endif
 
 #ifdef CONFIG_NET_6LOWPAN
   struct sixlowpan_reassbuf_s md_iobuffer;
@@ -378,12 +380,14 @@ static int macnet_notify(FAR struct mac802154_maccb_s *maccb,
           nxsem_post(&priv->md_eventsem);
         }
 
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
       if (priv->md_notify_registered)
         {
           priv->md_notify_event.sigev_value.sival_int = primitive->type;
           nxsig_notification(priv->md_notify_pid, &priv->md_notify_event,
                              SI_QUEUE, &priv->md_notify_work);
         }
+#endif
 
       nxmutex_unlock(&priv->md_lock);
       return OK;
@@ -595,7 +599,10 @@ static int macnet_coord_saddr(FAR struct radio_driver_s *radio,
       return ret;
     }
 
-  IEEE802154_SADDRCOPY(saddr, arg.getreq.attrval.mac.saddr);
+  /* Network layers expect address in Network Order (Big Endian) */
+
+  saddr[0] = arg.getreq.attrval.mac.coordsaddr[1];
+  saddr[1] = arg.getreq.attrval.mac.coordsaddr[0];
   return OK;
 }
 #endif
@@ -680,6 +687,7 @@ static int macnet_ifup(FAR struct net_driver_s *dev)
              dev->d_mac.radio.nv_addr[0], dev->d_mac.radio.nv_addr[1]);
 #endif
 
+      netdev_carrier_on(dev);
       ret = OK;
     }
 
@@ -718,6 +726,7 @@ static int macnet_ifdown(FAR struct net_driver_s *dev)
   /* Mark the device "down" */
 
   priv->md_bifup = false;
+  netdev_carrier_off(dev);
 
   return OK;
 }
@@ -933,6 +942,7 @@ static int macnet_ioctl(FAR struct net_driver_s *dev, int cmd,
                *              errno value set appropriately.
                */
 
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
               case MAC802154IOC_NOTIFY_REGISTER:
                 {
                   /* Save the notification events */
@@ -943,6 +953,7 @@ static int macnet_ioctl(FAR struct net_driver_s *dev, int cmd,
                   ret = OK;
                 }
                 break;
+#endif
 
               case MAC802154IOC_GET_EVENT:
                 {
@@ -1026,9 +1037,9 @@ static int macnet_ioctl(FAR struct net_driver_s *dev, int cmd,
    */
 
   else
-   {
-     ret = mac802154_ioctl(priv->md_mac, cmd, arg);
-   }
+    {
+      ret = mac802154_ioctl(priv->md_mac, cmd, arg);
+    }
 
   nxmutex_unlock(&priv->md_lock);
   return ret;
@@ -1343,4 +1354,4 @@ errout:
   return ret;
 }
 
-#endif /* CONFIG_NET && CONFIG_NET_skeleton */
+#endif /* CONFIG_NET && CONFIG_NET_SKELETON */

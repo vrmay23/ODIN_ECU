@@ -22,10 +22,6 @@
 
 set(SRCS nrf53_boot.c nrf53_bringup.c nrf53_sensors.c)
 
-if(CONFIG_BOARDCTL)
-  list(APPEND SRCS nrf53_appinit.c)
-endif()
-
 if(CONFIG_NRF53_APPCORE)
   list(APPEND SRCS nrf53_cpunet_boot.c)
 endif()
@@ -52,6 +48,14 @@ endif()
 
 if(CONFIG_RGBLED)
   list(APPEND SRCS nrf53_rgbled.c)
+endif()
+
+if(CONFIG_ADC)
+  list(APPEND SRCS nrf53_adc.c)
+endif()
+
+if(CONFIG_NPM1100)
+  list(APPEND SRCS nrf53_npm1100.c)
 endif()
 
 target_sources(board PRIVATE ${SRCS})

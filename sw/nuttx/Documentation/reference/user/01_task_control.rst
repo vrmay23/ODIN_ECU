@@ -33,6 +33,25 @@ reside in a file system. These internal interfaces are, however,
 non-standard and are documented with the NuttX binary
 loader and NXFLAT documentation.
 
+**Resource Limits**. A task keeps its resource limits, and the tasks that
+it creates get the same limits. NuttX enforces two of them:
+
+- ``RLIMIT_NOFILE``: a new file descriptor must be below the soft limit.
+  The default and the largest value is ``OPEN_MAX``.
+- ``RLIMIT_STACK``: when the soft limit is set, it is the default stack
+  size of a new thread and the stack size of a new ELF program that does
+  not set ``nx_stacksize``. The value is kept between
+  ``PTHREAD_STACK_MIN`` and the largest stack that a task can have. By
+  default there is no limit, and the stack sizes are
+  ``CONFIG_PTHREAD_STACK_DEFAULT`` and ``CONFIG_ELF_STACKSIZE``.
+
+``getrlimit()`` reports the other resources as ``RLIM_INFINITY``, and
+``setrlimit()`` fails with ``EINVAL`` for them.
+
+**File Mode Creation Mask**. A task keeps its file mode creation mask
+(``umask()``), and the tasks that it creates get the same mask. All the
+threads of a task use one mask. Kernel threads use the mask 0.
+
 **Task Control Interfaces**. The following task control interfaces are
 provided by NuttX:
 
@@ -58,9 +77,12 @@ Standard interfaces
 
   - :c:func:`exit`
   - :c:func:`getpid`
+  - :c:func:`getrlimit`
+  - :c:func:`setrlimit`
 
-Standard ``vfork`` and ``exec[v|l]`` interfaces:
+Standard ``fork``/``vfork`` and ``exec[v|l]`` interfaces:
 
+  - :c:func:`fork`
   - :c:func:`vfork`
   - :c:func:`exec`
   - :c:func:`execv`
@@ -78,10 +100,12 @@ Standard ``posix_spawn`` interfaces:
   - :c:func:`posix_spawnattr_getflags`
   - :c:func:`posix_spawnattr_getschedparam`
   - :c:func:`posix_spawnattr_getschedpolicy`
+  - :c:func:`posix_spawnattr_getpriority`
   - :c:func:`posix_spawnattr_getsigmask`
   - :c:func:`posix_spawnattr_setflags`
   - :c:func:`posix_spawnattr_setschedparam`
   - :c:func:`posix_spawnattr_setschedpolicy`
+  - :c:func:`posix_spawnattr_setpriority`
   - :c:func:`posix_spawnattr_setsigmask`
 
 Non-standard task control interfaces inspired by ``posix_spawn``:
@@ -345,6 +369,46 @@ Functions
   **POSIX Compatibility:** Compatible with the POSIX interface of the same
   name.
 
+.. c:function:: pid_t fork(void)
+
+  ``fork()`` creates a new process.  The child process is an exact copy of
+  the calling process:  it receives **its own copy** of the parent's memory,
+  at the same virtual addresses.  Writes by the child are invisible to the
+  parent and writes by the parent are invisible to the child.  The child may
+  modify anything, call any function, return from the function in which
+  ``fork()`` was called, and run indefinitely; it runs concurrently with the
+  parent.  None of ``vfork()``'s restrictions apply.
+
+     NOTE: ``fork()`` requires an address environment that can be
+     duplicated, and so it is available only where ``CONFIG_ARCH_HAVE_FORK``
+     is selected -- which in turn requires ``CONFIG_ARCH_ADDRENV`` and an
+     architecture that implements ``up_addrenv_fork()``.  **Where it cannot
+     be provided it is not provided at all**:  the declaration is
+     absent from ``unistd.h`` and code that calls it fails to build.  That
+     is deliberate.  A build error naming the function is strictly better
+     than a ``fork()`` that silently gives the child the parent's memory.
+     See :doc:`/guides/concurrency/fork_vfork_migration` for how to move code that
+     relied on the previous behaviour.
+
+     There is no copy-on-write, because NuttX has no demand paging to build
+     it on, so the copy is eager:  forking a large process needs as much free
+     memory as the process occupies and fails with ``ENOMEM`` otherwise.
+     Spawn-heavy code should prefer :c:func:`posix_spawn` or
+     :c:func:`vfork`, on NuttX as anywhere.
+
+     Applications that relied on the historical NuttX ``fork()`` behaviour --
+     shared memory, private stack, both running -- want
+     :c:func:`pthread_create`, which is that memory relationship spelled
+     clearly, or :c:func:`posix_spawn`.
+
+  :return: Upon successful completion, ``fork()`` returns 0 to the child
+    process and returns the process ID of the child process to the parent
+    process. Otherwise, -1 is returned to the parent, no child process is
+    created, and ``errno`` is set to indicate the error.
+
+  **POSIX Compatibility:** Compatible with the POSIX interface of the same
+  name.
+
 .. c:function:: pid_t vfork(void)
 
   The ``vfork()`` function has the same effect as
@@ -355,10 +419,18 @@ Functions
   function before successfully calling ``_exit()`` or one of the ``exec``
   family of functions.
 
-     NOTE: ``vfork()`` is not an independent NuttX feature, but is
-     implemented in architecture-specific logic (using only helper
-     functions from the NuttX core logic). As a result, ``vfork()`` may
-     not be available on all architectures.
+  The child **shares** the parent's memory -- nothing is copied, which is the
+  entire point of ``vfork()`` and the reason a caller chooses it -- and the
+  parent is **suspended** until the child calls ``_exit()`` or one of the
+  ``exec`` family.  That suspension is what makes the sharing safe, and it is
+  also the price:  the restrictions above exist because the child is running
+  in the parent's address space on borrowed time.
+
+     NOTE: ``vfork()`` is implementable with or without an MMU and is
+     available wherever ``CONFIG_ARCH_HAVE_VFORK`` is selected.  The
+     suspension lives in the kernel primitive rather than in a libc
+     ``waitpid()``, so the parent is resumed at ``exec()`` as POSIX requires,
+     and ``vfork()`` does not depend on ``CONFIG_SCHED_WAITPID``.
 
   :return: Upon successful completion, ``vfork()`` returns 0 to
     the child process and returns the process ID of the child process to the
@@ -403,10 +475,13 @@ Functions
   those features there is then no mechanism to unload the module once it
   exits.
 
-  :param filename: The path to the program to be executed. If
-     ``CONFIG_LIBC_ENVPATH`` is defined in the configuration, then this may
-     be a relative path from the current working directory. Otherwise,
-     ``path`` must be the absolute path to the program.
+  :param filename: The program to be executed. With
+     ``CONFIG_LIBC_ENVPATH``, a name that contains no ``/`` is searched for
+     in the directories of the ``PATH`` environment variable. Any other name
+     is a path and is used as it is: an absolute path, or a path relative to
+     the current working directory, such as ``./hello`` or ``bin/hello``.
+     Without ``CONFIG_LIBC_ENVPATH``, no ``PATH`` search is done, and each
+     name is used as a path.
   :param argv: A pointer to an array of string arguments. The end of the
      array is indicated with a NULL entry.
   :param exports: The address of the start of the caller-provided symbol
@@ -445,7 +520,15 @@ Functions
   thread, then (2) call ``execv()`` or ``execl()`` to replace the new
   thread with a program from the file system. Since the new thread will be
   terminated by the ``execv()`` or ``execl()`` call, it really served no
-  purpose other than to support POSIX compatibility.
+  purpose other than to support POSIX compatibility. :c:func:`posix_spawn`
+  does the same job in one step and should be preferred.
+
+  Note also that ``exec()`` does not overlay the calling process: it starts
+  the new program as a separate task. ``exec_swap()`` then exchanges the two
+  pids, so that from the parent's point of view the pid ``vfork()`` returned
+  does name the running program -- but the ``vfork()`` stub itself exits, and
+  it is that exit which releases the suspended ``vfork()`` parent. The parent
+  therefore resumes at ``exec()``, as POSIX requires.
 
   The non-standard binfmt function ``exec()`` needs to have (1) a symbol
   table that provides the list of symbols exported by the base code, and
@@ -467,10 +550,12 @@ Functions
   function. So the parent function cannot know the ID of the ``exec``'ed
   task.
 
-  :param path: The path to the program to be executed. If
-     ``CONFIG_LIBC_ENVPATH`` is defined in the configuration, then this may
-     be a relative path from the current working directory. Otherwise,
-  :param path: must be the absolute path to the program.
+  :param path: The program to be executed. With ``CONFIG_LIBC_ENVPATH``, a
+     name that contains no ``/`` is searched for in the directories of the
+     ``PATH`` environment variable. Any other name is a path and is used as
+     it is: an absolute path, or a path relative to the current working
+     directory. Without ``CONFIG_LIBC_ENVPATH``, no ``PATH`` search is done,
+     and each name is used as a path.
 
   :return: This function does not return on success. On
     failure, it will return -1 (``ERROR``) and will set the ``errno`` value
@@ -487,10 +572,12 @@ Functions
   parameters. See the description of `execv() <#execv>`__ for additional
   information.
 
-  :param path: The path to the program to be executed. If
-     ``CONFIG_LIBC_ENVPATH`` is defined in the configuration, then this may
-     be a relative path from the current working directory. Otherwise,
-  :param path: must be the absolute path to the program.
+  :param path: The program to be executed. With ``CONFIG_LIBC_ENVPATH``, a
+     name that contains no ``/`` is searched for in the directories of the
+     ``PATH`` environment variable. Any other name is a path and is used as
+     it is: an absolute path, or a path relative to the current working
+     directory. Without ``CONFIG_LIBC_ENVPATH``, no ``PATH`` search is done,
+     and each name is used as a path.
 
   :return: This function does not return on success. On
     failure, it will return -1 (``ERROR``) and will set the ``errno`` value
@@ -520,13 +607,12 @@ Functions
     argument. If the ``pid`` argument is a null pointer, the process ID
     of the child is not returned to the caller.
 
-  :param path: The ``path`` argument to ``posix_spawn()`` is
-    the absolute path that identifies the file to execute. The ``file``
-    argument to ``posix_spawnp()`` may also be a relative path and will
-    be used to construct a pathname that identifies the file to execute.
-    In the case of a relative path, the path prefix for the file will be
-    obtained by a search of the directories passed as the environment
-    variable PATH.
+  :param path: The ``path`` argument to ``posix_spawn()`` and the ``file``
+    argument to ``posix_spawnp()`` identify the file to execute. With
+    ``CONFIG_LIBC_ENVPATH``, a name that contains no ``/`` is searched for
+    in the directories of the ``PATH`` environment variable. Any other name
+    is a path and is used as it is: an absolute path, or a path relative to
+    the current working directory, such as ``./hello`` or ``bin/hello``.
 
     NOTE: NuttX provides only one implementation: If
     ``CONFIG_LIBC_ENVPATH`` is defined, then only ``posix_spawnp()``
@@ -564,13 +650,19 @@ Functions
     ``argv[]`` is an array of pointers to null-terminated strings. The
     list is terminated with a null pointer.
 
-  :param envp: The ``envp[]`` argument is not used by NuttX and may be
-    ``NULL``. In standard implementations, ``envp[]`` is an array of
-    character pointers to null-terminated strings that provide the
-    environment for the new process image. The environment array is
-    terminated by a null pointer. In NuttX, the ``envp[]`` argument is
-    ignored and the new task will inherit the environment of the parent
-    task unconditionally.
+    A new task can get at most ``CONFIG_TASK_MAX_ARGS`` arguments (default
+    256). A longer list fails with ``E2BIG``. ``CONFIG_TASK_ARG_MAX`` sets
+    ``ARG_MAX`` and ``sysconf(_SC_ARG_MAX)`` (default 4096 bytes): the size
+    of the arguments and the environment that a program may pass, counted
+    as the bytes of the strings with their terminators and of the pointers
+    to them. A larger list fails with ``E2BIG``. The arguments are copied
+    to the stack of the new task; if they do not fit there, the call also
+    fails with ``E2BIG``.
+
+  :param envp: ``envp[]`` is an array of pointers to null-terminated
+    ``name=value`` strings that is the environment of the new task. The
+    array is terminated by a null pointer. If ``envp`` is ``NULL``, the new
+    task gets a copy of the environment of the caller (``environ``).
 
   :return: Zero on success. Otherwise, an error number will be returned as the
     function return value to indicate the error:
@@ -587,8 +679,6 @@ Functions
      ``CONFIG_LIBC_ENVPATH`` is defined, then only ``posix_spawnp()``
      behavior is supported; otherwise, only ``posix_spawn()`` behavior is
      supported.
-  -  The ``envp`` argument is not used and the ``environ`` variable is not
-     altered (NuttX does not support the ``environ`` variable).
   -  Process groups are not supported (See ``POSIX_SPAWN_SETPGROUP``
      above).
   -  Effective user IDs are not supported (See ``POSIX_SPAWN_RESETIDS``
@@ -733,6 +823,17 @@ Functions
   :return: On success, this function returns 0; on failure it
     will return an error number from ``<errno.h>``
 
+.. c:function:: uint8_t posix_spawnattr_getpriority(FAR posix_spawnattr_t *attr)
+
+  The ``posix_spawnattr_getpriority()`` function will obtain
+  the value of the *spawn-priority* attribute from the attributes object
+  referenced by ``attr``.
+
+  This is a non-standard helper API.
+
+  :param attr: The address spawn attributes to be queried.
+  :return: The priority value stored in the attributes object.
+
 .. c:function:: int posix_spawnattr_getsigmask(FAR const posix_spawnattr_t *attr, FAR sigset_t *sigmask)
 
   ``posix_spawnattr_getsigdefault()`` function will
@@ -774,6 +875,19 @@ Functions
 
   :param attr: The address spawn attributes to be used.
   :param policy: The new value of the *spawn-schedpolicy* attribute.
+  :return: On success, this function returns 0; on failure it
+    will return an error number from ``<errno.h>``
+
+.. c:function:: int posix_spawnattr_setpriority(FAR posix_spawnattr_t *attr, uint8_t priority)
+
+  The ``posix_spawnattr_setpriority()`` function will set
+  the *spawn-priority* attribute in an initialized attributes object
+  referenced by ``attr``.
+
+  This is a non-standard helper API.
+
+  :param attr: The address spawn attributes to be used.
+  :param priority: The new priority value to set.
   :return: On success, this function returns 0; on failure it
     will return an error number from ``<errno.h>``
 
@@ -833,10 +947,12 @@ Functions
 
   :param argv: ``argv[]`` is the argument list for the new task.
      ``argv[]`` is an array of pointers to null-terminated strings. The
-     list is terminated with a null pointer.
+     list is terminated with a null pointer. The limits of
+     :c:func:`posix_spawn` apply.
 
-  :param envp: The ``envp[]`` argument is not used by NuttX and may be
-     ``NULL``.
+  :param envp: The environment of the new task, as for
+     :c:func:`posix_spawn`. If ``envp`` is ``NULL``, the new task gets a
+     copy of the environment of the caller.
 
   :return: ``task_spawn()`` will return process ID of new task on success.
     Otherwise, a negative number will be returned as the function return
@@ -867,3 +983,36 @@ Functions
   :param policy: The new value of the *spawn-stacksize* attribute.
   :return: On success, this function returns 0; on failure it
     will return an error number from ``<errno.h>``
+
+.. c:function:: int getrlimit(int resource, FAR struct rlimit *rlp)
+
+  The ``getrlimit()`` function returns the soft and the hard limit of a
+  resource of the calling task.
+
+  :param resource: The resource, ``RLIMIT_*``.
+  :param rlp: The location that receives the limits.
+  :return: 0 on success. On failure, -1 is returned and ``errno`` is set
+    to ``EINVAL``: ``rlp`` is ``NULL`` or ``resource`` is not valid.
+
+  **POSIX Compatibility:** Comparable to the POSIX interface of the same
+  name. Only ``RLIMIT_NOFILE`` and ``RLIMIT_STACK`` are limits of the
+  task.
+
+.. c:function:: int setrlimit(int resource, FAR const struct rlimit *rlp)
+
+  The ``setrlimit()`` function sets the soft and the hard limit of a
+  resource of the calling task. The tasks that it creates later get the
+  same limits.
+
+  :param resource: ``RLIMIT_NOFILE`` or ``RLIMIT_STACK``.
+  :param rlp: The new limits.
+  :return: 0 on success. On failure, -1 is returned and ``errno`` is set:
+
+    - ``EINVAL``: ``rlp`` is ``NULL``, the soft limit is above the hard
+      limit, or NuttX does not enforce the resource.
+    - ``EPERM``: an unprivileged task raises a hard limit, or the limit
+      of open files is above ``OPEN_MAX``.
+
+  **POSIX Compatibility:** Comparable to the POSIX interface of the same
+  name. As on Linux, ``RLIMIT_STACK`` is also the default stack size of
+  new threads.

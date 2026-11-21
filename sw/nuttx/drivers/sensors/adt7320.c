@@ -20,6 +20,19 @@
  *
  ****************************************************************************/
 
+/* WARNING for developers:
+ *
+ * This driver uses the legacy style of writing sensor drivers for NuttX. The
+ * project has since decided to adopt a new sensor framework in order to
+ * have a consistent API and feature-set.
+ *
+ * Sensors which use the uORB framework are typically suffixed "_uorb". You
+ * can also visit the documentation about the new sensor framework to learn
+ * more.
+ */
+
+#warning "This is a deprecated legacy sensor driver."
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
@@ -30,7 +43,7 @@
 #include <fixedmath.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
@@ -441,6 +454,7 @@ static int adt7320_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SNIOC_READSTAT:
         {
           FAR uint8_t *ptr = (FAR uint8_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
           *ptr = adt7320_read_reg8(priv, ADT7320_STAT_REG);
         }
@@ -451,6 +465,7 @@ static int adt7320_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SNIOC_READCONF:
         {
           FAR uint8_t *ptr = (FAR uint8_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
           *ptr = adt7320_read_reg8(priv, ADT7320_CONF_REG);
         }
@@ -482,6 +497,7 @@ static int adt7320_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
         {
           FAR b16_t *ptr = (FAR b16_t *)((uintptr_t)arg);
           int16_t temp_raw;
+
           DEBUGASSERT(ptr != NULL);
           temp_raw = adt7320_read_reg16(priv, ADT7320_TCRIT_REG);
           *ptr = b8tob16(temp_raw << 1);
@@ -501,6 +517,7 @@ static int adt7320_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
         {
           FAR b16_t *ptr = (FAR b16_t *)((uintptr_t)arg);
           uint8_t tmp;
+
           DEBUGASSERT(ptr != NULL);
           tmp = adt7320_read_reg8(priv, ADT7320_THYST_REG);
           *ptr = uitoub16(tmp);
@@ -519,6 +536,7 @@ static int adt7320_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
         {
           FAR b16_t *ptr = (FAR b16_t *)((uintptr_t)arg);
           int16_t temp_raw;
+
           DEBUGASSERT(ptr != NULL);
           temp_raw = adt7320_read_reg16(priv, ADT7320_TLOW_REG);
           *ptr = b8tob16(temp_raw << 1);
@@ -538,6 +556,7 @@ static int adt7320_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
         {
           FAR b16_t *ptr = (FAR b16_t *)((uintptr_t)arg);
           int16_t temp_raw;
+
           DEBUGASSERT(ptr != NULL);
           temp_raw = adt7320_read_reg16(priv, ADT7320_THIGH_REG);
           *ptr = b8tob16(temp_raw << 1);
@@ -605,7 +624,7 @@ int adt7320_register(FAR const char *devpath,
 
   /* Register the character driver */
 
-  ret = register_driver(devpath, &g_adt7320fops, 0666, priv);
+  ret = register_driver(devpath, &g_adt7320fops, 0440, priv);
   if (ret < 0)
     {
       snerr("ERROR: Failed to register driver: %d\n", ret);

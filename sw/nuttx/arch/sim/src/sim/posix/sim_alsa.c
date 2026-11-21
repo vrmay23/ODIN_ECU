@@ -29,9 +29,8 @@
 #include <nuttx/audio/audio.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/nuttx.h>
-#include <nuttx/wdog.h>
-
-#include <debug.h>
+#include <nuttx/wqueue.h>
+#include <nuttx/debug.h>
 #include <sys/param.h>
 
 #include <alsa/asoundlib.h>
@@ -53,9 +52,8 @@ struct sim_audio_s
 {
   struct audio_lowerhalf_s dev;
   struct dq_queue_s pendq;
+  struct work_s work;
   mutex_t pendlock;
-
-  struct wdog_s wdog;           /* Watchdog for event loop */
 
   bool playback;
   bool offload;
@@ -337,11 +335,11 @@ static int sim_audio_getcaps(struct audio_lowerhalf_s *dev, int type,
                                        AUDIO_TYPE_PROCESSING;
               if (priv->offload)
                 {
-                   caps->ac_format.hw = (1 << (AUDIO_FMT_MP3 - 1));
+                  caps->ac_format.hw = (1 << (AUDIO_FMT_MP3 - 1));
                 }
               else
                 {
-                   caps->ac_format.hw = (1 << (AUDIO_FMT_PCM - 1));
+                  caps->ac_format.hw = (1 << (AUDIO_FMT_PCM - 1));
                 }
               break;
             case AUDIO_FMT_MP3:
@@ -376,7 +374,7 @@ static int sim_audio_getcaps(struct audio_lowerhalf_s *dev, int type,
 
               /* Report the Sample rates we support */
 
-             caps->ac_controls.hw[0] = AUDIO_SAMP_RATE_8K |
+              caps->ac_controls.hw[0] = AUDIO_SAMP_RATE_8K |
                                        AUDIO_SAMP_RATE_11K |
                                        AUDIO_SAMP_RATE_12K |
                                        AUDIO_SAMP_RATE_16K |
@@ -394,6 +392,11 @@ static int sim_audio_getcaps(struct audio_lowerhalf_s *dev, int type,
         break;
 
       case AUDIO_TYPE_FEATURE:
+
+        if (priv->volume == NULL)
+          {
+            return -ENOTTY;
+          }
 
         switch (caps->ac_format.hw)
           {
@@ -447,6 +450,12 @@ static int sim_audio_configure(struct audio_lowerhalf_s *dev,
   switch (caps->ac_type)
     {
       case AUDIO_TYPE_FEATURE:
+        if (priv->volume == NULL)
+          {
+            ret = -ENOTTY;
+            break;
+          }
+
         switch (caps->ac_format.hw)
           {
             case AUDIO_FU_VOLUME:
@@ -756,31 +765,31 @@ static int sim_audio_ioctl(struct audio_lowerhalf_s *dev, int cmd,
         }
         break;
 
-        case AUDIOIOC_SETPARAMTER:
-          {
-            audinfo("%s , arg: %s\n", __func__, (char *)arg);
-          }
-          break;
+      case AUDIOIOC_SETPARAMTER:
+        {
+          audinfo("%s , arg: %s\n", __func__, (char *)arg);
+        }
+        break;
 
-        case AUDIOIOC_GETLATENCY:
-          {
-            ret = sim_alsa_get_latency(dev, arg);
-            if (ret < 0)
-              {
-                return ret;
-              }
-          }
-          break;
+      case AUDIOIOC_GETLATENCY:
+        {
+          ret = sim_alsa_get_latency(dev, arg);
+          if (ret < 0)
+            {
+              return ret;
+            }
+        }
+        break;
 
-        case AUDIOIOC_FLUSH:
-          {
-            ret = sim_audio_flush(dev);
-          }
-          break;
+      case AUDIOIOC_FLUSH:
+        {
+          ret = sim_audio_flush(dev);
+        }
+        break;
 
-        default:
-          ret = -ENOTTY;
-          break;
+      default:
+        ret = -ENOTTY;
+        break;
     }
 
   return ret;
@@ -839,10 +848,10 @@ static int sim_audio_process_playback(struct sim_audio_s *priv,
 
       if (ret == -ENODATA)
         {
-            memmove(aux->samp, in, insize);
-            aux->curbyte = 0;
-            aux->nbytes  = insize;
-            *dequeue     = true;
+          memmove(aux->samp, in, insize);
+          aux->curbyte = 0;
+          aux->nbytes  = insize;
+          *dequeue     = true;
         }
       else
         {
@@ -1095,6 +1104,9 @@ static int sim_mixer_open(struct sim_audio_s *priv)
       host_uninterruptible_no_return(snd_mixer_selem_id_free, sid);
       if (!priv->volume)
         {
+          /* No volume control; the device works without it */
+
+          ret = 0;
           goto fail;
         }
 
@@ -1116,6 +1128,9 @@ static int sim_mixer_open(struct sim_audio_s *priv)
       host_uninterruptible_no_return(snd_mixer_selem_id_free, sid);
       if (!priv->volume)
         {
+          /* No volume control; the device works without it */
+
+          ret = 0;
           goto fail;
         }
 
@@ -1131,16 +1146,17 @@ static int sim_mixer_open(struct sim_audio_s *priv)
 fail:
   host_uninterruptible(snd_mixer_close, priv->mixer);
   priv->mixer = NULL;
-  return 0;
+  return ret;
 }
 
-static void sim_alsa_interrupt(wdparm_t arg)
+static void sim_audio_work(FAR void *arg)
 {
   struct sim_audio_s *priv = (struct sim_audio_s *)arg;
 
   sim_audio_process(priv);
 
-  wd_start_next(&priv->wdog, SIM_AUDIO_PERIOD, sim_alsa_interrupt, arg);
+  work_queue_next_wq(g_work_queue, &priv->work, sim_audio_work, priv,
+                     SIM_AUDIO_PERIOD);
 }
 
 /****************************************************************************
@@ -1169,7 +1185,9 @@ struct audio_lowerhalf_s *sim_audio_initialize(bool playback, bool offload)
       return NULL;
     }
 
-  wd_start(&priv->wdog, 0, sim_alsa_interrupt, (wdparm_t)priv);
+  memset(&priv->work, 0, sizeof(struct work_s));
+  work_queue_wq(g_work_queue, &priv->work, sim_audio_work, priv,
+                SIM_AUDIO_PERIOD);
 
   /* Setting default config */
 
@@ -1181,6 +1199,5 @@ struct audio_lowerhalf_s *sim_audio_initialize(bool playback, bool offload)
   priv->channels    = 2;
   priv->bps         = 16;
   priv->frame_size  = 4;
-
   return &priv->dev;
 }

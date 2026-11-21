@@ -26,11 +26,12 @@
 
 #include <nuttx/config.h>
 
+#include <aio.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <signal.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 
 #include <nuttx/sched.h>
@@ -56,7 +57,7 @@
 
 #ifdef CONFIG_SCHED_CHILD_STATUS
 static inline void nxtask_exitstatus(FAR struct task_group_s *group,
-                                     int status)
+                                     FAR struct tcb_s *ctcb, int status)
 {
   FAR struct child_status_s *child;
 
@@ -68,7 +69,7 @@ static inline void nxtask_exitstatus(FAR struct task_group_s *group,
     {
       /* No.. Find the exit status entry for this task in the parent TCB */
 
-      child = group_find_child(group, nxsched_getpid());
+      child = group_find_child(group, ctcb->pid);
       if (child)
         {
           /* Save the exit status..  For the case of HAVE_GROUP_MEMBERS,
@@ -77,6 +78,9 @@ static inline void nxtask_exitstatus(FAR struct task_group_s *group,
            */
 
           child->ch_status = status;
+#ifdef CONFIG_SCHED_USER_IDENTITY
+          child->ch_uid    = ctcb->group->tg_uid;
+#endif
         }
     }
 
@@ -84,7 +88,7 @@ static inline void nxtask_exitstatus(FAR struct task_group_s *group,
 }
 #else
 
-#  define nxtask_exitstatus(group,status) (group)->tg_exitcode = (status);
+#  define nxtask_exitstatus(group,ctcb,status) (group)->tg_exitcode = (status);
 
 #endif /* CONFIG_SCHED_CHILD_STATUS */
 
@@ -97,7 +101,8 @@ static inline void nxtask_exitstatus(FAR struct task_group_s *group,
  ****************************************************************************/
 
 #ifdef CONFIG_SCHED_CHILD_STATUS
-static inline void nxtask_groupexit(FAR struct task_group_s *group)
+static inline void nxtask_groupexit(FAR struct task_group_s *group,
+                                    pid_t pid)
 {
   FAR struct child_status_s *child;
 
@@ -109,7 +114,7 @@ static inline void nxtask_groupexit(FAR struct task_group_s *group)
     {
       /* No.. Find the exit status entry for this task in the parent TCB */
 
-      child = group_find_child(group, nxsched_getpid());
+      child = group_find_child(group, pid);
       if (child)
         {
           /* Mark that all members of the child task group has exited */
@@ -121,7 +126,7 @@ static inline void nxtask_groupexit(FAR struct task_group_s *group)
 
 #else
 
-#  define nxtask_groupexit(group)
+#  define nxtask_groupexit(group,pid)
 
 #endif /* CONFIG_SCHED_CHILD_STATUS */
 
@@ -169,7 +174,7 @@ static inline void nxtask_sigchild(pid_t ppid, FAR struct tcb_s *ctcb,
   if ((ctcb->flags & TCB_FLAG_TTYPE_MASK) != TCB_FLAG_TTYPE_PTHREAD)
 #endif
     {
-      nxtask_exitstatus(pgrp, status);
+      nxtask_exitstatus(pgrp, ctcb, status);
     }
 
   /* But only the final exiting thread in a task group, whatever it is,
@@ -180,7 +185,7 @@ static inline void nxtask_sigchild(pid_t ppid, FAR struct tcb_s *ctcb,
     {
       /* Mark that all of the threads in the task group have exited */
 
-      nxtask_groupexit(pgrp);
+      nxtask_groupexit(pgrp, chgrp->tg_pid);
 
       /* Create the siginfo structure.  We don't actually know the cause.
        * That is a bug. Let's just say that the child task just exited
@@ -192,11 +197,16 @@ static inline void nxtask_sigchild(pid_t ppid, FAR struct tcb_s *ctcb,
       info.si_errno           = OK;
       info.si_value.sival_ptr = NULL;
       info.si_pid             = chgrp->tg_pid;
+#ifdef CONFIG_SCHED_USER_IDENTITY
+      info.si_uid             = chgrp->tg_uid;
+#else
+      info.si_uid             = 0;
+#endif
       info.si_status          = pgrp->tg_exitcode;
 
       /* Send the signal to one thread in the group */
 
-      group_signal(pgrp, &info);
+      group_signal(pgrp, &info, NULL, false);
     }
 }
 
@@ -219,7 +229,7 @@ static inline void nxtask_sigchild(FAR struct tcb_s *ptcb,
 #ifdef CONFIG_SCHED_CHILD_STATUS
       /* Save the exit status now of the main thread */
 
-      nxtask_exitstatus(ptcb->group, status);
+      nxtask_exitstatus(ptcb->group, ctcb, status);
 
 #else /* CONFIG_SCHED_CHILD_STATUS */
       /* Exit status is not retained.  Just decrement the number of
@@ -241,13 +251,18 @@ static inline void nxtask_sigchild(FAR struct tcb_s *ptcb,
       info.si_errno           = OK;
       info.si_value.sival_ptr = NULL;
       info.si_pid             = ctcb->group->tg_pid;
+#ifdef CONFIG_SCHED_USER_IDENTITY
+      info.si_uid             = ctcb->group->tg_uid;
+#else
+      info.si_uid             = 0;
+#endif
       info.si_status          = status;
 
       /* Send the signal.  We need to use this internal interface so that we
        * can provide the correct si_code value with the signal.
        */
 
-      nxsig_tcbdispatch(ptcb, &info);
+      nxsig_tcbdispatch(ptcb, &info, true, NULL, false);
     }
 }
 
@@ -447,6 +462,20 @@ void nxtask_exithook(FAR struct tcb_s *tcb, int status)
 
   sched_unlock();
 
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
+  /* Release the signals that wait for this thread in the pending list of
+   * the group.  No new ones come: the thread is in exit processing.
+   */
+
+  nxsig_discard_threadsignals(tcb);
+#endif
+
+  /* Cancel pending AIO before the task's stack is freed, so the worker
+   * thread does not dereference a stale aiocb after this task is gone.
+   */
+
+  aio_cleanup(tcb->pid);
+
   /* Leave the task group.  Perhaps discarding any un-reaped child
    * status (no zombies here!)
    */
@@ -455,7 +484,9 @@ void nxtask_exithook(FAR struct tcb_s *tcb, int status)
 
   /* Deallocate anything left in the TCB's queues */
 
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
   nxsig_cleanup(tcb); /* Deallocate Signal lists */
+#endif
 
 #ifdef CONFIG_SCHED_DUMP_LEAK
   if ((tcb->flags & TCB_FLAG_TTYPE_MASK) == TCB_FLAG_TTYPE_KERNEL)

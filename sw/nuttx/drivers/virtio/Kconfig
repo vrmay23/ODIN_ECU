@@ -3,15 +3,15 @@
 # see the file kconfig-language.txt in the NuttX tools repository.
 #
 
-menuconfig DRIVERS_VIRTIO
-	bool "Virtio Device Support"
+config DRIVERS_VIRTIO
+	bool
 	select OPENAMP
 	default n
 
-if DRIVERS_VIRTIO
 config DRIVERS_VIRTIO_MMIO
 	bool "Virtio MMIO Device Support"
 	default n
+	select DRIVERS_VIRTIO
 
 config DRIVERS_VIRTIO_MMIO_QUEUE_LEN
 	int "Virtio MMIO Virtio Queue Length"
@@ -25,6 +25,7 @@ config DRIVERS_VIRTIO_MMIO_QUEUE_LEN
 config DRIVERS_VIRTIO_PCI
 	bool "Virtio PCI Device Support"
 	default n
+	select DRIVERS_VIRTIO
 
 config DRIVERS_VIRTIO_PCI_POLLING_PERIOD
 	int "Virtio PCI Polling Period (us)"
@@ -39,12 +40,38 @@ config DRIVERS_VIRTIO_BLK
 	bool "Virtio block support"
 	depends on !DISABLE_MOUNTPOINT
 	default n
+	select DRIVERS_VIRTIO
 
 config DRIVERS_VIRTIO_GPU
 	bool "Virtio gpu support"
 	default n
 	depends on VIDEO_FB
 	select FB_UPDATE
+	select DRIVERS_VIRTIO
+
+choice
+	prompt "Select virtio-gpu framebuffer format"
+	default DRIVERS_VIRTIO_GPU_XRGB8888
+	depends on DRIVERS_VIRTIO_GPU
+
+config DRIVERS_VIRTIO_GPU_XRGB8888
+	bool "XRGB8888"
+
+config DRIVERS_VIRTIO_GPU_RGB565
+	bool "RGB565 (Supported by virtio-gpu-gl)"
+
+endchoice
+
+config DRIVERS_VIRTIO_I2C
+	bool "Virtio I2C support"
+	default n
+	select I2C
+	select DRIVERS_VIRTIO
+	---help---
+		Enable the native VirtIO I2C frontend driver.  It probes a VirtIO
+		I2C adapter device (device ID 34), exposes a NuttX I2C lower-half
+		instance through virtio_i2c_get_master(), and submits transfers
+		through the request virtqueue using the OASIS VirtIO I2C wire format.
 
 config DRIVERS_VIRTIO_INPUT
 	bool "Virtio input support"
@@ -53,6 +80,7 @@ config DRIVERS_VIRTIO_INPUT
 	select INPUT_KEYBOARD
 	select INPUT_MOUSE
 	default n
+	select DRIVERS_VIRTIO
 
 config DRIVERS_VIRTIO_NET
 	bool "Virtio network support"
@@ -60,6 +88,7 @@ config DRIVERS_VIRTIO_NET
 	default n
 	select ARCH_HAVE_NETDEV_STATISTICS
 	select NETDEV_LATEINIT
+	select DRIVERS_VIRTIO
 
 config DRIVERS_VIRTIO_NET_BUFNUM
 	int "Virtio network driver buffer number"
@@ -74,10 +103,18 @@ config DRIVERS_VIRTIO_RNG
 	bool "Virtio rng support"
 	default n
 	select ARCH_HAVE_RNG
+	select DRIVERS_VIRTIO
 
 config DRIVERS_VIRTIO_RPMB
 	bool "Virtio RPMB support"
 	default n
+	select DRIVERS_VIRTIO
+
+config DRIVERS_VIRTIO_RPMSG
+	bool "Virtio Rpmsg support"
+	default n
+	select RPMSG_VIRTIO
+	select DRIVERS_VIRTIO
 
 config DRIVERS_VIRTIO_SERIAL
 	bool "Virtio serial support"
@@ -85,11 +122,12 @@ config DRIVERS_VIRTIO_SERIAL
 	default n
 	select SERIAL_RXDMA
 	select SERIAL_TXDMA
+	select DRIVERS_VIRTIO
 
 if DRIVERS_VIRTIO_SERIAL
 config DRIVERS_VIRTIO_SERIAL_BUFSIZE
 	int "Virtio serial driver buffer size"
-	default 256
+	default 1024
 
 config DRIVERS_VIRTIO_SERIAL_CONSOLE
 	bool "Virtio serial console"
@@ -113,6 +151,7 @@ config DRIVERS_VIRTIO_SOUND
 	bool "Virtio sound support"
 	default n
 	depends on DRIVERS_AUDIO
+	select DRIVERS_VIRTIO
 
 if DRIVERS_VIRTIO_SOUND
 config DRIVERS_VIRTIO_SOUND_PERIOD_TIME
@@ -124,4 +163,29 @@ config DRIVERS_VIRTIO_SND_BUFFER_COUNT
 	default 6
 endif
 
-endif # DRIVERS_VIRTIO
+config DRIVERS_VIRTIO_SPI
+	bool "Virtio SPI support"
+	depends on SPI && SPI_EXCHANGE
+	default n
+	select DRIVERS_VIRTIO
+	---help---
+		Enable the native VirtIO SPI frontend driver.  It probes a VirtIO
+		SPI device (device ID 45), reads the SPI configuration space,
+		exposes a NuttX SPI lower-half instance through
+		virtio_spi_get_master(), and submits transfers through the request
+		virtqueue using the Linux-compatible VirtIO SPI wire format.
+
+config DRIVERS_VIRTIO_GPIO
+	bool "Virtio GPIO support"
+	depends on IOEXPANDER
+	default n
+	select DRIVERS_VIRTIO
+	---help---
+		Enable the native VirtIO GPIO frontend driver.  It probes a VirtIO
+		GPIO device (device ID 41), exposes a NuttX ioexpander instance
+		through virtio_gpio_get_ioe(), and submits line requests through the
+		request virtqueue using the OASIS VirtIO GPIO wire format.
+
+		With IOEXPANDER_INT_ENABLE the driver also negotiates
+		VIRTIO_GPIO_F_IRQ and delivers line interrupts over the eventq;
+		without it the feature is declined and lines are polled only.

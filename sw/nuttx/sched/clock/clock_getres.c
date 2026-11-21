@@ -27,7 +27,7 @@
 #include <stdint.h>
 #include <time.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/clock.h>
 #include <nuttx/fs/fs.h>
@@ -71,8 +71,8 @@ int clock_getres(clockid_t clock_id, struct timespec *res)
         res->tv_sec  = 0;
         res->tv_nsec = NSEC_PER_TICK;
 
-        sinfo("Returning res=(%d,%d)\n", (int)res->tv_sec,
-                                         (int)res->tv_nsec);
+        sinfo("Returning res=(%jd,%ld)\n",
+              (intmax_t)res->tv_sec, res->tv_nsec);
         break;
 
 #ifdef CONFIG_PTP_CLOCK
@@ -81,13 +81,17 @@ int clock_getres(clockid_t clock_id, struct timespec *res)
           FAR struct file *filep;
 
           ret = ptp_clockid_to_filep(clock_id, &filep);
-          if (ret < 0)
+          if (ret >= 0)
             {
-              return ret;
+              ret = file_ioctl(filep, PTP_CLOCK_GETRES, res);
+              file_put(filep);
             }
 
-          ret = file_ioctl(filep, PTP_CLOCK_GETRES, res);
-          fs_putfilep(filep);
+          if (ret < 0)
+            {
+              set_errno(-ret);
+              ret = ERROR;
+            }
         }
         break;
 #endif

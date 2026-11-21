@@ -26,8 +26,9 @@
 
 #include <nuttx/config.h>
 
+#include <sys/param.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -39,7 +40,7 @@
 #include <nuttx/signal.h>
 #include <arch/irq.h>
 
-#include "esp32s2_gpio.h"
+#include "espressif/esp_gpio.h"
 #include "esp32s2_touch.h"
 
 #include "esp32s2-kaluga-1.h"
@@ -47,10 +48,6 @@
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
-
-#ifndef ARRAY_SIZE
-#  define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
-#endif
 
 #define TOUCHPAD_REFH               (TOUCH_HVOLT_2V7)
 #define TOUCHPAD_REFL               (TOUCH_LVOLT_0V5)
@@ -175,7 +172,7 @@ uint32_t board_button_initialize(void)
   esp32s2_touchsetthreshold(TP_VOLDN_CHANNEL, TOUCHPAD_THRESHOLD);
 
 #endif
-  esp32s2_configgpio(BUTTON_BOOT, INPUT_FUNCTION_3 | PULLUP);
+  esp_configgpio(BUTTON_BOOT, INPUT_FUNCTION_3 | PULLUP);
   return NUM_BUTTONS;
 }
 
@@ -197,7 +194,7 @@ uint32_t board_buttons(void)
   bool b1;
   int n;
 
-  for (uint8_t btn_id = 0; btn_id < ARRAY_SIZE(g_buttons); btn_id++)
+  for (uint8_t btn_id = 0; btn_id < nitems(g_buttons); btn_id++)
     {
       iinfo("Reading button %d\n", btn_id);
 
@@ -211,13 +208,15 @@ uint32_t board_buttons(void)
         }
       else
         {
-          b0 = esp32s2_gpioread(button_info.input.gpio);
+          int i;
 
-          for (int i = 0; i < 10; i++)
+          b0 = esp_gpioread(button_info.input.gpio);
+
+          for (i = 0; i < 10; i++)
             {
               up_mdelay(1);
 
-              b1 = esp32s2_gpioread(button_info.input.gpio);
+              b1 = esp_gpioread(button_info.input.gpio);
 
               if (b0 == b1)
                 {
@@ -265,7 +264,7 @@ uint32_t board_buttons(void)
 #ifdef CONFIG_ARCH_IRQBUTTONS
 int board_button_irq(int id, xcpt_t irqhandler, void *arg)
 {
-  DEBUGASSERT(id < ARRAY_SIZE(g_buttons));
+  DEBUGASSERT(id < nitems(g_buttons));
 
   int ret;
   struct button_type_s button_info = g_buttons[id];
@@ -282,11 +281,11 @@ int board_button_irq(int id, xcpt_t irqhandler, void *arg)
 
           esp32s2_touchirqdisable(irq);
 
-          esp32s2_touchregisterreleasecb(irqhandler);
-          ret = irq_attach(irq, irqhandler, arg);
+          ret = esp32s2_touchirqattach(irq, irqhandler, arg);
           if (ret < 0)
             {
-              syslog(LOG_ERR, "ERROR: irq_attach() failed: %d\n", ret);
+              syslog(LOG_ERR, "ERROR: esp32_touchirqattach() failed: %d\n",
+                     ret);
               return ret;
             }
 
@@ -307,37 +306,7 @@ int board_button_irq(int id, xcpt_t irqhandler, void *arg)
   else
 #endif
     {
-      int pin = button_info.input.gpio;
-      int irq = ESP32S2_PIN2IRQ(pin);
-
-      if (NULL != irqhandler)
-        {
-          /* Make sure the interrupt is disabled */
-
-          esp32s2_gpioirqdisable(irq);
-
-          ret = irq_attach(irq, irqhandler, arg);
-          if (ret < 0)
-            {
-              syslog(LOG_ERR, "ERROR: irq_attach() failed: %d\n", ret);
-              return ret;
-            }
-
-          gpioinfo("Attach %p to pin %d\n", irqhandler, pin);
-
-          gpioinfo("Enabling the interrupt\n");
-
-          /* Configure the interrupt for rising and falling edges */
-
-          esp32s2_gpioirqenable(irq, CHANGE);
-        }
-      else
-        {
-          gpioinfo("Disabled interrupts from pin %d\n", pin);
-          esp32s2_gpioirqdisable(irq);
-        }
-
-      return OK;
+      return esp_gpio_irq(button_info.input.gpio, irqhandler, arg);
     }
 }
 #endif

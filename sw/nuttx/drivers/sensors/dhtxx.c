@@ -20,6 +20,19 @@
  *
  ****************************************************************************/
 
+/* WARNING for developers:
+ *
+ * This driver uses the legacy style of writing sensor drivers for NuttX. The
+ * project has since decided to adopt a new sensor framework in order to
+ * have a consistent API and feature-set.
+ *
+ * Sensors which use the uORB framework are typically suffixed "_uorb". You
+ * can also visit the documentation about the new sensor framework to learn
+ * more.
+ */
+
+#warning "This is a deprecated legacy sensor driver."
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
@@ -30,7 +43,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
@@ -334,61 +347,61 @@ static int dht_parse_data(FAR struct dhtxx_dev_s *priv,
   int ret = OK;
 
   switch (priv->config->type)
-  {
-    case DHTXX_DHT11:
-      data->hum  = priv->raw_data[0];
-      data->temp = priv->raw_data[2];
+    {
+      case DHTXX_DHT11:
+        data->hum  = priv->raw_data[0];
+        data->temp = priv->raw_data[2];
 
-      /* if data is not within sensor's measurement range,
-       * an error must have occurred.
-       */
+        /* if data is not within sensor's measurement range,
+         * an error must have occurred.
+         */
 
-      if (!dht_check_data(data, DHT11_MIN_HUM, DHT11_MAX_HUM,
-                          DHT11_MIN_TEMP, DHT11_MAX_TEMP))
-        {
-          ret = -1;
-        }
+        if (!dht_check_data(data, DHT11_MIN_HUM, DHT11_MAX_HUM,
+                            DHT11_MIN_TEMP, DHT11_MAX_TEMP))
+          {
+            ret = -1;
+          }
 
-    break;
+        break;
 
-    case DHTXX_DHT12:
-      data->hum  = priv->raw_data[0] + priv->raw_data[1] * 0.1F;
+      case DHTXX_DHT12:
+        data->hum  = priv->raw_data[0] + priv->raw_data[1] * 0.1F;
 
-      data->temp = priv->raw_data[2] + (priv->raw_data[3] & 0x7fu) * 0.1F;
-      if (priv->raw_data[3] & 0x80u)
-        {
-          data->temp *= -1;
-        }
+        data->temp = priv->raw_data[2] + (priv->raw_data[3] & 0x7fu) * 0.1F;
+        if (priv->raw_data[3] & 0x80u)
+          {
+            data->temp *= -1;
+          }
 
-      if (!dht_check_data(data, DHT12_MIN_HUM, DHT12_MAX_HUM,
-                          DHT12_MIN_TEMP, DHT12_MAX_TEMP))
-        {
-          ret = -1;
-        }
+        if (!dht_check_data(data, DHT12_MIN_HUM, DHT12_MAX_HUM,
+                            DHT12_MIN_TEMP, DHT12_MAX_TEMP))
+          {
+            ret = -1;
+          }
 
-    break;
+        break;
 
-    case DHTXX_DHT21:
-    case DHTXX_DHT22:
-    case DHTXX_DHT33:
-    case DHTXX_DHT44:
-      data->hum  = (priv->raw_data[0] << 8u | priv->raw_data[1]) * 0.1F;
+      case DHTXX_DHT21:
+      case DHTXX_DHT22:
+      case DHTXX_DHT33:
+      case DHTXX_DHT44:
+        data->hum  = (priv->raw_data[0] << 8u | priv->raw_data[1]) * 0.1F;
 
-      data->temp = (((priv->raw_data[2] & 0x7fu) << 8u) |
-                    priv->raw_data[3]) * 0.1F;
-      if (priv->raw_data[2] & 0x80u)
-        {
-          data->temp *= -1;
-        }
+        data->temp = (((priv->raw_data[2] & 0x7fu) << 8u) |
+                      priv->raw_data[3]) * 0.1F;
+        if (priv->raw_data[2] & 0x80u)
+          {
+            data->temp *= -1;
+          }
 
-      if (!dht_check_data(data, DHT22_MIN_HUM, DHT22_MAX_HUM,
-                          DHT22_MIN_TEMP, DHT22_MAX_TEMP))
-        {
-          ret = -1;
-        }
+        if (!dht_check_data(data, DHT22_MIN_HUM, DHT22_MAX_HUM,
+                            DHT22_MIN_TEMP, DHT22_MAX_TEMP))
+          {
+            ret = -1;
+          }
 
-    break;
-  }
+        break;
+    }
 
   return ret;
 }
@@ -434,7 +447,7 @@ static int dhtxx_open(FAR struct file *filep)
 static ssize_t dhtxx_read(FAR struct file *filep, FAR char *buffer,
                           size_t buflen)
 {
-  int ret = OK;
+  int ret;
   FAR struct inode                *inode = filep->f_inode;
   FAR struct dhtxx_dev_s          *priv  = inode->i_private;
   FAR struct dhtxx_sensor_data_s  *data  =
@@ -443,13 +456,13 @@ static ssize_t dhtxx_read(FAR struct file *filep, FAR char *buffer,
   if (!buffer)
     {
       snerr("ERROR: Buffer is null.\n");
-      return -1;
+      return -EINVAL;
     }
 
   if (buflen < sizeof(FAR struct dhtxx_sensor_data_s))
     {
       snerr("ERROR: Not enough memory to read data sample.\n");
-      return -ENOSYS;
+      return -EINVAL;
     }
 
   memset(priv->raw_data, 0u, sizeof(priv->raw_data));
@@ -465,32 +478,33 @@ static ssize_t dhtxx_read(FAR struct file *filep, FAR char *buffer,
   if (dht_prepare_reading(priv) != 0)
     {
       data->status = DHTXX_TIMEOUT;
-      ret = -1;
+      ret = -ETIMEDOUT;
       goto out;
     }
 
   if (dht_read_raw_data(priv) != 0)
     {
       data->status = DHTXX_TIMEOUT;
-      ret = -1;
+      ret = -ETIMEDOUT;
       goto out;
     }
 
   if (!dht_verify_checksum(priv))
     {
       data->status = DHTXX_CHECKSUM_ERROR;
-      ret = -1;
+      ret = -EIO;
       goto out;
     }
 
   if (dht_parse_data(priv, data) != 0)
     {
       data->status = DHTXX_READ_ERROR;
-      ret = -1;
+      ret = -EIO;
     }
   else
     {
       data->status = DHTXX_SUCCESS;
+      ret = sizeof(struct dhtxx_sensor_data_s);
     }
 
 out:
@@ -560,7 +574,7 @@ int dhtxx_register(FAR const char *devpath,
 
   /* Register the character driver */
 
-  ret = register_driver(devpath, &g_dhtxxfops, 0666, priv);
+  ret = register_driver(devpath, &g_dhtxxfops, 0600, priv);
   if (ret < 0)
     {
       nxmutex_destroy(&priv->devlock);

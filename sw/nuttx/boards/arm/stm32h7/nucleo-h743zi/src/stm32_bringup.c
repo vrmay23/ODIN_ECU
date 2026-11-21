@@ -26,6 +26,7 @@
 
 #include <nuttx/config.h>
 
+#include <sys/param.h>
 #include <sys/types.h>
 #include <syslog.h>
 #include <errno.h>
@@ -38,7 +39,7 @@
 #  include <nuttx/usb/usbmonitor.h>
 #endif
 
-#ifdef CONFIG_STM32H7_OTGFS
+#ifdef CONFIG_STM32_OTGFS
 #  include "stm32_usbhost.h"
 #endif
 
@@ -62,15 +63,16 @@
 #  include "stm32_capture.h"
 #endif
 
-#ifdef CONFIG_STM32H7_IWDG
-#  include "stm32_wdg.h"
-#endif
-
 #ifdef CONFIG_RNDIS
 #  include <nuttx/usb/rndis.h>
 #endif
 
+#ifdef CONFIG_CDCACM
+#  include <nuttx/usb/cdcacm.h>
+#endif
+
 #include "stm32_gpio.h"
+#include "board_common.h"
 
 /****************************************************************************
  * Private Functions
@@ -96,46 +98,46 @@ static int stm32_capture_setup(void)
   int ret;
   struct cap_lowerhalf_s *lower[] =
     {
-#if defined(CONFIG_STM32H7_TIM1_CAP)
+#if defined(CONFIG_STM32_TIM1_CAP)
       stm32_cap_initialize(1),
 #endif
-#if defined(CONFIG_STM32H7_TIM2_CAP)
+#if defined(CONFIG_STM32_TIM2_CAP)
       stm32_cap_initialize(2),
 #endif
-#if defined(CONFIG_STM32H7_TIM3_CAP)
+#if defined(CONFIG_STM32_TIM3_CAP)
       stm32_cap_initialize(3),
 #endif
-#if defined(CONFIG_STM32H7_TIM4_CAP)
+#if defined(CONFIG_STM32_TIM4_CAP)
       stm32_cap_initialize(4),
 #endif
-#if defined(CONFIG_STM32H7_TIM5_CAP)
+#if defined(CONFIG_STM32_TIM5_CAP)
       stm32_cap_initialize(5),
 #endif
-#if defined(CONFIG_STM32H7_TIM8_CAP)
+#if defined(CONFIG_STM32_TIM8_CAP)
       stm32_cap_initialize(8),
 #endif
-#if defined(CONFIG_STM32H7_TIM12_CAP)
+#if defined(CONFIG_STM32_TIM12_CAP)
       stm32_cap_initialize(12),
 #endif
-#if defined(CONFIG_STM32H7_TIM13_CAP)
+#if defined(CONFIG_STM32_TIM13_CAP)
       stm32_cap_initialize(13),
 #endif
-#if defined(CONFIG_STM32H7_TIM14_CAP)
+#if defined(CONFIG_STM32_TIM14_CAP)
       stm32_cap_initialize(14),
 #endif
-#if defined(CONFIG_STM32H7_TIM15_CAP)
+#if defined(CONFIG_STM32_TIM15_CAP)
       stm32_cap_initialize(15),
 #endif
-#if defined(CONFIG_STM32H7_TIM16_CAP)
+#if defined(CONFIG_STM32_TIM16_CAP)
       stm32_cap_initialize(16),
 #endif
-#if defined(CONFIG_STM32H7_TIM17_CAP)
+#if defined(CONFIG_STM32_TIM17_CAP)
       stm32_cap_initialize(17),
 #endif
       /* TODO: LPTIMy_CAP */
     };
 
-  size_t count = sizeof(lower) / sizeof(lower[0]);
+  size_t count = nitems(lower);
 
   /* Nothing to do if no timers enabled */
 
@@ -174,64 +176,6 @@ static int stm32_capture_setup(void)
 #endif
 
 /****************************************************************************
- * Name: stm32_i2c_register
- *
- * Description:
- *   Register one I2C drivers for the I2C tool.
- *
- ****************************************************************************/
-
-#if defined(CONFIG_I2C) && defined(CONFIG_SYSTEM_I2CTOOL)
-static void stm32_i2c_register(int bus)
-{
-  struct i2c_master_s *i2c;
-  int ret;
-
-  i2c = stm32_i2cbus_initialize(bus);
-  if (i2c == NULL)
-    {
-      syslog(LOG_ERR, "ERROR: Failed to get I2C%d interface\n", bus);
-    }
-  else
-    {
-      ret = i2c_register(i2c, bus);
-      if (ret < 0)
-        {
-          syslog(LOG_ERR, "ERROR: Failed to register I2C%d driver: %d\n",
-                 bus, ret);
-          stm32_i2cbus_uninitialize(i2c);
-        }
-    }
-}
-#endif
-
-/****************************************************************************
- * Name: stm32_i2ctool
- *
- * Description:
- *   Register I2C drivers for the I2C tool.
- *
- ****************************************************************************/
-
-#if defined(CONFIG_I2C) && defined(CONFIG_SYSTEM_I2CTOOL)
-static void stm32_i2ctool(void)
-{
-#ifdef CONFIG_STM32H7_I2C1
-  stm32_i2c_register(1);
-#endif
-#ifdef CONFIG_STM32H7_I2C2
-  stm32_i2c_register(2);
-#endif
-#ifdef CONFIG_STM32H7_I2C3
-  stm32_i2c_register(3);
-#endif
-#ifdef CONFIG_STM32H7_I2C4
-  stm32_i2c_register(4);
-#endif
-}
-#endif
-
-/****************************************************************************
  * Public Functions
  ****************************************************************************/
 
@@ -244,10 +188,6 @@ static void stm32_i2ctool(void)
  *   CONFIG_BOARD_LATE_INITIALIZE=y :
  *     Called from board_late_initialize().
  *
- *   CONFIG_BOARD_LATE_INITIALIZE=n && CONFIG_BOARDCTL=y &&
- *   CONFIG_NSH_ARCHINIT:
- *     Called from the NSH library
- *
  ****************************************************************************/
 
 int stm32_bringup(void)
@@ -257,33 +197,16 @@ int stm32_bringup(void)
   struct rtc_lowerhalf_s *lower;
 #endif
 
+  /* Initialize the board features common to all STM32 boards */
+
+  ret = stm32_common_initialize();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: stm32_common_initialize() failed: %d\n",
+             ret);
+    }
+
   UNUSED(ret);
-
-#if defined(CONFIG_I2C) && defined(CONFIG_SYSTEM_I2CTOOL)
-  stm32_i2ctool();
-#endif
-
-#ifdef CONFIG_FS_PROCFS
-  /* Mount the procfs file system */
-
-  ret = nx_mount(NULL, STM32_PROCFS_MOUNTPOINT, "procfs", 0, NULL);
-  if (ret < 0)
-    {
-      syslog(LOG_ERR,
-             "ERROR: Failed to mount the PROC filesystem: %d\n",  ret);
-    }
-#endif /* CONFIG_FS_PROCFS */
-
-#ifdef CONFIG_FS_TMPFS
-  /* Mount the tmpfs file system */
-
-  ret = nx_mount(NULL, CONFIG_LIBC_TMPDIR, "tmpfs", 0, NULL);
-  if (ret < 0)
-    {
-      syslog(LOG_ERR, "ERROR: Failed to mount tmpfs at %s: %d\n",
-             CONFIG_LIBC_TMPDIR, ret);
-    }
-#endif
 
 #ifdef CONFIG_STM32_ROMFS
   /* Mount the romfs partition */
@@ -441,6 +364,7 @@ int stm32_bringup(void)
 
 #if defined(CONFIG_RNDIS) && !defined(CONFIG_RNDIS_COMPOSITE)
   uint8_t mac[6];
+
   mac[0] = 0xa0; /* TODO */
   mac[1] = (CONFIG_NETINIT_MACADDR_2 >> (8 * 0)) & 0xff;
   mac[2] = (CONFIG_NETINIT_MACADDR_1 >> (8 * 3)) & 0xff;
@@ -490,12 +414,6 @@ int stm32_bringup(void)
     }
 #endif /* HAVE_PROGMEM_CHARDEV */
 #endif /* CONFIG_MTD */
-
-#ifdef CONFIG_STM32H7_IWDG
-  /* Initialize the watchdog timer */
-
-  stm32_iwdginitialize("/dev/watchdog0", STM32_LSI_FREQUENCY);
-#endif
 
   return OK;
 }

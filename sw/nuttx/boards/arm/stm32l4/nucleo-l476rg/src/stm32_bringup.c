@@ -30,7 +30,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <fcntl.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 
 #include <nuttx/arch.h>
@@ -39,7 +39,7 @@
 #include <nuttx/sdio.h>
 #include <nuttx/mmcsd.h>
 
-#include <stm32l4.h>
+#include <stm32.h>
 #include <stm32l4_uart.h>
 
 #include <arch/board/board.h>
@@ -51,15 +51,19 @@
 #  include "stm32l4_rtc.h"
 #endif
 
-#include "stm32l4_i2c.h"
-
 #ifdef CONFIG_SENSORS_BMP280
 #include "stm32_bmp280.h"
+#endif
+
+#ifdef CONFIG_USERLED
+#  include <nuttx/leds/userled.h>
 #endif
 
 #ifdef CONFIG_SENSORS_MPU9250
 #include "stm32_mpu9250.h"
 #endif
+
+#include "board_common.h"
 
 /****************************************************************************
  * Private Data
@@ -78,59 +82,6 @@
 #endif
 
 /****************************************************************************
- * Name: stm32_i2c_register
- *
- * Description:
- *   Register one I2C drivers for the I2C tool.
- *
- ****************************************************************************/
-
-#if defined(CONFIG_I2C) && defined(CONFIG_SYSTEM_I2CTOOL)
-static void stm32_i2c_register(int bus)
-{
-  struct i2c_master_s *i2c;
-  int ret;
-
-  i2c = stm32l4_i2cbus_initialize(bus);
-  if (i2c == NULL)
-    {
-      syslog(LOG_ERR, "ERROR: Failed to get I2C%d interface\n", bus);
-    }
-  else
-    {
-      ret = i2c_register(i2c, bus);
-      if (ret < 0)
-        {
-          syslog(LOG_ERR, "ERROR: Failed to register I2C%d driver: %d\n",
-                bus, ret);
-          stm32l4_i2cbus_uninitialize(i2c);
-        }
-    }
-}
-#endif
-
-/****************************************************************************
- * Name: stm32_i2ctool
- *
- * Description:
- *   Register I2C drivers for the I2C tool.
- *
- ****************************************************************************/
-
-#if defined(CONFIG_I2C) && defined(CONFIG_SYSTEM_I2CTOOL)
-static void stm32_i2ctool(void)
-{
-  stm32_i2c_register(1);
-#if 0
-  stm32_i2c_register(1);
-  stm32_i2c_register(2);
-#endif
-}
-#else
-#  define stm32_i2ctool()
-#endif
-
-/****************************************************************************
  * Name: stm32_bringup
  *
  * Description:
@@ -138,9 +89,6 @@ static void stm32_i2ctool(void)
  *
  *   CONFIG_BOARD_LATE_INITIALIZE=y :
  *     Called from board_late_initialize().
- *
- *   CONFIG_BOARD_LATE_INITIALIZE=n && CONFIG_BOARDCTL=y :
- *     Called from the NSH library
  *
  ****************************************************************************/
 
@@ -150,34 +98,25 @@ int stm32_bringup(void)
   struct rtc_lowerhalf_s *rtclower;
 #endif
 
-#if defined(CONFIG_I2C) && defined(CONFIG_SYSTEM_I2CTOOL)
-  stm32_i2ctool();
-#endif
-
 #ifdef CONFIG_SENSORS_QENCODER
   int index;
   char buf[9];
 #endif
   int ret = OK;
 
-#ifdef HAVE_PROC
-  /* Mount the proc filesystem */
+  /* Initialize the board features common to all STM32 boards */
 
-  syslog(LOG_INFO, "Mounting procfs to /proc\n");
-
-  ret = nx_mount(NULL, CONFIG_NSH_PROC_MOUNTPOINT, "procfs", 0, NULL);
+  ret = stm32_common_initialize();
   if (ret < 0)
     {
-      syslog(LOG_ERR,
-             "ERROR: Failed to mount the PROC filesystem: %d\n", ret);
-      return ret;
+      syslog(LOG_ERR, "ERROR: stm32_common_initialize() failed: %d\n",
+             ret);
     }
-#endif
 
 #ifdef HAVE_RTC_DRIVER
   /* Instantiate the STM32L4 lower-half RTC driver */
 
-  rtclower = stm32l4_rtc_lowerhalf();
+  rtclower = stm32_rtc_lowerhalf();
   if (!rtclower)
     {
       serr("ERROR: Failed to instantiate the RTC lower-half driver\n");
@@ -247,39 +186,40 @@ int stm32_bringup(void)
     }
 #endif
 
+#ifdef CONFIG_USERLED
+  /* Register the LED driver */
+
+  ret = userled_lower_initialize("/dev/userleds");
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: userled_lower_initialize() failed: %d\n", ret);
+    }
+#endif
+
 #ifdef CONFIG_PWM
   /* Initialize PWM and register the PWM device. */
 
-  ret = stm32l4_pwm_setup();
+  ret = stm32_pwm_setup();
   if (ret < 0)
     {
-      syslog(LOG_ERR, "ERROR: stm32l4_pwm_setup() failed: %d\n", ret);
+      syslog(LOG_ERR, "ERROR: stm32_pwm_setup() failed: %d\n", ret);
     }
 #endif
 
 #ifdef CONFIG_ADC
   /* Initialize ADC and register the ADC driver. */
 
-  ret = stm32l4_adc_setup();
+  ret = stm32_adc_setup();
   if (ret < 0)
     {
-      syslog(LOG_ERR, "ERROR: stm32l4_adc_setup failed: %d\n", ret);
-    }
-#endif
-
-#ifdef CONFIG_CAN
-  ret = stm32l4_can_setup();
-  if (ret < 0)
-    {
-      syslog(LOG_ERR, "ERROR: stm32l4_can_setup failed: %d\n", ret);
-      return ret;
+      syslog(LOG_ERR, "ERROR: stm32_adc_setup failed: %d\n", ret);
     }
 #endif
 
   /* Initialize MMC and register the MMC driver. */
 
 #ifdef HAVE_MMCSD_SPI
-  ret = stm32l4_mmcsd_initialize(MMCSD_MINOR);
+  ret = stm32_mmcsd_initialize(MMCSD_MINOR);
   if (ret < 0)
     {
       syslog(LOG_ERR, "Failed to initialize SD slot %d: %d\n", ret);
@@ -299,26 +239,14 @@ int stm32_bringup(void)
     }
 #endif
 
-#ifdef CONFIG_TIMER
-  /* Initialize and register the timer driver */
-
-  ret = board_timer_driver_initialize("/dev/timer0", 2);
-  if (ret < 0)
-    {
-      syslog(LOG_ERR, "ERROR: Failed to register the timer driver: %d\n",
-             ret);
-      return ret;
-    }
-#endif
-
 #ifdef CONFIG_SENSORS_QENCODER
   /* Initialize and register the qencoder driver */
 
   index = 0;
 
-#ifdef CONFIG_STM32L4_TIM1_QE
+#ifdef CONFIG_STM32_TIM1_QE
   snprintf(buf, sizeof(buf), "/dev/qe%d", index++);
-  ret = stm32l4_qencoder_initialize(buf, 1);
+  ret = stm32_qencoder_initialize(buf, 1);
   if (ret < 0)
     {
       syslog(LOG_ERR, "ERROR: Failed to register the qencoder: %d\n",
@@ -327,9 +255,9 @@ int stm32_bringup(void)
     }
 #endif
 
-#ifdef CONFIG_STM32L4_TIM2_QE
+#ifdef CONFIG_STM32_TIM2_QE
   snprintf(buf, sizeof(buf), "/dev/qe%d", index++);
-  ret = stm32l4_qencoder_initialize(buf, 2);
+  ret = stm32_qencoder_initialize(buf, 2);
   if (ret < 0)
     {
       syslog(LOG_ERR, "ERROR: Failed to register the qencoder: %d\n",
@@ -338,9 +266,9 @@ int stm32_bringup(void)
     }
 #endif
 
-#ifdef CONFIG_STM32L4_TIM3_QE
+#ifdef CONFIG_STM32_TIM3_QE
   snprintf(buf, sizeof(buf), "/dev/qe%d", index++);
-  ret = stm32l4_qencoder_initialize(buf, 3);
+  ret = stm32_qencoder_initialize(buf, 3);
   if (ret < 0)
     {
       syslog(LOG_ERR, "ERROR: Failed to register the qencoder: %d\n",
@@ -349,9 +277,9 @@ int stm32_bringup(void)
     }
 #endif
 
-#ifdef CONFIG_STM32L4_TIM4_QE
+#ifdef CONFIG_STM32_TIM4_QE
   snprintf(buf, sizeof(buf), "/dev/qe%d", index++);
-  ret = stm32l4_qencoder_initialize(buf, 4);
+  ret = stm32_qencoder_initialize(buf, 4);
   if (ret < 0)
     {
       syslog(LOG_ERR, "ERROR: Failed to register the qencoder: %d\n",
@@ -360,9 +288,9 @@ int stm32_bringup(void)
     }
 #endif
 
-#ifdef CONFIG_STM32L4_TIM5_QE
+#ifdef CONFIG_STM32_TIM5_QE
   snprintf(buf, sizeof(buf), "/dev/qe%d", index++);
-  ret = stm32l4_qencoder_initialize(buf, 5);
+  ret = stm32_qencoder_initialize(buf, 5);
   if (ret < 0)
     {
       syslog(LOG_ERR, "ERROR: Failed to register the qencoder: %d\n",
@@ -371,9 +299,9 @@ int stm32_bringup(void)
     }
 #endif
 
-#ifdef CONFIG_STM32L4_TIM8_QE
+#ifdef CONFIG_STM32_TIM8_QE
   snprintf(buf, sizeof(buf), "/dev/qe%d", index++);
-  ret = stm32l4_qencoder_initialize(buf, 8);
+  ret = stm32_qencoder_initialize(buf, 8);
   if (ret < 0)
     {
       syslog(LOG_ERR, "ERROR: Failed to register the qencoder: %d\n",
@@ -383,16 +311,8 @@ int stm32_bringup(void)
 #endif
 #endif /* CONFIG_SENSORS_QENCODER */
 
-#ifdef CONFIG_SENSORS_HTS221
-  ret = stm32l4_hts221_initialize("/dev/hts221");
-  if (ret < 0)
-    {
-      serr("ERROR: Failed to initialize HTC221 driver: %d\n", ret);
-    }
-#endif
-
 #ifdef CONFIG_SENSORS_LSM6DSL
-  ret = stm32l4_lsm6dsl_initialize("/dev/lsm6dsl0");
+  ret = stm32_lsm6dsl_initialize("/dev/lsm6dsl0");
   if (ret < 0)
     {
       serr("ERROR: Failed to initialize LSM6DSL driver: %d\n", ret);
@@ -400,7 +320,7 @@ int stm32_bringup(void)
 #endif
 
 #ifdef CONFIG_SENSORS_LSM303AGR
-  ret = stm32l4_lsm303agr_initialize("/dev/lsm303mag0");
+  ret = stm32_lsm303agr_initialize("/dev/lsm303mag0");
   if (ret < 0)
     {
       serr("ERROR: Failed to initialize LSM303AGR driver: %d\n", ret);
@@ -408,7 +328,7 @@ int stm32_bringup(void)
 #endif
 
 #ifdef CONFIG_DEV_GPIO
-  ret = stm32l4_gpio_initialize();
+  ret = stm32_gpio_initialize();
   if (ret < 0)
     {
       syslog(LOG_ERR, "Failed to initialize GPIO Driver: %d\n", ret);
@@ -419,10 +339,10 @@ int stm32_bringup(void)
 #ifdef CONFIG_WL_CC1101
   /* Initialize and register the cc1101 radio */
 
-  ret = stm32l4_cc1101_initialize();
+  ret = stm32_cc1101_initialize();
   if (ret < 0)
     {
-      syslog(LOG_ERR, "ERROR: stm32l4_cc1101_initialize failed: %d\n",
+      syslog(LOG_ERR, "ERROR: stm32_cc1101_initialize failed: %d\n",
              ret);
       return ret;
     }

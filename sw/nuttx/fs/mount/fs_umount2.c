@@ -32,6 +32,7 @@
 #include <assert.h>
 
 #include <nuttx/fs/fs.h>
+#include <nuttx/sched.h>
 
 #include "inode/inode.h"
 #include "vfs/vfs.h"
@@ -62,6 +63,11 @@ int nx_umount2(FAR const char *target, unsigned int flags)
   struct inode_search_s desc;
   int ret;
 
+  if (!nxsched_capable(PR_CAP_RAWIO))
+    {
+      return -EPERM;
+    }
+
   /* Verify required pointer arguments */
 
   if (!target)
@@ -72,9 +78,13 @@ int nx_umount2(FAR const char *target, unsigned int flags)
 
   /* Find the mountpt */
 
-  SETUP_SEARCH(&desc, target, false);
+  ret = inode_search_setup(&desc, target, false);
+  if (ret < 0)
+    {
+      return ret;
+    }
 
-  ret = inode_find(&desc);
+  ret = inode_find(&desc, &mountpt_inode);
   if (ret < 0)
     {
       goto errout_with_search;
@@ -82,12 +92,14 @@ int nx_umount2(FAR const char *target, unsigned int flags)
 
   /* Get the search results */
 
-  mountpt_inode = desc.node;
   DEBUGASSERT(mountpt_inode != NULL);
 
-  /* Verify that the inode is a mountpoint */
+  /* Verify that the inode is a mountpoint and that the path names the
+   * mountpoint itself, not a file or directory in the mounted volume.
+   */
 
-  if (!INODE_IS_MOUNTPT(mountpt_inode))
+  if (!INODE_IS_MOUNTPT(mountpt_inode) ||
+      (desc.relpath != NULL && *desc.relpath != '\0'))
     {
       ret = -EINVAL;
       goto errout_with_mountpt;
@@ -110,9 +122,18 @@ int nx_umount2(FAR const char *target, unsigned int flags)
    * performed, or a negated error code on a failure.
    */
 
-  /* Hold the semaphore through the unbind logic */
+  /* Hold the inode tree lock across permission checks and unbind,
+   * matching mount()'s check-under-lock pattern.
+   */
 
   inode_lock();
+
+  ret = inode_checkpathperm(mountpt_inode, W_OK | X_OK, INODE_CHECK_LOCKED);
+  if (ret < 0)
+    {
+      goto errout_with_lock;
+    }
+
   ret = mountpt_inode->u.i_mops->unbind(mountpt_inode->i_private,
                                        &blkdrvr_inode, flags);
   if (ret < 0)
@@ -131,7 +152,7 @@ int nx_umount2(FAR const char *target, unsigned int flags)
    * pseudo-file inode.
    */
 
-  mountpt_inode->i_flags  &= ~FSNODEFLAG_TYPE_MASK;
+  mountpt_inode->i_flags  &= ~(FSNODEFLAG_TYPE_MASK | FSNODEFLAG_NOEXEC);
   mountpt_inode->i_private = NULL;
   mountpt_inode->u.i_mops  = NULL;
 
@@ -142,7 +163,7 @@ int nx_umount2(FAR const char *target, unsigned int flags)
     {
       /* Just decrement the reference count (without deleting it) */
 
-      atomic_fetch_sub(&mountpt_inode->i_crefs, 1);
+      atomic_sub(&mountpt_inode->i_crefs, 1);
       inode_unlock();
     }
   else
@@ -180,7 +201,7 @@ int nx_umount2(FAR const char *target, unsigned int flags)
       inode_release(blkdrvr_inode);
     }
 
-  RELEASE_SEARCH(&desc);
+  inode_search_release(&desc);
 #ifdef CONFIG_FS_NOTIFY
   notify_unmount(target);
 #endif
@@ -199,7 +220,7 @@ errout_with_mountpt:
     }
 
 errout_with_search:
-  RELEASE_SEARCH(&desc);
+  inode_search_release(&desc);
 
 errout:
   return ret;

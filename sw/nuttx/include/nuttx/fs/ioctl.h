@@ -29,7 +29,7 @@
 
 #include <nuttx/config.h>
 
-#include <stdbool.h>
+#include <stdint.h>
 #include <sys/types.h>
 
 /****************************************************************************
@@ -113,7 +113,13 @@
 #define _1WIREBASE      (0x4500) /* 1WIRE ioctl commands */
 #define _EEPIOCBASE     (0x4600) /* EEPROM driver ioctl commands */
 #define _PTPBASE        (0x4700) /* PTP ioctl commands */
+#define _DSHOTIOCBASE   (0x4800) /* Dshot device ioctl commands */
+#define _PULSECOUNTBASE (0x4900) /* Pulse count driver ioctl commands */
+#define _NPZEROIOCBASE  (0x4a00) /* nPZero power-saving IC ioctl commands */
+#define _RPTUNBASE      (0x5000) /* Remote processor tunneling ioctl commands */
+#define _VIRTIOBASE     (0x5100) /* VirtIO ioctl commands */
 #define _WLIOCBASE      (0x8b00) /* Wireless modules ioctl network commands */
+#define _DMABUFBASE     (0x8d00) /* DMA-Buf modules ioctl commands */
 
 /* boardctl() commands share the same number space */
 
@@ -247,6 +253,37 @@
                                            */
 #define FIOGCLEX            _FIOC(0x0018) /* IN:  FAR int *
                                            * OUT: None
+                                           */
+
+/* XIPFS specific commands.  See include/nuttx/fs/xipfs.h for the argument
+ * structures.
+ */
+
+#define XIPFSIOC_DEFRAG     _FIOC(0x0019) /* IN:  FAR struct
+                                           *      xipfs_defrag_arg_s *
+                                           * OUT: Defragmentation result
+                                           */
+#define XIPFSIOC_LISTPINNED _FIOC(0x001a) /* IN:  FAR struct
+                                           *      xipfs_pinned_arg_s *
+                                           * OUT: Extents holding XIP pins
+                                           */
+#define XIPFSIOC_EXTENTINFO _FIOC(0x001b) /* IN:  FAR struct
+                                           *      xipfs_extent_info_s *
+                                           * OUT: Physical extent placement
+                                           */
+
+/* IN:  FAR struct xipfs_fault_s * (op countdown and tear mode)
+ * OUT: None
+ */
+
+#define XIPFSIOC_FAULTINJECT _FIOC(0x001c)
+
+#define XIPFSIOC_PIN        _FIOC(0x001d) /* IN:  FAR uintptr_t *
+                                           * OUT: Flash address; pins the
+                                           *      extent in place
+                                           */
+#define XIPFSIOC_UNPIN      _FIOC(0x001e) /* IN:  None
+                                           * OUT: Releases one pin
                                            */
 
 /* NuttX character driver ioctl definitions *********************************/
@@ -525,6 +562,12 @@
 #define PIPEIOC_GETSIZE     _PIPEIOC(0x0006)  /* Pipe get size interface
                                                * IN: None
                                                * OUT: int */
+
+#define PIPEIOC_ATOMICWRITE _PIPEIOC(0x0007)  /* Set atomic writev mode
+                                               * IN: unsigned long (0 to
+                                               *     disable, non-zero to
+                                               *     enable)
+                                               * OUT: None */
 
 /* RTC driver ioctl definitions *********************************************/
 
@@ -807,15 +850,53 @@
 #define _PTPIOCVALID(c)       (_IOC_TYPE(c)==_PTPBASE)
 #define _PTPIOC(nr)           _IOC(_PTPBASE,nr)
 
+/* DSHOT ioctl definitions (see nuttx/timers/dshot.h) ***********************/
+
+/* see nuttx/include/timers/dshot.h */
+
+#define _DSHOTIOCVALID(c)   (_IOC_TYPE(c)==_DSHOTIOCBASE)
+#define _DSHOTIOC(nr)       _IOC(_DSHOTIOCBASE,nr)
+
+/* Pulse count driver ioctl definitions *************************************/
+
+#define _PULSECOUNTIOCVALID(c) (_IOC_TYPE(c)==_PULSECOUNTBASE)
+#define _PULSECOUNTIOC(nr)     _IOC(_PULSECOUNTBASE,nr)
+
+/* nPZero power-saving IC driver ioctl definitions **************************/
+
+/* see include/nuttx/power/npzero.h */
+
+#define _NPZEROIOCVALID(c)     (_IOC_TYPE(c)==_NPZEROIOCBASE)
+#define _NPZEROIOC(nr)         _IOC(_NPZEROIOCBASE,nr)
+
+/* Rptun drivers ************************************************************/
+
+#define _RPTUNIOCVALID(c)     (_IOC_TYPE(c)==_RPTUNBASE)
+#define _RPTUNIOC(nr)         _IOC(_RPTUNBASE,nr)
+
+/* VirtIO driver ioctl definitions ******************************************/
+
+/* see nuttx/include/nuttx/virtio/virtio.h */
+
+#define _VIRTIOIOCVALID(c)    (_IOC_TYPE(c)==_VIRTIOBASE)
+#define _VIRTIOIOC(nr)        _IOC(_VIRTIOBASE,nr)
+
+/* DMA-Buf driver ioctl definitions *****************************************/
+
+/* see nuttx/include/nuttx/dma-buf.h */
+
+#define _DMABUFIOCVALID(c)    (_IOC_TYPE(c)==_DMABUFBASE)
+#define _DMABUFIOC(nr)        _IOC(_DMABUFBASE,nr)
+
 /****************************************************************************
  * Public Type Definitions
  ****************************************************************************/
 
 struct geometry
 {
-  bool      geo_available;    /* true: The device is available */
-  bool      geo_mediachanged; /* true: The media has changed since last query */
-  bool      geo_writeenabled; /* true: It is okay to write to this device */
+  uint8_t   geo_available;    /* true: The device is available */
+  uint8_t   geo_mediachanged; /* true: The media has changed since last query */
+  uint8_t   geo_writeenabled; /* true: It is okay to write to this device */
   blkcnt_t  geo_nsectors;     /* Number of sectors on the device */
   blksize_t geo_sectorsize;   /* Size of one sector */
 
@@ -850,18 +931,14 @@ struct pipe_peek_s
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
  * Public Function Prototypes
  ****************************************************************************/
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

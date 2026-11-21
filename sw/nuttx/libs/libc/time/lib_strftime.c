@@ -29,7 +29,7 @@
 
 #include <stdbool.h>
 #include <stdio.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/clock.h>
 
@@ -62,11 +62,13 @@ static const char * const g_abbrev_wdayname[7] =
   "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"
 };
 
+#ifdef CONFIG_LIBC_STRFTIME_C_STANDARD_FORMATS
 static const char * const g_wdayname[7] =
 {
   "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
   "Saturday"
 };
+#endif
 
 static const char * const g_abbrev_monthname[12] =
 {
@@ -74,11 +76,13 @@ static const char * const g_abbrev_monthname[12] =
   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
 };
 
+#ifdef CONFIG_LIBC_STRFTIME_C_STANDARD_FORMATS
 static const char * const g_monthname[12] =
 {
   "January", "February", "March",     "April",   "May",      "June",
   "July",    "August",   "September", "October", "November", "December"
 };
+#endif
 
 /****************************************************************************
  * Private Functions
@@ -97,10 +101,12 @@ static const char * const g_monthname[12] =
  *  true if current is leap year, false is not a leap year
  */
 
+#ifdef CONFIG_LIBC_STRFTIME_POSIX_FORMATS
 static bool is_leap(int year)
 {
   return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
 }
+#endif
 
 /****************************************************************************
  * Name: get_week_num
@@ -115,6 +121,7 @@ static bool is_leap(int year)
  *  the week number in a year
  */
 
+#ifdef CONFIG_LIBC_STRFTIME_POSIX_FORMATS
 static int get_week_num(FAR const struct tm *time)
 {
   /* calculate the total week number in a year */
@@ -141,6 +148,7 @@ static int get_week_num(FAR const struct tm *time)
 
       int dec31 = (time->tm_wday + DAYSPERWEEK - time->tm_yday - 1)
                       % DAYSPERWEEK;
+
       if (dec31 == TM_THURSDAY ||
           (dec31 == TM_FRIDAY && is_leap(time->tm_year % 400 - 1)))
         {
@@ -154,6 +162,7 @@ static int get_week_num(FAR const struct tm *time)
        */
 
       int jan1 = (time->tm_wday + 371 - time->tm_yday) % DAYSPERWEEK;
+
       if (jan1 != TM_THURSDAY &&
             (jan1 != TM_WEDNESDAY || !is_leap(time->tm_year)))
         {
@@ -163,6 +172,7 @@ static int get_week_num(FAR const struct tm *time)
 
   return week;
 }
+#endif
 
 /****************************************************************************
  * Name: get_week_year
@@ -177,10 +187,12 @@ static int get_week_num(FAR const struct tm *time)
  *  the year that calculated based on week number
  */
 
+#ifdef CONFIG_LIBC_STRFTIME_POSIX_FORMATS
 static int get_week_year(FAR const struct tm *time)
 {
   int week_num = get_week_num(time);
   int week_year = time->tm_year + TM_YEAR_BASE;
+
   if (time->tm_yday < 3 && week_num != 1)
     {
       week_year--;
@@ -192,6 +204,7 @@ static int get_week_year(FAR const struct tm *time)
 
   return week_year;
 }
+#endif
 
 /****************************************************************************
  * Public Functions
@@ -257,7 +270,8 @@ static int get_week_year(FAR const struct tm *time)
  *   %X     The locale's appropriate time representation, but without date.
  *   %y     The year as a decimal number without a century (range 00 to 99).
  *   %Y     The year as a decimal number including the century.
- *   %z     The timezone name or abbreviation, or by no bytes if no timezone
+ *   %z     The offset from UTC as +hhmm or -hhmm.
+ *   %Z     The timezone name or abbreviation, or by no bytes if no timezone
  *          information exists.
  *   %%     A literal '%' character.
  *
@@ -275,7 +289,10 @@ size_t strftime(FAR char *s, size_t max, FAR const char *format,
   FAR const char *str;
   FAR char       *dest   = s;
   int             chleft = max;
+#if defined(CONFIG_LIBC_STRFTIME_C_STANDARD_FORMATS) || \
+    defined(CONFIG_LIBC_STRFTIME_POSIX_FORMATS)
   int             value;
+#endif
   int             len;
 
   while (*format && chleft > 0)
@@ -284,449 +301,478 @@ size_t strftime(FAR char *s, size_t max, FAR const char *format,
 
       if (*format != '%')
         {
-           *dest++ = *format++;
-           chleft--;
-           continue;
+          *dest++ = *format++;
+          chleft--;
+          continue;
         }
 
       /* Handle the format character */
 
-       format++;
-       len   = 0;
+      format++;
+      len   = 0;
 
 process_next:
-       switch (*format++)
-         {
-           /* %a: A three-letter abbreviation for the day of the week. */
+      switch (*format++)
+        {
+          /* Always-enabled conversion specifiers. */
 
-           case 'a':
-             {
-               if (tm->tm_wday < 7)
-                 {
-                   str = g_abbrev_wdayname[tm->tm_wday];
-                   len = snprintf(dest, chleft, "%s", str);
-                 }
-             }
-             break;
+          /* %a: A three-letter abbreviation for the day of the week. */
 
-           /* %A: The full name for the day of the week. */
+          case 'a':
+            {
+              if (tm->tm_wday < 7)
+                {
+                  str = g_abbrev_wdayname[tm->tm_wday];
+                  len = snprintf(dest, chleft, "%s", str);
+                }
+            }
+            break;
 
-           case 'A':
-             {
-               if (tm->tm_wday < 7)
-                 {
-                   str = g_wdayname[tm->tm_wday];
-                   len = snprintf(dest, chleft, "%s", str);
-                 }
-             }
-             break;
+          /* %h: Equivalent to %b */
 
-           /* %h: Equivalent to %b */
+          case 'h':
 
-           case 'h':
+          /* %b: The abbreviated month name according to the current
+           * locale.
+           */
 
-           /* %b: The abbreviated month name according to the current
-            * locale.
-            */
+          case 'b':
+            {
+              if (tm->tm_mon < 12)
+                {
+                  str = g_abbrev_monthname[tm->tm_mon];
+                  len = snprintf(dest, chleft, "%s", str);
+                }
+            }
+            break;
 
-           case 'b':
-             {
-               if (tm->tm_mon < 12)
-                 {
-                   str = g_abbrev_monthname[tm->tm_mon];
-                   len = snprintf(dest, chleft, "%s", str);
-                 }
-             }
-             break;
+          /* %d: The day of the month as a decimal number
+           * (range 01 to 31).
+           */
 
-           /* %B: The full month name according to the current locale. */
+          case 'd':
+            {
+              len = snprintf(dest, chleft, "%02d", tm->tm_mday);
+            }
+            break;
 
-           case 'B':
-             {
-               if (tm->tm_mon < 12)
-                 {
-                   str = g_monthname[tm->tm_mon];
-                   len = snprintf(dest, chleft, "%s", str);
-                 }
-             }
-             break;
+          /* The 'E' or 'O' are modifier characters to indicate that an
+           * alternative format or specification should be used rather than
+           * the one normally used by unmodified conversion specifier.
+           * the following are the supported format:
+           * %Ec %EC %Ex %EX %Ey %EY
+           * %Od %oe %OH %OI %Om %OM
+           * %OS %Ou %OU %OV %Ow %OW %Oy
+           * If the alternative format or specification does not exist for
+           * current locale, then the behavior shall be same as the
+           * unmodified conversion specification, i.e the %Ec is same as %c
+           */
 
-           /* %C: The century number (year/100) as a 2-digit integer. */
+          case 'E':
+          case 'O':
+            {
+              goto process_next;
+            }
 
-           case 'C':
-             {
-               len = snprintf(dest, chleft, "%02d", tm->tm_year / 100);
-             }
-             break;
+          /* %H: The hour as a decimal number using a 24-hour clock
+           * (range 00  to 23).
+           */
 
-           /* %d: The day of the month as a decimal number
-            * (range 01 to 31).
-            */
+          case 'H':
+            {
+              len = snprintf(dest, chleft, "%02d", tm->tm_hour);
+            }
+            break;
 
-           case 'd':
-             {
-               len = snprintf(dest, chleft, "%02d", tm->tm_mday);
-             }
-             break;
+          /* %m: The month as a decimal number (range 01 to 12). */
 
-           /* The 'E' or 'O' are modifier characters to indicate that an
-            * alternative format or specification should be used rather than
-            * the one normally used by unmodified conversion specifier.
-            * the following are the supported format:
-            * %Ec %EC %Ex %EX %Ey %EY
-            * %Od %oe %OH %OI %Om %OM
-            * %OS %Ou %OU %OV %Ow %OW %Oy
-            * If the alternative format or specification does not exist for
-            * current locale, then the behavior shall be same as the
-            * unmodified conversion specification, i.e the %Ec is same as %c
-            */
+          case 'm':
+            {
+              len = snprintf(dest, chleft, "%02d", tm->tm_mon + 1);
+            }
+            break;
 
-           case 'E':
-           case 'O':
-             {
-               goto process_next;
-             }
+          /* %M: The minute as a decimal number (range 00 to 59). */
 
-           /* %e: Like %d, the day of the month as a decimal number, but
-            * a leading zero is replaced by a space.
-            */
+          case 'M':
+            {
+              len = snprintf(dest, chleft, "%02d", tm->tm_min);
+            }
+            break;
 
-           case 'e':
-             {
-               len = snprintf(dest, chleft, "%2d", tm->tm_mday);
-             }
-             break;
+          /* %S: The second as a decimal number (range 00 to 60).
+           * (The range is up to 60 to allow for occasional leap seconds.)
+           */
 
-            /* %F: ISO 8601 date format: "%Y-%m-%d" */
+          case 'S':
+            {
+              len = snprintf(dest, chleft, "%02d", tm->tm_sec);
+            }
+            break;
 
-            case 'F':
-              {
-                len = snprintf(dest, chleft, "%04d-%02d-%02d",
-                              tm->tm_year + TM_YEAR_BASE, tm->tm_mon + 1,
-                              tm->tm_mday);
-              }
-              break;
+          /* %Y: The year as a decimal number including the century. */
 
-            /* %g: 2-digit year version of %G, (00-99) */
+          case 'Y':
+            {
+              len = snprintf(dest, chleft, "%04d",
+                             tm->tm_year + TM_YEAR_BASE);
+            }
+            break;
 
-            case 'g':
-              {
-                value = get_week_year(tm) % 100;
-                len = snprintf(dest, chleft, "%02d", value);
-              }
-              break;
+          /* %%:  A literal '%' character. */
 
-            /* %G: ISO 8601 week based year */
+          case '%':
+            {
+              *dest = '%';
+              len   = 1;
+            }
+            break;
 
-            case 'G':
-              {
-                len = snprintf(dest, chleft, "%04d", get_week_year(tm));
-              }
-              break;
+#ifdef CONFIG_LIBC_STRFTIME_C_STANDARD_FORMATS
+          /* ISO C conversion specifiers. */
 
-           /* %H: The hour as a decimal number using a 24-hour clock
-            * (range 00  to 23).
-            */
+          /* %A: The full name for the day of the week. */
 
-           case 'H':
-             {
-               len = snprintf(dest, chleft, "%02d", tm->tm_hour);
-             }
-             break;
+          case 'A':
+            {
+              if (tm->tm_wday < 7)
+                {
+                  str = g_wdayname[tm->tm_wday];
+                  len = snprintf(dest, chleft, "%s", str);
+                }
+            }
+            break;
 
-           /* %I: The  hour as a decimal number using a 12-hour clock
-            * (range 01 to 12).
-            */
+          /* %B: The full month name according to the current locale. */
 
-           case 'I':
-             {
-               len = snprintf(dest, chleft, "%02d", (tm->tm_hour % 12) != 0 ?
-                                                    (tm->tm_hour % 12) : 12);
-             }
-             break;
+          case 'B':
+            {
+              if (tm->tm_mon < 12)
+                {
+                  str = g_monthname[tm->tm_mon];
+                  len = snprintf(dest, chleft, "%s", str);
+                }
+            }
+            break;
 
-           /* %j: The day of the year as a decimal number
-            * (range 001 to 366).
-            */
+          /* %I: The hour as a decimal number using a 12-hour clock
+           * (range 01 to 12).
+           */
 
-           case 'j':
-             {
-               if (tm->tm_mon < 12)
-                 {
-                   value = clock_daysbeforemonth(tm->tm_mon,
-                           clock_isleapyear(tm->tm_year)) + tm->tm_mday;
-                   len   = snprintf(dest, chleft, "%03d", value);
-                 }
-             }
-             break;
-
-           /* %k: The hour (24-hour clock) as a decimal number
-            * (range  0  to  23);
-            * single digits are preceded by a blank.
-            */
-
-           case 'k':
-             {
-               len = snprintf(dest, chleft, "%2d", tm->tm_hour);
-             }
-             break;
-
-           /* %l: The  hour  (12-hour  clock) as a decimal number
-            * (range 1 to 12);
-            * single digits are preceded by a blank.
-            */
-
-           case 'l':
-             {
-               len = snprintf(dest, chleft, "%2d", (tm->tm_hour % 12) != 0 ?
+          case 'I':
+            {
+              len = snprintf(dest, chleft, "%02d", (tm->tm_hour % 12) != 0 ?
                                                    (tm->tm_hour % 12) : 12);
-             }
-             break;
+            }
+            break;
 
-           /* %m: The month as a decimal number (range 01 to 12). */
+          /* %j: The day of the year as a decimal number
+           * (range 001 to 366).
+           */
 
-           case 'm':
-             {
-               len = snprintf(dest, chleft, "%02d", tm->tm_mon + 1);
-             }
-             break;
+          case 'j':
+            {
+              if (tm->tm_mon < 12)
+                {
+                  value = clock_daysbeforemonth(tm->tm_mon,
+                          clock_isleapyear(tm->tm_year)) + tm->tm_mday;
+                  len   = snprintf(dest, chleft, "%03d", value);
+                }
+            }
+            break;
 
-           /* %M: The minute as a decimal number (range 00 to 59). */
+          /* %p: Either "AM" or "PM" according to the given time value. */
 
-           case 'M':
-             {
-               len = snprintf(dest, chleft, "%02d", tm->tm_min);
-             }
-             break;
+          case 'p':
+            {
+              if (tm->tm_hour >= 12)
+                {
+                  str = "PM";
+                }
+              else
+                {
+                  str = "AM";
+                }
 
-           /* %n: A newline character. */
+              len = snprintf(dest, chleft, "%s", str);
+            }
+            break;
 
-           case 'n':
-             {
-               *dest = '\n';
-               len   = 1;
-             }
-             break;
+          /* %U: Week number of the current year as a decimal number,
+           * (00-53). Starting with the first Sunday as the first day
+           * of week 01.
+           */
 
-           /* %p: Either "AM" or "PM" according to the given time  value. */
+          case 'U':
+            {
+              value = (tm->tm_yday + DAYSPERWEEK - tm->tm_wday)
+                                 / DAYSPERWEEK;
+              len = snprintf(dest, chleft, "%02d", value);
+            }
+            break;
 
-           case 'p':
-             {
-               if (tm->tm_hour >= 12)
-                 {
-                   str = "PM";
-                 }
-               else
-                 {
-                   str = "AM";
-                 }
+          /* %w: The weekday as a decimal number (range 0 to 6). */
 
-               len = snprintf(dest, chleft, "%s", str);
-             }
-             break;
+          case 'w':
+            {
+              len = snprintf(dest, chleft, "%d", tm->tm_wday);
+            }
+            break;
 
-           /* %P: Like %p but in lowercase: "am" or "pm" */
+          /* %W: Week number of the current year as a decimal number,
+           * (00-53). Starting with the first Monday as the first day
+           * of week 01.
+           */
 
-           case 'P':
-             {
-               if (tm->tm_hour >= 12)
-                 {
-                   str = "pm";
-                 }
-               else
-                 {
-                   str = "am";
-                 }
+          case 'W':
+            {
+              value = (tm->tm_yday + DAYSPERWEEK -
+                                (tm->tm_wday + 6) % DAYSPERWEEK)
+                                 / DAYSPERWEEK;
+              len = snprintf(dest, chleft, "%02d", value);
+            }
+            break;
 
-               len = snprintf(dest, chleft, "%s", str);
-             }
-             break;
+          /* %x Locale date without time */
 
-           /* %r: 12-hour clock time */
+          case 'x':
+            {
+              len = snprintf(dest, chleft, "%02d/%02d/%04d",
+                             tm->tm_mon, tm->tm_mday,
+                             tm->tm_year + TM_YEAR_BASE);
+            }
+            break;
 
-           case 'r':
-             {
-               if (tm->tm_hour >= 12)
-                 {
-                   str = "pm";
-                 }
-               else
-                 {
-                   str = "am";
-                 }
+          /* %X: Locale time without date */
 
-               value = tm->tm_hour == 12 ?
-                          tm->tm_hour == 12 :
-                          tm->tm_hour % (HOURSPERDAY / 2);
+          case 'X':
+            {
+              len = snprintf(dest, chleft, "%02d:%02d:%02d",
+                             tm->tm_hour, tm->tm_min, tm->tm_sec);
+            }
+            break;
 
-               len = snprintf(dest, chleft, "%02d:%02d:%02d %s",
-                              value, tm->tm_min, tm->tm_sec, str);
-             }
-             break;
+          /* %y: The year as a decimal number without a century
+           * (range 00 to 99).
+           */
 
-            /* %R: Shortcut for %H:%M. */
+          case 'y':
+            {
+              len = snprintf(dest, chleft, "%02d", tm->tm_year % 100);
+            }
+            break;
 
-           case 'R':
-             {
-               len = snprintf(dest, chleft, "%02d:%02d",
-                              tm->tm_hour, tm->tm_min);
-             }
-             break;
+          /* %Z: The time zone abbreviation, or no characters if there is
+           * none.
+           */
 
-           /* %s: The number of seconds since the Epoch, that is,
-            * since 1970-01-01 00:00:00 UTC.
-            * Hmmm... mktime argume is not 'const'.
-            */
+          case 'Z':
+            {
+              if (tm->tm_zone != NULL)
+                {
+                  len = snprintf(dest, chleft, "%s", tm->tm_zone);
+                }
+            }
+            break;
+#endif
 
-           case 's':
-             {
-               struct tm tmp = *tm;
-               len = snprintf(dest, chleft, "%ju", (uintmax_t)mktime(&tmp));
-             }
-             break;
+#ifdef CONFIG_LIBC_STRFTIME_POSIX_FORMATS
+          /* POSIX conversion specifiers beyond ISO C. */
 
-           /* %S: The second as a decimal number (range 00 to 60).
-            * (The range is up to 60 to allow for occasional leap seconds.)
-            */
+          /* %C: The century number (year/100) as a 2-digit integer. */
 
-           case 'S':
-             {
-               len = snprintf(dest, chleft, "%02d", tm->tm_sec);
-             }
-             break;
+          case 'C':
+            {
+              len = snprintf(dest, chleft, "%02d", tm->tm_year / 100);
+            }
+            break;
 
-           /* %t: A tab character. */
+          /* %e: Like %d, the day of the month as a decimal number, but
+           * a leading zero is replaced by a space.
+           */
 
-           case 't':
-             {
-               *dest = '\t';
-               len   = 1;
-             }
-             break;
+          case 'e':
+            {
+              len = snprintf(dest, chleft, "%2d", tm->tm_mday);
+            }
+            break;
 
-           /* %T: Shortcut for %H:%M:%S. */
+          /* %F: ISO 8601 date format: "%Y-%m-%d" */
 
-           case 'T':
-             {
-               len = snprintf(dest, chleft, "%02d:%02d:%02d",
-                              tm->tm_hour, tm->tm_min, tm->tm_sec);
-             }
-             break;
+          case 'F':
+            {
+              len = snprintf(dest, chleft, "%04d-%02d-%02d",
+                             tm->tm_year + TM_YEAR_BASE, tm->tm_mon + 1,
+                             tm->tm_mday);
+            }
+            break;
 
-           /* %u: The day of the week as a decimal, (1-7). Monday being 1,
-            * Sunday being 0.
-            */
+          /* %g: 2-digit year version of %G, (00-99) */
 
-           case 'u':
-             {
-               value = tm->tm_wday == 0 ? 7 : tm->tm_wday;
-               len = snprintf(dest, chleft, "%d", value);
-             }
-             break;
+          case 'g':
+            {
+              value = get_week_year(tm) % 100;
+              len = snprintf(dest, chleft, "%02d", value);
+            }
+            break;
 
-           /* %U: week number of the current year as a decimal number,
-            * (00-53). Starting with the first Sunday as the first day
-            * of week 01.
-            */
+          /* %G: ISO 8601 week based year */
 
-           case 'U':
-             {
-               value = (tm->tm_yday + DAYSPERWEEK - tm->tm_wday)
-                                  / DAYSPERWEEK;
-               len = snprintf(dest, chleft, "%02d", value);
-             }
-             break;
+          case 'G':
+            {
+              len = snprintf(dest, chleft, "%04d", get_week_year(tm));
+            }
+            break;
 
-           /* %V: ISO 8601 week number */
+          /* %n: A newline character. */
 
-           case 'V':
-             {
-               value = get_week_num(tm);
-               len = snprintf(dest, chleft, "%02d", value);
-             }
-             break;
+          case 'n':
+            {
+              *dest = '\n';
+              len   = 1;
+            }
+            break;
 
-           /* %w: The weekday as a decimal number (range 0 to 6). */
+          /* %r: 12-hour clock time */
 
-           case 'w':
-             {
-               len = snprintf(dest, chleft, "%d", tm->tm_wday);
-             }
-             break;
+          case 'r':
+            {
+              if (tm->tm_hour >= 12)
+                {
+                  str = "pm";
+                }
+              else
+                {
+                  str = "am";
+                }
 
-           /* %W: Week number of the current year as a decimal number,
-            * (00-53). Starting with the first Monday as the first day
-            * of week 01.
-            */
+              value = tm->tm_hour == 12 ?
+                         tm->tm_hour == 12 :
+                         tm->tm_hour % (HOURSPERDAY / 2);
 
-           case 'W':
-             {
-               value = (tm->tm_yday + DAYSPERWEEK -
-                                 (tm->tm_wday + 6) % DAYSPERWEEK)
-                                  / DAYSPERWEEK;
-               len = snprintf(dest, chleft, "%02d", value);
-             }
-             break;
+              len = snprintf(dest, chleft, "%02d:%02d:%02d %s",
+                             value, tm->tm_min, tm->tm_sec, str);
+            }
+            break;
 
-           /* %x Locale date without time */
+          /* %R: Shortcut for %H:%M. */
 
-           case 'x':
-             {
-                len = snprintf(dest, chleft, "%02d/%02d/%04d",
-                              tm->tm_mon, tm->tm_mday,
-                              tm->tm_year + TM_YEAR_BASE);
-             }
-             break;
+          case 'R':
+            {
+              len = snprintf(dest, chleft, "%02d:%02d",
+                             tm->tm_hour, tm->tm_min);
+            }
+            break;
 
-           /* %X: Locale time without date */
+          /* %t: A tab character. */
 
-           case 'X':
-             {
-               len = snprintf(dest, chleft, "%02d:%02d:%02d",
-                              tm->tm_hour, tm->tm_min, tm->tm_sec);
-             }
-             break;
+          case 't':
+            {
+              *dest = '\t';
+              len   = 1;
+            }
+            break;
 
-           /* %y: The year as a decimal number without a century
-            * (range 00 to 99).
-            */
+          /* %T: Shortcut for %H:%M:%S. */
 
-           case 'y':
-             {
-               len = snprintf(dest, chleft, "%02d", tm->tm_year % 100);
-             }
-             break;
+          case 'T':
+            {
+              len = snprintf(dest, chleft, "%02d:%02d:%02d",
+                             tm->tm_hour, tm->tm_min, tm->tm_sec);
+            }
+            break;
 
-           /* %Y: The year as a decimal number including the century. */
+          /* %u: The day of the week as a decimal, (1-7). Monday being 1,
+           * Sunday being 0.
+           */
 
-           case 'Y':
-             {
-               len = snprintf(dest, chleft, "%04d",
-                              tm->tm_year + TM_YEAR_BASE);
-             }
-             break;
+          case 'u':
+            {
+              value = tm->tm_wday == 0 ? 7 : tm->tm_wday;
+              len = snprintf(dest, chleft, "%d", value);
+            }
+            break;
 
-            /* %z: Numeric timezone as hour and minute offset from UTC
-             * "+hhmm" or "-hhmm"
-             */
+          /* %V: ISO 8601 week number */
 
-            case 'z':
-              {
-                int hour = tm->tm_gmtoff / 3600;
-                int min = tm->tm_gmtoff % 3600 / 60;
-                int utc_val = hour  * 100 + min;
-                len = snprintf(dest, chleft, "+%04d", utc_val);
-              }
-              break;
+          case 'V':
+            {
+              value = get_week_num(tm);
+              len = snprintf(dest, chleft, "%02d", value);
+            }
+            break;
 
-           /* %%:  A literal '%' character. */
+          /* %z: Numeric timezone as hour and minute offset from UTC
+           * "+hhmm" or "-hhmm"
+           */
 
-           case '%':
-             {
-               *dest = '%';
-               len   = 1;
-             }
-             break;
+          case 'z':
+            {
+              long off = tm->tm_gmtoff < 0 ? -tm->tm_gmtoff : tm->tm_gmtoff;
+
+              len = snprintf(dest, chleft, "%c%02ld%02ld",
+                             tm->tm_gmtoff < 0 ? '-' : '+',
+                             off / 3600, off % 3600 / 60);
+            }
+            break;
+#endif
+
+#ifdef CONFIG_LIBC_STRFTIME_NONSTANDARD_FORMATS
+          /* Non-standard conversion specifiers. */
+
+          /* %k: The hour (24-hour clock) as a decimal number
+           * (range  0  to  23);
+           * single digits are preceded by a blank.
+           */
+
+          case 'k':
+            {
+              len = snprintf(dest, chleft, "%2d", tm->tm_hour);
+            }
+            break;
+
+          /* %l: The hour (12-hour clock) as a decimal number
+           * (range 1 to 12);
+           * single digits are preceded by a blank.
+           */
+
+          case 'l':
+            {
+              len = snprintf(dest, chleft, "%2d", (tm->tm_hour % 12) != 0 ?
+                                                  (tm->tm_hour % 12) : 12);
+            }
+            break;
+
+          /* %P: Like %p but in lowercase: "am" or "pm" */
+
+          case 'P':
+            {
+              if (tm->tm_hour >= 12)
+                {
+                  str = "pm";
+                }
+              else
+                {
+                  str = "am";
+                }
+
+              len = snprintf(dest, chleft, "%s", str);
+            }
+            break;
+
+          /* %s: The number of seconds since the Epoch, that is,
+           * since 1970-01-01 00:00:00 UTC.
+           * Hmmm... mktime argume is not 'const'.
+           */
+
+          case 's':
+            {
+              struct tm tmp = *tm;
+
+              len = snprintf(dest, chleft, "%ju", (uintmax_t)mktime(&tmp));
+            }
+            break;
+#endif
         }
 
       /* Update counts and pointers */

@@ -7,7 +7,7 @@ menu "Thread Local Storage (TLS)"
 
 config TLS_ALIGNED
 	bool "Require stack alignment"
-	default BUILD_KERNEL
+	default BUILD_KERNEL || BUILD_PROTECTED
 	---help---
 		Aligned TLS works by fetching thread information from the beginning
 		of the stack memory allocation.  In order to do this, the memory
@@ -40,7 +40,8 @@ config TLS_LOG2_MAXSTACK
 		except that (1) a very large value can cause you to run out of
 		alignable memory (and fail memory allocations), and (2) smaller
 		values will limit the maximum size of the stack (hence the naming
-		of this configuration value).
+		of this configuration value).  A request for a larger stack fails
+		with EINVAL.
 
 config TLS_NELEM
 	int "Number of TLS elements"
@@ -54,6 +55,11 @@ config TLS_NELEM
 
 		NOTE that the special value of CONFIG_TLS_NELEM disables these
 		TLS interfaces.
+
+		This is also PTHREAD_KEYS_MAX, the number of pthread_key_create()
+		keys.  POSIX requires at least 128 (_POSIX_THREAD_KEYS_MAX).  Each
+		element costs one pointer in every thread and one destructor
+		pointer in every task group.
 
 config TLS_TASK_NELEM
 	int "Number of Task Local Storage elements"
@@ -76,5 +82,8 @@ config TLS_NCLEANUP
 		POSIX pthread cancellation.  The number of cleanup stack levels
 		is the maximum number of pthread_cleanup_push() calls that can
 		be made without a corresponding pthread_cleanup_pop() call.
+		With 0, pthread_cleanup_push() and pthread_cleanup_pop() do not
+		exist and a program that calls them does not link.  Each level
+		costs two pointers in every thread.
 
 endmenu # Thread Local Storage (TLS)

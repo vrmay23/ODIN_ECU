@@ -31,6 +31,8 @@
 
 #ifdef CONFIG_DRIVERS_VIRTIO_PCI
 
+#include <stdbool.h>
+
 #include <nuttx/arch.h>
 #include <nuttx/pci/pci.h>
 #include <nuttx/virtio/virtio.h>
@@ -44,20 +46,13 @@
 
 #define VIRTIO_PCI_MSI_NO_VECTOR         0xffff
 
-#define VIRTIO_PCI_INT_CFG               0
-#define VIRTIO_PCI_INT_VQ                1
-#define VIRTIO_PCI_INT_NUM               2
-
 /****************************************************************************
  * Public Data
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -69,8 +64,6 @@ struct virtio_pci_ops_s
 {
   CODE uint16_t (*get_queue_len)(FAR struct virtio_pci_device_s *vpdev,
                                  int idx);
-  CODE int (*config_vector)(FAR struct virtio_pci_device_s *vpdev,
-                            bool enable);
   CODE int (*create_virtqueue)(FAR struct virtio_pci_device_s *vpdev,
                                FAR struct virtqueue *vq);
   CODE void (*delete_virtqueue)(FAR struct virtio_device *vdev, int index);
@@ -86,10 +79,13 @@ struct virtio_pci_device_s
                                                * virtqueue use this io.
                                                */
 #if CONFIG_DRIVERS_VIRTIO_PCI_POLLING_PERIOD <= 0
-  int                                irq[VIRTIO_PCI_INT_NUM];
+  int                                irq;
+  bool                               intx;    /* INTX irq mode */
 #else
   struct wdog_s                      wdog;
 #endif
+
+  FAR void                          *isr;
 
   /* for modern */
 
@@ -125,7 +121,6 @@ void virtio_pci_delete_virtqueues(FAR struct virtio_device *vdev);
 int virtio_pci_modern_probe(FAR struct pci_device_s *dev);
 int virtio_pci_legacy_probe(FAR struct pci_device_s *dev);
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

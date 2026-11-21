@@ -29,10 +29,11 @@
 #include <stdint.h>
 #include <assert.h>
 #include <poll.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/net/net.h>
 #include <nuttx/net/tcp.h>
+#include <nuttx/poll.h>
 #include <nuttx/semaphore.h>
 
 #include "devif/devif.h"
@@ -195,7 +196,7 @@ static uint32_t tcp_poll_eventhandler(FAR struct net_driver_s *dev,
  *
  ****************************************************************************/
 
-int tcp_pollsetup(FAR struct socket *psock, FAR struct pollfd *fds)
+int tcp_pollsetup(FAR struct socket *psock, FAR struct pollfd_s *fds)
 {
   FAR struct tcp_conn_s *conn;
   FAR struct tcp_poll_s *info;
@@ -230,7 +231,8 @@ int tcp_pollsetup(FAR struct socket *psock, FAR struct pollfd *fds)
     {
       if (++info >= &conn->pollinfo[CONFIG_NET_TCP_NPOLLWAITERS])
         {
-          DEBUGPANIC();
+          nwarn("WARNING: more than %d poll waiters\n",
+                CONFIG_NET_TCP_NPOLLWAITERS);
           ret = -ENOMEM;
           goto errout_with_lock;
         }
@@ -415,7 +417,7 @@ errout_with_lock:
  *
  ****************************************************************************/
 
-int tcp_pollteardown(FAR struct socket *psock, FAR struct pollfd *fds)
+int tcp_pollteardown(FAR struct socket *psock, FAR struct pollfd_s *fds)
 {
   FAR struct tcp_conn_s *conn;
   FAR struct tcp_poll_s *info;

@@ -30,8 +30,12 @@
 #include <nuttx/rpmsg/rpmsg.h>
 #include <nuttx/rptun/rptun.h>
 #include <nuttx/streams.h>
+#include <nuttx/virtio/virtio.h>
+#include <nuttx/vhost/vhost.h>
 #include <sys/boardctl.h>
 #include <sys/ioctl.h>
+#include <sys/param.h>
+#include <sys/resource.h>
 #include <sys/utsname.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -87,6 +91,32 @@
 
 #ifndef CONFIG_NSH_DISABLE_UNAME
 static const char g_unknown[] = "unknown";
+#endif
+
+#ifndef CONFIG_NSH_DISABLE_ULIMIT
+/* The options of ulimit.  The first ones select a resource: its resource,
+ * bytes per unit and name are in the tables below.
+ */
+
+static const char g_ulimit_opts[] = "cdflnstvHSa";
+
+static const int g_ulimit_resources[] =
+{
+  RLIMIT_CORE, RLIMIT_DATA, RLIMIT_FSIZE, RLIMIT_MEMLOCK,
+  RLIMIT_NOFILE, RLIMIT_STACK, RLIMIT_CPU, RLIMIT_AS
+};
+
+static const unsigned int g_ulimit_units[] =
+{
+  1024, 1024, 1024, 1024, 1, 1024, 1, 1024
+};
+
+static FAR const char * const g_ulimit_names[] =
+{
+  "core file size (KiB)", "data seg size (KiB)", "file size (KiB)",
+  "max locked memory (KiB)", "open files", "stack size (KiB)",
+  "cpu time (seconds)", "virtual memory (KiB)"
+};
 #endif
 
 #if defined(CONFIG_BOARDCTL_RESET_CAUSE) && !defined(CONFIG_NSH_DISABLE_RESET_CAUSE)
@@ -405,6 +435,7 @@ int cmd_switchboot(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
 int cmd_boot(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
 {
   struct boardioc_boot_info_s info;
+  FAR char *fullpath = NULL;
 
   memset(&info, 0, sizeof(info));
 
@@ -421,7 +452,8 @@ int cmd_boot(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
         /* Go through */
 
       case 1:
-        info.path = argv[1];
+        fullpath = argv[1] ? nsh_getfullpath(vtbl, argv[1]) : NULL;
+        info.path = fullpath;
 
         /* Go through */
 
@@ -439,6 +471,7 @@ int cmd_boot(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
    */
 
   nsh_error(vtbl, g_fmtcmdfailed, argv[0], "boardctl", NSH_ERRNO);
+  nsh_freefullpath(fullpath);
   return ERROR;
 }
 #endif
@@ -565,12 +598,9 @@ static int cmd_rpmsg_once(FAR struct nsh_vtbl_s *vtbl,
   int cmd;
   int fd;
 
-  if (strcmp(argv[1], "panic") == 0)
+  if (strcmp(argv[1], "dump") == 0)
     {
-      cmd = RPMSGIOC_PANIC;
-    }
-  else if (strcmp(argv[1], "dump") == 0)
-    {
+      val = 1;
       cmd = RPMSGIOC_DUMP;
     }
 #ifdef CONFIG_RPMSG_PING
@@ -648,7 +678,7 @@ static int cmd_rpmsg_recursive(FAR struct nsh_vtbl_s *vtbl,
 static int cmd_rpmsg_help(FAR struct nsh_vtbl_s *vtbl, int argc,
                           FAR char **argv)
 {
-  nsh_output(vtbl, "%s <panic|dump|test> <path>\n", argv[0]);
+  nsh_output(vtbl, "%s <dump|test> <path>\n", argv[0]);
 #ifdef CONFIG_RPMSG_PING
   nsh_output(vtbl, "%s ping <path> <times> <length> <cmd> "
              "<period(ms)>\n\n", argv[0]);
@@ -874,6 +904,7 @@ int cmd_uname(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
   for (i = 0; set != 0; i++)
     {
       unsigned int mask = (1 << i);
+
       if ((set & mask) != 0)
         {
           set &= ~mask;
@@ -926,5 +957,259 @@ int cmd_uname(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
   lib_stream_putc(&stream, '\n');
   nsh_write(vtbl, stream.buffer, stream.common.nput);
   return OK;
+}
+#endif
+
+/****************************************************************************
+ * Name: cmd_ulimit
+ ****************************************************************************/
+
+#ifndef CONFIG_NSH_DISABLE_ULIMIT
+int cmd_ulimit(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
+{
+  unsigned long long number;
+  FAR char *endptr;
+  struct rlimit rl;
+  unsigned long long shown;
+  rlim_t value;
+  bool hard = false;
+  bool soft = false;
+  bool all = false;
+  bool badarg = false;
+  int sel = 2;       /* -f, as POSIX says */
+  int option;
+  int first;
+  int last;
+  int i;
+
+  while ((option = getopt(argc, argv, g_ulimit_opts)) != ERROR)
+    {
+      switch (option)
+        {
+          case 'H':
+            hard = true;
+            break;
+
+          case 'S':
+            soft = true;
+            break;
+
+          case 'a':
+            all = true;
+            break;
+
+          default:
+            for (i = 0; i < nitems(g_ulimit_resources); i++)
+              {
+                if (g_ulimit_opts[i] == option)
+                  {
+                    sel = i;
+                    break;
+                  }
+              }
+
+            if (i == nitems(g_ulimit_resources))
+              {
+                nsh_error(vtbl, g_fmtarginvalid, argv[0]);
+                badarg = true;
+              }
+            break;
+        }
+    }
+
+  if (badarg || argc - optind > 1 || (all && argc - optind > 0))
+    {
+      if (!badarg)
+        {
+          nsh_error(vtbl, g_fmttoomanyargs, argv[0]);
+        }
+
+      return ERROR;
+    }
+
+  /* Show the limits: the soft limit, or the hard limit with -H */
+
+  if (argc == optind)
+    {
+      first = all ? 0 : sel;
+      last  = all ? nitems(g_ulimit_resources) - 1 : sel;
+      for (i = first; i <= last; i++)
+        {
+          if (getrlimit(g_ulimit_resources[i], &rl) < 0)
+            {
+              nsh_error(vtbl, g_fmtcmdfailed, argv[0], "getrlimit",
+                        NSH_ERRNO);
+              return ERROR;
+            }
+
+          shown = hard ? rl.rlim_max : rl.rlim_cur;
+          if (all)
+            {
+              nsh_output(vtbl, "%-26s (-%c) ", g_ulimit_names[i],
+                         g_ulimit_opts[i]);
+            }
+
+          if (shown == RLIM_INFINITY)
+            {
+              nsh_output(vtbl, "unlimited\n");
+            }
+          else
+            {
+              nsh_output(vtbl, "%llu\n", shown / g_ulimit_units[i]);
+            }
+        }
+
+      return OK;
+    }
+
+  /* Set a limit: both the soft and the hard limit without -H or -S */
+
+  if (strcmp(argv[optind], "unlimited") == 0)
+    {
+      value = RLIM_INFINITY;
+    }
+  else
+    {
+      number = strtoull(argv[optind], &endptr, 10);
+      if (*argv[optind] == '\0' || *endptr != '\0' ||
+          number >= RLIM_INFINITY / g_ulimit_units[sel])
+        {
+          nsh_error(vtbl, g_fmtarginvalid, argv[0]);
+          return ERROR;
+        }
+
+      value = number * g_ulimit_units[sel];
+    }
+
+  if (getrlimit(g_ulimit_resources[sel], &rl) < 0)
+    {
+      nsh_error(vtbl, g_fmtcmdfailed, argv[0], "getrlimit", NSH_ERRNO);
+      return ERROR;
+    }
+
+  if (hard || !soft)
+    {
+      rl.rlim_max = value;
+    }
+
+  if (soft || !hard)
+    {
+      rl.rlim_cur = value;
+    }
+
+  if (setrlimit(g_ulimit_resources[sel], &rl) < 0)
+    {
+      nsh_error(vtbl, g_fmtcmdfailed, argv[0], "setrlimit", NSH_ERRNO);
+      return ERROR;
+    }
+
+  return OK;
+}
+#endif
+
+/****************************************************************************
+ * Name: cmd_virtio_usage
+ ****************************************************************************/
+
+#if (defined(CONFIG_DRIVERS_VIRTIO) && !defined(CONFIG_NSH_DISABLE_VIRTIO)) \
+    || (defined(CONFIG_DRIVERS_VHOST) && !defined(CONFIG_NSH_DISABLE_VHOST))
+static int cmd_virtio_common_usage(FAR struct nsh_vtbl_s *vtbl,
+                                   FAR char **argv)
+{
+  nsh_output(vtbl, "Usage:\n");
+  nsh_output(vtbl, "  %s dump [type]  - Dump device info\n", argv[0]);
+  nsh_output(vtbl, "  %s -h           - Show this help message\n\n",
+             argv[0]);
+  nsh_output(vtbl, "Supported types:\n");
+  nsh_output(vtbl, "  all              - Dump all devices (default)\n");
+  nsh_output(vtbl, "  Network          - Network devices\n");
+  nsh_output(vtbl, "  Block            - Block devices\n");
+  nsh_output(vtbl, "  Console          - Console devices\n");
+  nsh_output(vtbl, "  Entropy          - Entropy/RNG devices\n");
+  nsh_output(vtbl, "  RPMSG            - RPMSG devices\n");
+  nsh_output(vtbl, "  Serial           - Serial devices\n");
+  nsh_output(vtbl, "  GPU              - GPU devices\n");
+  nsh_output(vtbl, "  Input            - Input devices\n");
+  nsh_output(vtbl, "  Vsock            - Vsock devices\n");
+  nsh_output(vtbl, "  Crypto           - Crypto devices\n");
+  nsh_output(vtbl, "  Sound            - Sound devices\n");
+  nsh_output(vtbl, "  RPMB             - RPMB devices\n\n");
+  nsh_output(vtbl, "Description:\n");
+  nsh_output(vtbl, "  Display information about registered %s\n", argv[0]);
+  nsh_output(vtbl, "  devices. Output is sent to syslog.\n");
+  return OK;
+}
+
+static int cmd_virtio_common(FAR struct nsh_vtbl_s *vtbl, int argc,
+                             FAR char **argv, FAR const char *devpath,
+                             int ioc_cmd)
+{
+  FAR const char *dev_name = NULL;
+  int fd;
+  int ret;
+
+  if (argc < 2)
+    {
+      nsh_output(vtbl, g_fmtargrequired, argv[0]);
+      return ERROR;
+    }
+  else if (strcmp(argv[1], "-h") == 0)
+    {
+      return cmd_virtio_common_usage(vtbl, argv);
+    }
+  else if (strcmp(argv[1], "dump") != 0)
+    {
+      nsh_output(vtbl, g_fmtarginvalid, argv[1]);
+      return ERROR;
+    }
+
+  /* Get optional type argument, pass directly to kernel */
+
+  if (argc >= 3)
+    {
+      dev_name = argv[2];
+    }
+
+  fd = open(devpath, O_CLOEXEC);
+  if (fd < 0)
+    {
+      nsh_error(vtbl, g_fmtcmdfailed, argv[0], "open", NSH_ERRNO);
+      return ERROR;
+    }
+
+  /* Pass type name string to kernel, kernel will parse it */
+
+  ret = ioctl(fd, ioc_cmd, (unsigned long)dev_name);
+  close(fd);
+
+  if (ret < 0)
+    {
+      nsh_error(vtbl, g_fmtcmdfailed, argv[0], "ioctl", NSH_ERRNO);
+      return ERROR;
+    }
+
+  return OK;
+}
+#endif
+
+/****************************************************************************
+ * Name: cmd_virtio
+ ****************************************************************************/
+
+#if defined(CONFIG_DRIVERS_VIRTIO) && !defined(CONFIG_NSH_DISABLE_VIRTIO)
+int cmd_virtio(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
+{
+  return cmd_virtio_common(vtbl, argc, argv, "/dev/virtio", VIRTIOIOC_DUMP);
+}
+#endif
+
+/****************************************************************************
+ * Name: cmd_vhost
+ ****************************************************************************/
+
+#if defined(CONFIG_DRIVERS_VHOST) && !defined(CONFIG_NSH_DISABLE_VHOST)
+int cmd_vhost(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
+{
+  return cmd_virtio_common(vtbl, argc, argv, "/dev/vhost", VHOSTIOC_DUMP);
 }
 #endif

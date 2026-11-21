@@ -20,6 +20,19 @@
  *
  ****************************************************************************/
 
+/* WARNING for developers:
+ *
+ * This driver uses the legacy style of writing sensor drivers for NuttX. The
+ * project has since decided to adopt a new sensor framework in order to
+ * have a consistent API and feature-set.
+ *
+ * Sensors which use the uORB framework are typically suffixed "_uorb". You
+ * can also visit the documentation about the new sensor framework to learn
+ * more.
+ */
+
+#warning "This is a deprecated legacy sensor driver."
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
@@ -28,7 +41,7 @@
 
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <stdlib.h>
 
 #include <nuttx/kmalloc.h>
@@ -312,41 +325,42 @@ static int ms58xx_readadc(FAR struct ms58xx_dev_s *priv, FAR uint32_t *adc)
 static int ms58xx_setosr_1(FAR struct ms58xx_dev_s *priv, uint16_t osr)
 {
   int ret = OK;
+
   switch (osr)
     {
       case 256:
-          priv->delay = 600;
-          priv->osr   = 0x0;
-          break;
+        priv->delay = 600;
+        priv->osr   = 0x0;
+        break;
 
       case 512:
-          priv->delay = 1170;
-          priv->osr   = 0x2;
-          break;
+        priv->delay = 1170;
+        priv->osr   = 0x2;
+        break;
 
       case 1024:
-          priv->delay = 2280;
-          priv->osr   = 0x4;
-          break;
+        priv->delay = 2280;
+        priv->osr   = 0x4;
+        break;
 
       case 2048:
-          priv->delay = 4540;
-          priv->osr   = 0x6;
-          break;
+        priv->delay = 4540;
+        priv->osr   = 0x6;
+        break;
 
       case 4096:
-          priv->delay = 9040;
-          priv->osr   = 0x8;
-          break;
+        priv->delay = 9040;
+        priv->osr   = 0x8;
+        break;
 
       case 8192:
-          priv->delay = 18080;
-          priv->osr   = 0xa;
-          break;
+        priv->delay = 18080;
+        priv->osr   = 0xa;
+        break;
 
       default:
-          ret = -EINVAL;
-          break;
+        ret = -EINVAL;
+        break;
     }
 
   return ret;
@@ -363,6 +377,7 @@ static int ms58xx_setosr_1(FAR struct ms58xx_dev_s *priv, uint16_t osr)
 static int ms58xx_setosr_2(FAR struct ms58xx_dev_s *priv, uint16_t osr)
 {
   int ret = OK;
+
   switch (osr)
     {
       case 256:
@@ -416,8 +431,8 @@ static int ms58xx_setosr(FAR struct ms58xx_dev_s *priv, uint16_t osr)
     {
       case MS58XX_MODEL_MS5805_02:
       case MS58XX_MODEL_MS5837_30:
-          ret = ms58xx_setosr_1(priv, osr);
-          break;
+        ret = ms58xx_setosr_1(priv, osr);
+        break;
 
       case MS58XX_MODEL_MS5803_02:
       case MS58XX_MODEL_MS5803_05:
@@ -425,12 +440,12 @@ static int ms58xx_setosr(FAR struct ms58xx_dev_s *priv, uint16_t osr)
       case MS58XX_MODEL_MS5803_14:
       case MS58XX_MODEL_MS5803_30:
       case MS58XX_MODEL_MS5806_02:
-          ret = ms58xx_setosr_2(priv, osr);
-          break;
+        ret = ms58xx_setosr_2(priv, osr);
+        break;
 
       default:
-         ret = -EINVAL;
-         break;
+        ret = -EINVAL;
+        break;
     }
 
   return ret;
@@ -824,6 +839,7 @@ static int ms58xx_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SNIOC_TEMPERATURE:
         {
           FAR int32_t *ptr = (FAR int32_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
           *ptr = priv->temp;
           sninfo("temp: %08x\n", *ptr);
@@ -835,6 +851,7 @@ static int ms58xx_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SNIOC_PRESSURE:
         {
           FAR int32_t *ptr = (FAR int32_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
           *ptr = priv->press;
           sninfo("press: %08x\n", *ptr);
@@ -1093,7 +1110,7 @@ int ms58xx_register(FAR const char *devpath, FAR struct i2c_master_s *i2c,
 
   /* Register the character driver */
 
-  ret = register_driver(devpath, &g_fops, 0666, priv);
+  ret = register_driver(devpath, &g_fops, 0600, priv);
   if (ret < 0)
     {
       snerr("ERROR: Failed to register driver: %d\n", ret);

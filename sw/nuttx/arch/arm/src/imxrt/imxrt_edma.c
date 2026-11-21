@@ -3,10 +3,9 @@
  *
  * SPDX-License-Identifier: BSD-3-Clause
  * SPDX-FileCopyrightText: 2018 Gregory Nutt. All rights reserved.
- * SPDX-FileCopyrightText: 2016-2017 NXP
+ * SPDX-FileCopyrightText: 2016-2017 NXP. All rights reserved
  * SPDX-FileCopyrightText: 2015, Freescale Semiconductor, Inc.
  * SPDX-FileContributor: Gregory Nutt <gnutt@nuttx.org>
- * All rights reserved
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -47,7 +46,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 
 #include <nuttx/irq.h>
@@ -191,7 +190,7 @@ static struct imxrt_edmatcd_s *imxrt_tcd_alloc(void)
   struct imxrt_edmatcd_s *tcd;
   irqstate_t flags;
 
-  /* Take the 'dsem'.  When we hold the the 'dsem', then we know that one
+  /* Take the 'dsem'.  When we hold the 'dsem', then we know that one
    * TCD is reserved for us in the free list.
    *
    * NOTE: We use a critical section here because we may block waiting for
@@ -223,7 +222,7 @@ static struct imxrt_edmatcd_s *imxrt_tcd_alloc(void)
 #if CONFIG_IMXRT_EDMA_NTCD > 0
 static void imxrt_tcd_free_nolock(struct imxrt_edmatcd_s *tcd)
 {
-  /* Add the the TCD to the end of the free list and post the 'dsem',
+  /* Add the TCD to the end of the free list and post the 'dsem',
    * possibly waking up another thread that might be waiting for
    * a TCD.
    */
@@ -236,7 +235,7 @@ static void imxrt_tcd_free(struct imxrt_edmatcd_s *tcd)
 {
   irqstate_t flags;
 
-  /* Add the the TCD to the end of the free list and post the 'dsem',
+  /* Add the TCD to the end of the free list and post the 'dsem',
    * possibly waking up another thread that might be waiting for
    * a TCD.
    */
@@ -472,6 +471,14 @@ static void imxrt_dmaterminate(struct imxrt_dmach_s *dmach, int result)
   regaddr         = IMXRT_EDMA_TCD_DLASTSGA(chan);
   putreg32(0, regaddr);
 
+  /* Clear CITER and BITER to remove error source */
+
+  regaddr         = IMXRT_EDMA_TCD_CITER_ELINK(chan);
+  putreg16(0, regaddr);
+
+  regaddr         = IMXRT_EDMA_TCD_BITER_ELINK(chan);
+  putreg16(0, regaddr);
+
 #if CONFIG_IMXRT_EDMA_NTCD > 0
   /* Return all allocated TCDs to the free list */
 
@@ -481,10 +488,10 @@ static void imxrt_dmaterminate(struct imxrt_dmach_s *dmach, int result)
        * if not continue to free tcds in chain
        */
 
-       next = dmach->flags & EDMA_CONFIG_LOOPDEST ?
-              NULL : (struct imxrt_edmatcd_s *)tcd->dlastsga;
+      next = dmach->flags & EDMA_CONFIG_LOOPDEST ?
+             NULL : (struct imxrt_edmatcd_s *)tcd->dlastsga;
 
-       imxrt_tcd_free_nolock(tcd);
+      imxrt_tcd_free_nolock(tcd);
     }
 
   dmach->head = NULL;
@@ -992,6 +999,11 @@ int imxrt_dmach_xfrsetup(DMACH_HANDLE handle,
   DEBUGASSERT(dmach != NULL);
   dmainfo("dmach%u: %p config: %p\n", dmach->chan, dmach, config);
 
+  if (config->iter == 0)
+    {
+      return -EINVAL;
+    }
+
   dmach->flags = config->flags;
 
 #if CONFIG_IMXRT_EDMA_NTCD > 0
@@ -1126,7 +1138,7 @@ int imxrt_dmach_xfrsetup(DMACH_HANDLE handle,
  *   this will be generated with the final TCD.
  *
  *   At the conclusion of the DMA, the DMA channel is reset, all TCDs are
- *   freed, and the callback function is called with the the success/fail
+ *   freed, and the callback function is called with the success/fail
  *   result of the DMA.
  *
  *   NOTE: On Rx DMAs (peripheral-to-memory or memory-to-memory), it is
@@ -1220,7 +1232,7 @@ void imxrt_dmach_stop(DMACH_HANDLE handle)
  *
  * Description:
  *   This function checks the TCD (Task Control Descriptor) status for a
- *   specified eDMA channel and returns the the number of major loop counts
+ *   specified eDMA channel and returns the number of major loop counts
  *   that have not finished.
  *
  *   NOTES:
@@ -1299,6 +1311,7 @@ unsigned int imxrt_dmach_getcount(DMACH_HANDLE handle)
 unsigned int imxrt_dmach_idle(DMACH_HANDLE handle)
 {
   struct imxrt_dmach_s *dmach = (struct imxrt_dmach_s *)handle;
+
   return dmach->state == IMXRT_DMA_IDLE ? 0 : -1;
 }
 

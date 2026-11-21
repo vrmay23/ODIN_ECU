@@ -30,7 +30,7 @@
 #include <sys/ioctl.h>
 #include <stdint.h>
 #include <stdbool.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <string.h>
 
 #include <net/if.h>
@@ -50,7 +50,7 @@
 
 #include "nat/nat.h"
 #include "netdev/netdev.h"
-#include "ipforward/ipforward.h"
+#include "netforward/netforward.h"
 #include "inet/inet.h"
 #include "devif/devif.h"
 #include "ipfilter/ipfilter.h"
@@ -151,6 +151,36 @@ static bool check_destipaddr(FAR struct net_driver_s *dev,
   return false;
 }
 
+#if defined(CONFIG_NET_IPFRAG) || defined(CONFIG_NET_NAT66) || defined(CONFIG_NET_IPFILTER)
+/****************************************************************************
+ * Name: ipv6_fragin_or_drop
+ *
+ * Description:
+ *   Reassemble an incoming IPv6 fragment for NAT or local processing or drop
+ *   it if fragment reassembly is not available.
+ *
+ ****************************************************************************/
+
+static int ipv6_fragin_or_drop(FAR struct net_driver_s *dev)
+{
+#ifdef CONFIG_NET_IPFRAG
+  if (ipv6_fragin(dev) == OK)
+    {
+      return OK;
+    }
+#endif
+
+#ifdef CONFIG_NET_STATISTICS
+  g_netstats.ipv6.drop++;
+  g_netstats.ipv6.fragerr++;
+#endif
+  nwarn("WARNING: IPv6 fragment dropped\n");
+
+  dev->d_len = 0;
+  return OK;
+}
+#endif
+
 /****************************************************************************
  * Name: ipv6_in
  *
@@ -195,9 +225,20 @@ static int ipv6_in(FAR struct net_driver_s *dev)
 #ifdef CONFIG_NET_IPFORWARD
   int ret;
 #endif
-#ifdef CONFIG_NET_IPFRAG
+#if defined(CONFIG_NET_IPFRAG) || defined(CONFIG_NET_NAT66) || defined(CONFIG_NET_IPFILTER)
   bool isfrag = false;
 #endif
+
+  /* Storing reception timestamp provided by realtime
+   * if timestamp no provided by hardware.
+   */
+
+#ifdef CONFIG_NET_TIMESTAMP
+  if ((dev->d_features & NETDEV_RX_STAMP) == 0)
+    {
+      clock_gettime(CLOCK_REALTIME, &dev->d_iob->io_time);
+    }
+#endif /* CONFIG_NET_TIMESTAMP */
 
   /* This is where the input processing starts. */
 
@@ -281,13 +322,19 @@ static int ipv6_in(FAR struct net_driver_s *dev)
       FAR struct ipv6_extension_s *exthdr;
       uint16_t extlen;
 
+      if (sizeof(struct ipv6_extension_s) > dev->d_len - iphdrlen)
+        {
+          nwarn("WARNING: Extension header truncated\n");
+          goto drop;
+        }
+
       /* Just skip over the extension header */
 
       exthdr    = (FAR struct ipv6_extension_s *)payload;
       if (nxthdr == NEXT_FRAGMENT_EH)
         {
           extlen    = EXTHDR_FRAG_LEN;
-#ifdef CONFIG_NET_IPFRAG
+#if defined(CONFIG_NET_IPFRAG) || defined(CONFIG_NET_NAT66) || defined(CONFIG_NET_IPFILTER)
           isfrag    = true;
 #endif
         }
@@ -296,10 +343,23 @@ static int ipv6_in(FAR struct net_driver_s *dev)
           extlen = EXTHDR_LEN((unsigned int)exthdr->len);
         }
 
+      if (extlen > dev->d_len - iphdrlen)
+        {
+          nwarn("WARNING: Extension header exceeds packet length\n");
+          goto drop;
+        }
+
       payload  += extlen;
       iphdrlen += extlen;
       nxthdr    = exthdr->nxthdr;
     }
+
+#if defined(CONFIG_NET_NAT66) || defined(CONFIG_NET_IPFILTER)
+  if (isfrag)
+    {
+      return ipv6_fragin_or_drop(dev);
+    }
+#endif
 
 #ifdef CONFIG_NET_NAT66
   /* Try NAT inbound, rule matching will be performed in NAT module. */
@@ -410,17 +470,7 @@ static int ipv6_in(FAR struct net_driver_s *dev)
 #ifdef CONFIG_NET_IPFRAG
   if (isfrag)
     {
-      if (ipv6_fragin(dev) == OK)
-        {
-          return OK;
-        }
-      else
-        {
-#ifdef CONFIG_NET_STATISTICS
-          g_netstats.ipv6.fragerr++;
-#endif
-          goto drop;
-        }
+      return ipv6_fragin_or_drop(dev);
     }
 #endif
 
@@ -516,7 +566,7 @@ static int ipv6_in(FAR struct net_driver_s *dev)
 
             goto drop;
           }
-#endif /* CONFIG_NET_6LOWPAN && CONFIG_NET_ICMPV6 */
+#endif /* CONFIG_NET_6LOWPAN && CONFIG_NET_ICMPv6 */
 
         break;
 #endif
@@ -678,12 +728,6 @@ int ipv6_input(FAR struct net_driver_s *dev)
   int ret;
 
   netdev_lock(dev);
-
-  /* Store reception timestamp if enabled and not provided by hardware. */
-
-#if defined(CONFIG_NET_TIMESTAMP) && !defined(CONFIG_ARCH_HAVE_NETDEV_TIMESTAMP)
-  clock_gettime(CLOCK_REALTIME, &dev->d_rxtime);
-#endif
 
   if (dev->d_iob != NULL)
     {

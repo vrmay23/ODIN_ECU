@@ -53,7 +53,7 @@
 
 /* USB Feature Dependencies */
 
-#ifndef CONFIG_STM32H7_OTGFS
+#ifndef CONFIG_STM32_OTGFS
 #  undef HAVE_USBDEV
 #  undef HAVE_USBHOST
 #endif
@@ -84,7 +84,7 @@
 
 /* MTD Feature Dependencies */
 
-#if !defined(CONFIG_STM32H7_PROGMEM) || !defined(CONFIG_MTD_PROGMEM)
+#if !defined(CONFIG_STM32_PROGMEM) || !defined(CONFIG_MTD_PROGMEM)
 #  undef HAVE_PROGMEM_CHARDEV
 #endif
 
@@ -372,7 +372,7 @@
 
 /* LPS22HB - I2C Pressure Sensor */
 
-#ifdef CONFIG_SENSORS_LPS22HB
+#if defined(CONFIG_SENSORS_LPS22HB) || defined(CONFIG_SENSORS_LSM6DSL)
 #  define GPIO_LPS22HB_INT1    (GPIO_INPUT | GPIO_FLOAT | GPIO_PORTB | \
                                 GPIO_PIN10)
 #endif
@@ -606,7 +606,7 @@ int stm32_bringup(void);
  *
  ****************************************************************************/
 
-#ifdef CONFIG_STM32H7_SPI
+#ifdef CONFIG_STM32_SPI
 int stm32_spi_initialize(void);
 
 /****************************************************************************
@@ -668,7 +668,7 @@ int stm32_spi_register_dc_pin(int spi_bus, uint32_t devid,
                                const char *dc_pin);
 
 #endif /* CONFIG_SPI_CMDDATA */
-#endif /* CONFIG_STM32H7_SPI */
+#endif /* CONFIG_STM32_SPI */
 
 /****************************************************************************
  * Name: stm32_spidev_initialize
@@ -679,9 +679,9 @@ int stm32_spi_register_dc_pin(int spi_bus, uint32_t devid,
  *
  ****************************************************************************/
 
-#if defined(CONFIG_STM32H7_SPI1) || defined(CONFIG_STM32H7_SPI2) || \
-    defined(CONFIG_STM32H7_SPI3) || defined(CONFIG_STM32H7_SPI4) || \
-    defined(CONFIG_STM32H7_SPI5) || defined(CONFIG_STM32H7_SPI6)
+#if defined(CONFIG_STM32_SPI1) || defined(CONFIG_STM32_SPI2) || \
+    defined(CONFIG_STM32_SPI3) || defined(CONFIG_STM32_SPI4) || \
+    defined(CONFIG_STM32_SPI5) || defined(CONFIG_STM32_SPI6)
 void weak_function stm32_spidev_initialize(void);
 #endif
 
@@ -706,7 +706,7 @@ int stm32_spidev_register_all(void);
  * Communication Bus Drivers - I2C
  ****************************************************************************/
 
-#ifdef CONFIG_STM32H7_I2C
+#ifdef CONFIG_STM32_I2C
 
 /****************************************************************************
  * Name: stm32_i2c_initialize
@@ -810,13 +810,13 @@ int stm32_i2c_scan_bus(int i2c_bus);
 
 int stm32_i2c_list_devices(int i2c_bus);
 
-#endif /* CONFIG_STM32H7_I2C */
+#endif /* CONFIG_STM32_I2C */
 
 /****************************************************************************
  * CAN/FDCAN Drivers
  ****************************************************************************/
 
-#ifdef CONFIG_STM32H7_FDCAN
+#ifdef CONFIG_STM32_FDCAN
 
 /****************************************************************************
  * Name: stm32_fdcansockinitialize
@@ -840,11 +840,11 @@ int stm32_fdcansockinitialize(int intf);
  * USB Drivers
  ****************************************************************************/
 
-#ifdef CONFIG_STM32H7_OTGFS
+#ifdef CONFIG_STM32_OTGFS
 void weak_function stm32_usbinitialize(void);
 #endif
 
-#if defined(CONFIG_STM32H7_OTGFS) && defined(CONFIG_USBHOST)
+#if defined(CONFIG_STM32_OTGFS) && defined(CONFIG_USBHOST)
 
 /****************************************************************************
  * Name: stm32_usbhost_initialize
@@ -941,7 +941,7 @@ int stm32_lsm303agr_initialize(char *devpath);
  *
  ****************************************************************************/
 
-int stm32_lsm9ds1_initialize(char *devpath);
+int stm32_lsm9ds1_initialize(void);
 
 #endif
 
@@ -1192,6 +1192,23 @@ int stm32_pca9635_initialize(void);
  ****************************************************************************/
 
 int stm32_pwm_setup(void);
+
+#endif
+
+#ifdef CONFIG_SENSORS_QENCODER
+
+/****************************************************************************
+ * Name: stm32_qencoder_initialize
+ *
+ * Description:
+ *   Initialize and register a quadrature encoder.
+ *
+ * Returned Value:
+ *   OK on success, negative errno on error
+ *
+ ****************************************************************************/
+
+int stm32_qencoder_initialize(const char *devpath, int timer);
 
 #endif
 

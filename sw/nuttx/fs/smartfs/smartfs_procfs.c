@@ -37,7 +37,7 @@
 #include <fcntl.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/sched.h>
@@ -351,8 +351,8 @@ static int smartfs_open(FAR struct file *filep, FAR const char *relpath,
    * REVISIT:  Write-able proc files could be quite useful.
    */
 
-  if (((oflags & O_WRONLY) != 0 || (oflags & O_RDONLY) == 0) &&
-      (g_smartfs_procfs_operations.write == NULL))
+  if ((oflags & O_ACCMODE) != O_RDONLY &&
+      g_smartfs_procfs_operations.write == NULL)
     {
       ferr("ERROR: Only O_RDONLY supported\n");
       return -EACCES;
@@ -714,7 +714,7 @@ static int smartfs_stat(const char *relpath, struct stat *buf)
     {
       if (level1.base.level < 3)
         {
-          buf->st_mode |= S_IFDIR;
+          buf->st_mode |= S_IFDIR | S_IXOTH | S_IXGRP | S_IXUSR;
         }
       else
         {
@@ -722,7 +722,7 @@ static int smartfs_stat(const char *relpath, struct stat *buf)
 
           if (g_direntry[level1.direntry].type == DTYPE_DIRECTORY)
             {
-              buf->st_mode |= S_IFDIR;
+              buf->st_mode |= S_IFDIR | S_IXOTH | S_IXGRP | S_IXUSR;
             }
           else
             {

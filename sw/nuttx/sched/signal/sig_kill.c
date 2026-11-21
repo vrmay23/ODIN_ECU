@@ -29,7 +29,11 @@
 #include <sys/types.h>
 #include <sched.h>
 #include <errno.h>
-#include <debug.h>
+#include <limits.h>
+#include <unistd.h>
+#include <nuttx/debug.h>
+
+#include <string.h>
 
 #include <nuttx/signal.h>
 
@@ -51,14 +55,14 @@
  *   the POSIX standard kill() function but does not modify the application
  *   errno variable.
  *
- *   Limitation: Sending of signals to 'process groups' is not
- *   supported in NuttX
+ *   A process group is one process in NuttX: a process group ID is the
+ *   ID of its only process.  A signal to all processes (pid -1) is not
+ *   supported.
  *
  * Input Parameters:
  *   pid - The id of the task to receive the signal.  The POSIX nxsig_kill
  *     specification encodes process group information as zero and
- *     negative pid values.  Only positive, non-zero values of pid are
- *     supported by this implementation.
+ *     negative pid values: 0 is the caller and -pid is the process pid.
  *   signo - The signal number to send.  If signo is zero, no signal is
  *     sent, but all error checking is performed.
  *
@@ -71,24 +75,51 @@
  *    EPERM  The process does not have permission to send the
  *           signal to any of the target processes.
  *    ESRCH  The pid or process group does not exist.
- *    ENOSYS Do not support sending signals to process groups.
+ *    ENOSYS pid is -1: a signal to all processes is not supported.
  *
  ****************************************************************************/
 
 int nxsig_kill(pid_t pid, int signo)
 {
-#ifdef CONFIG_SCHED_HAVE_PARENT
+#if !defined(CONFIG_DISABLE_ALL_SIGNALS) && defined(CONFIG_SCHED_HAVE_PARENT)
   FAR struct tcb_s *rtcb = this_task();
 #endif
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
   siginfo_t info;
+#endif
 
-  /* We do not support sending signals to process groups */
+  /* NuttX has no process group with more than one process: the process
+   * group of a process is the process itself (getpgid(), setpgid() and
+   * killpg() say so).  So pid 0 (the process group of the caller) is the
+   * caller, and -pid (the process group pid) is the process pid.  All the
+   * processes of the system (-1) are not supported.
+   */
 
-  if (pid < 0)
+  if (pid == 0)
+    {
+      pid = nxsched_getpid();
+    }
+  else if (pid == -1)
     {
       return -ENOSYS;
     }
+  else if (pid < 0 && pid != INT_MIN)
+    {
+      /* The process pid.  INT_MIN stays as it is (-INT_MIN does not
+       * fit): no process has it, so the signal fails with ESRCH.
+       */
 
+      pid = -pid;
+    }
+
+  if (signo == 0)
+    {
+      return (nxsched_get_tcb(pid) != NULL) ? 0 : -ESRCH;
+    }
+
+#ifdef CONFIG_DISABLE_ALL_SIGNALS
+  return -ENOSYS;
+#else
   /* Make sure that the signal is valid */
 
   if (!GOOD_SIGNO(signo))
@@ -98,18 +129,27 @@ int nxsig_kill(pid_t pid, int signo)
 
   /* Create the siginfo structure */
 
+  /* Zero the whole siginfo first: sigaction-queued signals carry a
+   * si_user field that only the sigaction queue path assigns, so a
+   * stack-garbage si_user here would be memcpy'd into the pending
+   * entry and handed back to a sigtimedwait() consumer.
+   */
+
+  memset(&info, 0, sizeof(siginfo_t));
   info.si_signo           = signo;
   info.si_code            = SI_USER;
   info.si_errno           = EINTR;
   info.si_value.sival_ptr = NULL;
 #ifdef CONFIG_SCHED_HAVE_PARENT
   info.si_pid             = rtcb->pid;
+  info.si_uid             = getuid();
   info.si_status          = OK;
 #endif
 
   /* Send the signal */
 
-  return nxsig_dispatch(pid, &info, false);
+  return nxsig_dispatch(pid, &info, false, NULL, false);
+#endif
 }
 
 /****************************************************************************
@@ -119,14 +159,14 @@ int nxsig_kill(pid_t pid, int signo)
  *   The kill() system call can be used to send any signal to any task
  *   group.
  *
- *   Limitation: Sending of signals to 'process groups' is not
- *   supported in NuttX
+ *   A process group is one process in NuttX: a process group ID is the
+ *   ID of its only process.  A signal to all processes (pid -1) is not
+ *   supported.
  *
  * Input Parameters:
  *   pid - The id of the task to receive the signal.  The POSIX kill
  *     specification encodes process group information as zero and
- *     negative pid values.  Only positive, non-zero values of pid are
- *     supported by this implementation.
+ *     negative pid values: 0 is the caller and -pid is the process pid.
  *   signo - The signal number to send.  If signo is zero, no signal is
  *     sent, but all error checking is performed.
  *
@@ -139,13 +179,19 @@ int nxsig_kill(pid_t pid, int signo)
  *      EPERM  The process does not have permission to send the
  *             signal to any of the target processes.
  *      ESRCH  The pid or process group does not exist.
- *      ENOSYS Do not support sending signals to process groups.
+ *      ENOSYS pid is -1: a signal to all processes is not supported.
  *
  ****************************************************************************/
 
 int kill(pid_t pid, int signo)
 {
   int ret;
+
+  if (signo != 0 && !nxsched_may_control(pid))
+    {
+      set_errno(EPERM);
+      return ERROR;
+    }
 
   /* Let nxsig_kill() do all of the work */
 

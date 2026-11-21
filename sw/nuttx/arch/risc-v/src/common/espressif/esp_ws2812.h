@@ -28,16 +28,15 @@
  ****************************************************************************/
 
 #include <nuttx/config.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <stdbool.h>
+
+#include "esp_rmt.h"
 
 #ifndef __ASSEMBLY__
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 #ifdef CONFIG_WS2812
@@ -93,7 +92,6 @@ int esp_ws2812_release(void * driver);
 
 #endif
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

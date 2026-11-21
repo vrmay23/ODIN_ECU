@@ -32,8 +32,8 @@
 #include <stdint.h>
 #include <time.h>
 #include <errno.h>
-#include <debug.h>
 
+#include <nuttx/debug.h>
 #include <nuttx/irq.h>
 #include <nuttx/arch.h>
 #include <nuttx/spinlock.h>
@@ -50,6 +50,9 @@
  * Private Data
  ****************************************************************************/
 
+/* CLOCK_TIMEKEEPING provides its own software-based adjtime(). */
+
+#ifndef CONFIG_CLOCK_TIMEKEEPING
 static struct wdog_s g_adjtime_wdog;
 static long g_adjtime_ppb;
 static spinlock_t g_adjtime_lock = SP_UNLOCKED;
@@ -202,7 +205,7 @@ int adjtime(FAR const struct timeval *delta, FAR struct timeval *olddelta)
 
   if (delta)
     {
-      adjust_usec = (long long)delta->tv_sec * USEC_PER_SEC + delta->tv_usec;
+      adjust_usec = delta->tv_sec * USEC_PER_SEC + delta->tv_usec;
       ret = adjtime_start(adjust_usec);
     }
 
@@ -216,6 +219,7 @@ int adjtime(FAR const struct timeval *delta, FAR struct timeval *olddelta)
       return OK;
     }
 }
+#endif /* !CONFIG_CLOCK_TIMEKEEPING */
 
 /****************************************************************************
  * Name: nxclock_adjtime
@@ -261,7 +265,7 @@ int nxclock_adjtime(clockid_t clock_id, FAR struct timex *buf)
 
       ret = file_ioctl(filep, PTP_CLOCK_ADJTIME,
                        (unsigned long)(uintptr_t)buf);
-      fs_putfilep(filep);
+      file_put(filep);
     }
 #endif
 

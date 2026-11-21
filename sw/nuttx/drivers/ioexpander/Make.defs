@@ -54,6 +54,14 @@ ifeq ($(CONFIG_IOEXPANDER_PCA9538),y)
   CSRCS += pca9538.c
 endif
 
+ifeq ($(CONFIG_IOEXPANDER_PI4IOE5V6408),y)
+  CSRCS += pi4ioe5v6408.c
+endif
+
+ifeq ($(CONFIG_IOEXPANDER_CH422G),y)
+  CSRCS += ch422g.c
+endif
+
 ifeq ($(CONFIG_IOEXPANDER_PCA9557),y)
   CSRCS += pca9557.c
 endif
@@ -68,6 +76,10 @@ endif
 
 ifeq ($(CONFIG_IOEXPANDER_PCF8575),y)
   CSRCS += pcf8575.c
+endif
+
+ifeq ($(CONFIG_IOEXPANDER_PL061),y)
+  CSRCS += pl061.c
 endif
 
 ifeq ($(CONFIG_IOEXPANDER_MCP23X08),y)

@@ -87,7 +87,7 @@
 
 /* Controlling TTY */
 
-#define TIOCSCTTY       _TIOC(0x0018)  /* Make controlling TTY: int */
+#define TIOCSCTTY       _TIOC(0x0018)  /* Make controlling TTY: int (0 == caller) */
 #define TIOCNOTTY       _TIOC(0x0019)  /* Give up controllinog TTY: void */
 
 /* Exclusive mode */
@@ -139,10 +139,8 @@
 #define TIOCGSOFTCAR    _TIOC(0x0024)  /* Get software carrier flag: FAR int* */
 #define TIOCSSOFTCAR    _TIOC(0x0025)  /* Set software carrier flag: FAR const int */
 
-/* Get/set serial line info */
+/* Get the line status register */
 
-#define TIOCGSERIAL     _TIOC(0x0026)  /* Get serial line info: FAR struct serial_struct */
-#define TIOCSSERIAL     _TIOC(0x0027)  /* Set serial line info: FAR const struct serial_struct */
 #define TIOCSERGETLSR   _TIOC(0x0028)  /* Get line status register: FAR int */
 
 /* Serial events  */
@@ -200,6 +198,12 @@
 
 #define SER_SWAP_ENABLED   (1 << 0) /* Enable/disable RX/TX swap */
 
+/* Process group / session (job control) */
+
+#define TIOCGPGRP       _TIOC(0x0037) /* Get foreground process group: FAR pid_t* */
+#define TIOCSPGRP       _TIOC(0x0038) /* Set foreground process group: FAR const pid_t* */
+#define TIOCGSID        _TIOC(0x0039) /* Get session leader: FAR pid_t* */
+
 /****************************************************************************
  * Public Type Definitions
  ****************************************************************************/
@@ -229,14 +233,10 @@ struct serial_rs485
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

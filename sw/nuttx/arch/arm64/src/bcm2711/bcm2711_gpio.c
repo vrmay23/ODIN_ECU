@@ -26,10 +26,11 @@
 
 #include <nuttx/config.h>
 
+#include <sys/param.h>
 #include <nuttx/arch.h>
 
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -45,7 +46,7 @@
 
 /* Number of IRQs for GPIO interrupts */
 
-#define NUM_GPIO_IRQS (sizeof(g_gpio_irqs) / sizeof(g_gpio_irqs[0]))
+#define NUM_GPIO_IRQS (nitems(g_gpio_irqs))
 
 /****************************************************************************
  * Private Types
@@ -264,7 +265,10 @@ static int bcm2711_gpio_irqs_init(void)
   for (int i = 0; i < NUM_GPIO_IRQS; i++)
     {
       err = irq_attach(g_gpio_irqs[i], bcm2711_gpio_interrupt_handler, NULL);
-      if (err) return err;
+      if (err)
+        {
+          return err;
+        }
     }
 
   /* Enable all GPIO IRQs. */
@@ -272,7 +276,10 @@ static int bcm2711_gpio_irqs_init(void)
   for (int i = 0; i < NUM_GPIO_IRQS; i++)
     {
       up_enable_irq(g_gpio_irqs[i]);
-      arm64_gic_irq_set_priority(g_gpio_irqs[i], 0, IRQ_TYPE_LEVEL);
+#ifdef CONFIG_ARCH_IRQPRIO
+      up_prioritize_irq(g_gpio_irqs[i], 0);
+#endif
+      up_set_irq_type(g_gpio_irqs[i], IRQ_HIGH_LEVEL);
     }
 
   /* Mark as initialized. */
@@ -308,6 +315,7 @@ void bcm2711_gpio_set_pulls(uint32_t gpio, bool up, bool down)
   /* Pick direction. */
 
   uint32_t direction = 0;
+
   if (up)
     {
       direction = BCM_GPIO_PULLUP;
@@ -324,6 +332,7 @@ void bcm2711_gpio_set_pulls(uint32_t gpio, bool up, bool down)
   /* Set GPIO pin resistor. */
 
   uint32_t value = 0;
+
   if (gpio <= 15)
     {
       value = (direction << (gpio * 2));
@@ -367,6 +376,7 @@ void bcm2711_gpio_set_func(uint32_t gpio, enum bcm2711_gpio_func_e func)
   DEBUGASSERT(gpio < BCM_GPIO_NUM);
 
   uint32_t value = 0;
+
   if (gpio <= 9)
     {
       value = (g_fsel_map[func] << (gpio * 3));
@@ -377,22 +387,22 @@ void bcm2711_gpio_set_func(uint32_t gpio, enum bcm2711_gpio_func_e func)
       value = (g_fsel_map[func] << ((gpio - 10) * 3));
       modreg32(value, value, BCM_GPIO_GPFSEL1);
     }
-  else if (gpio <= 29 && gpio > 20)
+  else if (gpio <= 29 && gpio > 19)
     {
       value = (g_fsel_map[func] << ((gpio - 20) * 3));
       modreg32(value, value, BCM_GPIO_GPFSEL2);
     }
-  else if (gpio <= 39 && gpio > 30)
+  else if (gpio <= 39 && gpio > 29)
     {
       value = (g_fsel_map[func] << ((gpio - 30) * 3));
       modreg32(value, value, BCM_GPIO_GPFSEL3);
     }
-  else if (gpio <= 49 && gpio > 40)
+  else if (gpio <= 49 && gpio > 39)
     {
       value = (g_fsel_map[func] << ((gpio - 40) * 3));
       modreg32(value, value, BCM_GPIO_GPFSEL4);
     }
-  else if (gpio <= 57 && gpio > 50)
+  else if (gpio <= 57 && gpio > 49)
     {
       value = (g_fsel_map[func] << ((gpio - 50) * 3));
       modreg32(value, value, BCM_GPIO_GPFSEL5);
@@ -415,15 +425,8 @@ void bcm2711_gpio_set_func(uint32_t gpio, enum bcm2711_gpio_func_e func)
 void bcm2711_gpio_pin_set(uint32_t gpio, bool set)
 {
   DEBUGASSERT(gpio < BCM_GPIO_NUM);
-
-  if (set)
-    {
-      bcm2711_gpio_help_set(gpio, BCM_GPIO_GPSET0, BCM_GPIO_GPSET0, true);
-    }
-  else
-    {
-      bcm2711_gpio_help_set(gpio, BCM_GPIO_GPCLR0, BCM_GPIO_GPCLR0, true);
-    }
+  bcm2711_gpio_help_set(gpio, BCM_GPIO_GPSET0, BCM_GPIO_GPSET1, set);
+  bcm2711_gpio_help_set(gpio, BCM_GPIO_GPCLR0, BCM_GPIO_GPCLR1, !set);
 }
 
 /****************************************************************************
@@ -629,7 +632,10 @@ int bcm2711_gpio_irq_attach(uint32_t gpio, xcpt_t isr, void *arg)
   if (!g_gpio_irqs_init)
     {
       ret = bcm2711_gpio_irqs_init();
-      if (ret < 0) return ret; /* Early return if primary attach failed. */
+      if (ret < 0)
+        {
+          return ret; /* Early return if primary attach failed. */
+        }
     }
 
   /* Save handler information for this pin. */

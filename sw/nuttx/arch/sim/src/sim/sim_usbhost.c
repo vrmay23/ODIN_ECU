@@ -35,7 +35,7 @@
 #include <string.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/kmalloc.h>
@@ -43,6 +43,7 @@
 #include <nuttx/usb/usb.h>
 #include <nuttx/usb/usbhost.h>
 #include <nuttx/usb/usbhost_trace.h>
+#include <nuttx/wqueue.h>
 
 #include "sim_usbhost.h"
 #include "sim_internal.h"
@@ -51,7 +52,12 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define SIM_USBHOST_BUFSIZE     256
+/* Configuration descriptors of composite devices are larger than the
+ * enumeration buffer used to be: a UVC camera with several formats and frame
+ * sizes easily exceeds 700 bytes, and some report more than 2 KiB.
+ */
+
+#define SIM_USBHOST_BUFSIZE     4096
 #define SIM_USBHOST_PERIOD      MSEC2TICK(CONFIG_SIM_LOOP_INTERVAL)
 
 #define RHPNDX(rh)              ((rh)->hport.hport.port)
@@ -111,7 +117,7 @@ struct sim_usbhost_s
   sem_t                         pscsem;             /* Semaphore to wait for port status change events */
 
   struct usbhost_devaddr_s      devgen;              /* Address generation data */
-  struct wdog_s                 wdog;
+  struct work_s                 work;
 };
 
 /****************************************************************************
@@ -634,6 +640,73 @@ static int sim_usbhost_asynch(struct usbhost_driver_s *drvr,
 }
 
 /****************************************************************************
+ * Name: sim_usbhost_isocasynch
+ *
+ * Description:
+ *   Queue an isochronous transfer covering several packets and return
+ *   immediately.  The length of every packet is reported on completion, see
+ *   DRVR_ISOCASYNCH().
+ *
+ ****************************************************************************/
+
+#ifndef CONFIG_USBHOST_ISOC_DISABLE
+static int sim_usbhost_isocasynch(struct usbhost_driver_s *drvr,
+                                  usbhost_ep_t ep,
+                                  FAR struct usbhost_isoc_s *isoc,
+                                  usbhost_asynch_t callback, void *arg)
+{
+  struct sim_usbhost_s *priv = (struct sim_usbhost_s *)drvr;
+  struct sim_epinfo_s *epinfo = (struct sim_epinfo_s *)ep;
+  struct host_usb_datareq_s *datareq;
+  int ret;
+
+  DEBUGASSERT(epinfo != NULL && isoc != NULL);
+
+  if (isoc->buffer == NULL || isoc->pktlen == NULL ||
+      isoc->npackets == 0 || isoc->pktsize == 0)
+    {
+      return -EINVAL;
+    }
+
+  if (epinfo->xfrtype != USB_EP_ATTR_XFER_ISOC)
+    {
+      return -EINVAL;
+    }
+
+  datareq = sim_usbhost_allocrq();
+  if (!datareq)
+    {
+      uerr("sim_usbhost_allocrq fail\n");
+      return -ENOMEM;
+    }
+
+  datareq->addr = (epinfo->dirin << 7) + epinfo->epno;
+  datareq->len = isoc->pktsize * isoc->npackets;
+  datareq->xfrtype = epinfo->xfrtype;
+  datareq->maxpacketsize = isoc->pktsize;
+  datareq->callback = callback;
+  datareq->data = isoc->buffer;
+  datareq->priv = arg;
+  datareq->npackets = isoc->npackets;
+  datareq->pktlen = isoc->pktlen;
+
+  nxmutex_lock(&priv->lock);
+
+  ret = host_usbhost_eptrans(datareq);
+
+  nxmutex_unlock(&priv->lock);
+
+  if (ret < 0)
+    {
+      uerr("host_usbhost_eptrans fail: %d\n", ret);
+      sim_usbhost_freerq(datareq);
+    }
+
+  return ret;
+}
+#endif
+
+/****************************************************************************
  * Name: sim_usbhost_transfer
  ****************************************************************************/
 
@@ -709,10 +782,10 @@ static void sim_usbhost_rqcomplete(struct sim_usbhost_s *drvr)
 }
 
 /****************************************************************************
- * Name: sim_usbhost_interrupt
+ * Name: sim_usbhost_work
  ****************************************************************************/
 
-static void sim_usbhost_interrupt(wdparm_t arg)
+static void sim_usbhost_work(void *arg)
 {
   struct sim_usbhost_s *priv = (struct sim_usbhost_s *)arg;
   struct usbhost_hubport_s *hport;
@@ -778,7 +851,8 @@ static void sim_usbhost_interrupt(wdparm_t arg)
         }
     }
 
-  wd_start_next(&priv->wdog, SIM_USBHOST_PERIOD, sim_usbhost_interrupt, arg);
+  work_queue_next_wq(g_work_queue, &priv->work, sim_usbhost_work, priv,
+                     SIM_USBHOST_PERIOD);
 }
 
 /****************************************************************************
@@ -803,6 +877,10 @@ int sim_usbhost_initialize(void)
   ret = usbhost_cdcacm_initialize();
 #endif
 
+#ifdef CONFIG_USBHOST_UVC
+  ret = usbhost_uvc_initialize();
+#endif
+
   /* Initialize the device operations */
 
   priv->drvr.ep0configure   = sim_usbhost_ep0configure;
@@ -819,6 +897,9 @@ int sim_usbhost_initialize(void)
   priv->drvr.disconnect     = sim_usbhost_disconnect;
 #ifdef CONFIG_USBHOST_ASYNCH
   priv->drvr.asynch         = sim_usbhost_asynch;
+#ifndef CONFIG_USBHOST_ISOC_DISABLE
+  priv->drvr.isocasynch     = sim_usbhost_isocasynch;
+#endif
 #endif
 
   /* Initialize the public port representation */
@@ -851,7 +932,8 @@ int sim_usbhost_initialize(void)
       return -ENODEV;
     }
 
-  wd_start(&priv->wdog, 0, sim_usbhost_interrupt, (wdparm_t)priv);
+  work_queue_wq(g_work_queue, &priv->work, sim_usbhost_work, priv,
+                SIM_USBHOST_PERIOD);
 
   return OK;
 }

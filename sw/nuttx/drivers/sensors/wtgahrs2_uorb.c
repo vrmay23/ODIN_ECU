@@ -26,6 +26,7 @@
 
 #include <nuttx/config.h>
 
+#include <nuttx/fs/fs.h>
 #include <nuttx/sensors/wtgahrs2.h>
 #include <nuttx/kthread.h>
 #include <nuttx/kmalloc.h>
@@ -37,11 +38,17 @@
 #include <math.h>
 #include <fcntl.h>
 #include <stdio.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
+
+/* Only float data type supported now */
+
+#ifdef CONFIG_SENSORS_USE_B16
+#  error fixed-point data type not supported yet
+#endif
 
 #define WTGAHRS2_ACCEL_IDX         0
 #define WTGAHRS2_GYRO_IDX          1
@@ -155,6 +162,7 @@ static int wtgahrs2_activate(FAR struct sensor_lowerhalf_s *lower,
                              FAR struct file *filep, bool sw)
 {
   FAR struct wtgahrs2_sensor_s *dev = (FAR struct wtgahrs2_sensor_s *)lower;
+
   dev->enable = sw;
 
   return 0;
@@ -416,7 +424,7 @@ static int wtgahrs2_thread(int argc, FAR char *argv[])
             }
         }
 
-        count -= pos;
+      count -= pos;
     }
 
   return 0;

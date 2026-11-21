@@ -20,6 +20,19 @@
  *
  ****************************************************************************/
 
+/* WARNING for developers:
+ *
+ * This driver uses the legacy style of writing sensor drivers for NuttX. The
+ * project has since decided to adopt a new sensor framework in order to
+ * have a consistent API and feature-set.
+ *
+ * Sensors which use the uORB framework are typically suffixed "_uorb". You
+ * can also visit the documentation about the new sensor framework to learn
+ * more.
+ */
+
+#warning "This is a deprecated legacy sensor driver."
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
@@ -28,7 +41,7 @@
 #include <sys/types.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <poll.h>
 #include <stdio.h>
 
@@ -77,7 +90,7 @@ struct max44009_dev_s
   uint8_t addr;
   uint8_t cref;
   bool int_pending;
-  FAR struct pollfd *fds[CONFIG_MAX44009_NPOLLWAITERS];
+  FAR struct pollfd_s *fds[CONFIG_MAX44009_NPOLLWAITERS];
 };
 
 /****************************************************************************
@@ -92,7 +105,7 @@ static ssize_t max44009_write(FAR struct file *filep, FAR const char *buffer,
                               size_t buflen);
 static int max44009_ioctl(FAR struct file *filep, int cmd,
                           unsigned long arg);
-static int max44009_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int max44009_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                          bool setup);
 
 static int max44009_read_data(FAR struct max44009_dev_s *priv,
@@ -338,6 +351,7 @@ static ssize_t max44009_write(FAR struct file *filep, FAR const char *buffer,
                               size_t buflen)
 {
   ssize_t length = 0;
+
   return length;
 }
 
@@ -719,27 +733,27 @@ static int max44009_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
 
   switch (cmd)
     {
-    case SNIOC_INIT:
-      ret = max44009_init_device(priv, (FAR struct max44009_init_s *)arg);
-      break;
+      case SNIOC_INIT:
+        ret = max44009_init_device(priv, (FAR struct max44009_init_s *)arg);
+        break;
 
-    case SNIOC_THRESHOLD:
-      ret = max44009_set_threshold(priv,
-                                   (FAR struct max44009_threshold_s *)arg);
-      break;
+      case SNIOC_THRESHOLD:
+        ret = max44009_set_threshold(priv,
+                                     (FAR struct max44009_threshold_s *)arg);
+        break;
 
-    case SNIOC_READ_RAW_DATA:
-    case SNIOC_READ_CONVERT_DATA:
-      ret = max44009_read_data(priv, (FAR struct max44009_data_s *)arg);
-      break;
+      case SNIOC_READ_RAW_DATA:
+      case SNIOC_READ_CONVERT_DATA:
+        ret = max44009_read_data(priv, (FAR struct max44009_data_s *)arg);
+        break;
 
-    case SNIOC_START_SELFTEST:
-      ret = max44009_selftest(priv, (FAR struct max44009_data_s *)arg);
-      break;
+      case SNIOC_START_SELFTEST:
+        ret = max44009_selftest(priv, (FAR struct max44009_data_s *)arg);
+        break;
 
-    default:
-      ret = -ENOTTY;
-      break;
+      default:
+        ret = -ENOTTY;
+        break;
     }
 
   nxmutex_unlock(&priv->dev_lock);
@@ -760,7 +774,8 @@ static void max44009_notify(FAR struct max44009_dev_s *priv)
 
   for (i = 0; i < CONFIG_MAX44009_NPOLLWAITERS; i++)
     {
-      FAR struct pollfd *fds = priv->fds[i];
+      FAR struct pollfd_s *fds = priv->fds[i];
+
       if (fds)
         {
           poll_notify(&fds, 1, POLLIN);
@@ -769,7 +784,7 @@ static void max44009_notify(FAR struct max44009_dev_s *priv)
     }
 }
 
-static int max44009_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int max44009_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                          bool setup)
 {
   FAR struct inode *inode;
@@ -834,7 +849,8 @@ static int max44009_poll(FAR struct file *filep, FAR struct pollfd *fds,
     {
       /* This is a request to tear down the poll. */
 
-      FAR struct pollfd **slot = (FAR struct pollfd **)fds->priv;
+      FAR struct pollfd_s **slot = (FAR struct pollfd_s **)fds->priv;
+
       DEBUGASSERT(slot != NULL);
 
       /* Remove all memory of the poll setup */
@@ -886,7 +902,7 @@ int max44009_register(FAR const char *devpath, FAR struct i2c_master_s *i2c,
   priv->config = config;
   nxmutex_init(&priv->dev_lock);
 
-  ret = register_driver(devpath, &g_alsops, 0666, priv);
+  ret = register_driver(devpath, &g_alsops, 0600, priv);
   max44009_dbg("Registered with %d\n", ret);
   if (ret < 0)
     {

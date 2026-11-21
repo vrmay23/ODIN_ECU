@@ -62,22 +62,19 @@
 
 #ifndef __ASSEMBLY__
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
  * Public Function Prototypes
  ****************************************************************************/
 
+#ifdef CONFIG_PWM
 int tlsr82_pwminitialize(const char *devpath, int minor);
+#endif
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

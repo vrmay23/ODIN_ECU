@@ -26,13 +26,14 @@
 
 #include <nuttx/config.h>
 
+#include <sys/param.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <fixedmath.h>
 #include <string.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
@@ -216,10 +217,6 @@
 #define MAG_PM_SUSPEND        (0x18)
 #define MAG_PM_NORMAL         (0x19)
 #define MAG_PM_LOWPOWER       (0x1A)
-
-#ifndef itemsof
-#  define itemsof(array) (sizeof(array)/sizeof(array[0]))
-#endif
 
 /****************************************************************************
  * Private Types
@@ -478,7 +475,7 @@ static int bmi160_seqinit_gyro(struct bmi160_dev_s *priv)
 
   seq_setinstruction(priv->seq,
                      g_bmi160gyroinst,
-                     itemsof(g_bmi160gyroinst));
+                     nitems(g_bmi160gyroinst));
   seq_setsample(priv->seq,
                 BMI160_BYTESPERSAMPLE,
                 0,
@@ -517,7 +514,7 @@ static int bmi160_seqinit_accel(struct bmi160_dev_s *priv)
 
   seq_setinstruction(priv->seq,
                      g_bmi160accelinst,
-                     itemsof(g_bmi160accelinst));
+                     nitems(g_bmi160accelinst));
   seq_setsample(priv->seq,
                 BMI160_BYTESPERSAMPLE,
                 0,
@@ -828,7 +825,7 @@ static int bmi160_devregister(const char *devpath,
 
 #endif
   snprintf(path, sizeof(path), "%s%d", devpath, minor);
-  ret = register_driver(path, fops, 0666, priv);
+  ret = register_driver(path, fops, 0660, priv);
   if (ret < 0)
     {
       snerr("Failed to register driver: %d\n", ret);

@@ -33,8 +33,8 @@
 #include <string.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
 
+#include <nuttx/debug.h>
 #include <nuttx/irq.h>
 #include <nuttx/arch.h>
 #include <nuttx/fs/ioctl.h>
@@ -65,7 +65,7 @@
 
 /* Total number of possible serial devices */
 
-#define STM32_NSERIAL (STM32H7_NUSART + STM32H7_NUART)
+#define STM32_NSERIAL (STM32_NUSART + STM32_NUART)
 
 /* DMA configuration */
 
@@ -81,11 +81,11 @@
 #    if !defined(DMAMAP_USART1_RX)
 #     error "USART1 DMA map not defined (DMAMAP_USART1_RX)"
 #    endif
-#    if DMAMAP_USART1_RX == DMAMAP_DMA12_USART1RX_0 && !defined(CONFIG_STM32H7_DMA1)
-#        error STM32 USART1 using DMAMAP_DMA12_USART1RX_0 for receive DMA requires CONFIG_STM32H7_DMA1
+#    if DMAMAP_USART1_RX == DMAMAP_DMA12_USART1RX_0 && !defined(CONFIG_STM32_DMA1)
+#        error STM32 USART1 using DMAMAP_DMA12_USART1RX_0 for receive DMA requires CONFIG_STM32_DMA1
 #    endif
-#    if DMAMAP_USART1_RX == DMAMAP_DMA12_USART1RX_1 && !defined(CONFIG_STM32H7_DMA2)
-#        error STM32 USART1 using DMAMAP_DMA12_USART1RX_1 for receive DMA requires CONFIG_STM32H7_DMA2
+#    if DMAMAP_USART1_RX == DMAMAP_DMA12_USART1RX_1 && !defined(CONFIG_STM32_DMA2)
+#        error STM32 USART1 using DMAMAP_DMA12_USART1RX_1 for receive DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 
@@ -93,11 +93,11 @@
 #    if !defined(DMAMAP_USART2_RX)
 #     error "USART2 DMA map not defined (DMAMAP_USART2_RX)"
 #    endif
-#    if DMAMAP_USART2_RX == DMAMAP_DMA12_USART2RX_0 && !defined(CONFIG_STM32H7_DMA1)
-#        error STM32 USART2 using DMAMAP_DMA12_USART2RX_0 for receive DMA requires CONFIG_STM32H7_DMA1
+#    if DMAMAP_USART2_RX == DMAMAP_DMA12_USART2RX_0 && !defined(CONFIG_STM32_DMA1)
+#        error STM32 USART2 using DMAMAP_DMA12_USART2RX_0 for receive DMA requires CONFIG_STM32_DMA1
 #    endif
-#    if DMAMAP_USART2_RX == DMAMAP_DMA12_USART2RX_1 && !defined(CONFIG_STM32H7_DMA2)
-#        error STM32 USART2 using DMAMAP_DMA12_USART2RX_1 for receive DMA requires CONFIG_STM32H7_DMA2
+#    if DMAMAP_USART2_RX == DMAMAP_DMA12_USART2RX_1 && !defined(CONFIG_STM32_DMA2)
+#        error STM32 USART2 using DMAMAP_DMA12_USART2RX_1 for receive DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 
@@ -105,11 +105,11 @@
 #    if !defined(DMAMAP_USART3_RX)
 #     error "USART3 DMA map not defined (DMAMAP_USART3_RX)"
 #    endif
-#    if DMAMAP_USART3_RX == DMAMAP_DMA12_USART3RX_0 && !defined(CONFIG_STM32H7_DMA1)
-#        error STM32 USART3 using DMAMAP_DMA12_USART3RX_0 for receive DMA requires CONFIG_STM32H7_DMA1
+#    if DMAMAP_USART3_RX == DMAMAP_DMA12_USART3RX_0 && !defined(CONFIG_STM32_DMA1)
+#        error STM32 USART3 using DMAMAP_DMA12_USART3RX_0 for receive DMA requires CONFIG_STM32_DMA1
 #    endif
-#    if DMAMAP_USART3_RX == DMAMAP_DMA12_USART3RX_1 && !defined(CONFIG_STM32H7_DMA2)
-#        error STM32 USART3 using DMAMAP_DMA12_USART3RX_1 for receive DMA requires CONFIG_STM32H7_DMA2
+#    if DMAMAP_USART3_RX == DMAMAP_DMA12_USART3RX_1 && !defined(CONFIG_STM32_DMA2)
+#        error STM32 USART3 using DMAMAP_DMA12_USART3RX_1 for receive DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 
@@ -117,11 +117,11 @@
 #    if !defined(DMAMAP_UART4_RX)
 #     error "UART4 DMA map not defined (DMAMAP_UART4_RX)"
 #    endif
-#    if DMAMAP_UART4_RX == DMAMAP_DMA12_UART4RX_0 && !defined(CONFIG_STM32H7_DMA1)
-#        error STM32 UART4 using DMAMAP_DMA12_UART4RX_0 for receive DMA requires CONFIG_STM32H7_DMA1
+#    if DMAMAP_UART4_RX == DMAMAP_DMA12_UART4RX_0 && !defined(CONFIG_STM32_DMA1)
+#        error STM32 UART4 using DMAMAP_DMA12_UART4RX_0 for receive DMA requires CONFIG_STM32_DMA1
 #    endif
-#    if DMAMAP_UART4_RX == DMAMAP_DMA12_UART4RX_1 && !defined(CONFIG_STM32H7_DMA2)
-#        error STM32 UART4 using DMAMAP_DMA12_UART4RX_1 for receive DMA requires CONFIG_STM32H7_DMA2
+#    if DMAMAP_UART4_RX == DMAMAP_DMA12_UART4RX_1 && !defined(CONFIG_STM32_DMA2)
+#        error STM32 UART4 using DMAMAP_DMA12_UART4RX_1 for receive DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 
@@ -129,11 +129,11 @@
 #    if !defined(DMAMAP_UART5_RX)
 #     error "UART5 DMA map not defined (DMAMAP_UART5_RX)"
 #    endif
-#    if DMAMAP_UART5_RX == DMAMAP_DMA12_UART5RX_0 && !defined(CONFIG_STM32H7_DMA1)
-#        error STM32 UART5 using DMAMAP_DMA12_UART5RX_0 for receive DMA requires CONFIG_STM32H7_DMA1
+#    if DMAMAP_UART5_RX == DMAMAP_DMA12_UART5RX_0 && !defined(CONFIG_STM32_DMA1)
+#        error STM32 UART5 using DMAMAP_DMA12_UART5RX_0 for receive DMA requires CONFIG_STM32_DMA1
 #    endif
-#    if DMAMAP_UART5_RX == DMAMAP_DMA12_UART5RX_1 && !defined(CONFIG_STM32H7_DMA2)
-#        error STM32 UART5 using DMAMAP_DMA12_UART5RX_1 for receive DMA requires CONFIG_STM32H7_DMA2
+#    if DMAMAP_UART5_RX == DMAMAP_DMA12_UART5RX_1 && !defined(CONFIG_STM32_DMA2)
+#        error STM32 UART5 using DMAMAP_DMA12_UART5RX_1 for receive DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 
@@ -141,11 +141,11 @@
 #    if !defined(DMAMAP_USART6_RX)
 #     error "USART6 DMA map not defined (DMAMAP_USART6_RX)"
 #    endif
-#    if DMAMAP_USART6_RX == DMAMAP_DMA12_USART6RX_0 && !defined(CONFIG_STM32H7_DMA1)
-#        error STM32 USART6 using DMAMAP_DMA12_USART6RX_0 for receive DMA requires CONFIG_STM32H7_DMA1
+#    if DMAMAP_USART6_RX == DMAMAP_DMA12_USART6RX_0 && !defined(CONFIG_STM32_DMA1)
+#        error STM32 USART6 using DMAMAP_DMA12_USART6RX_0 for receive DMA requires CONFIG_STM32_DMA1
 #    endif
-#    if DMAMAP_USART6_RX == DMAMAP_DMA12_USART6RX_1 && !defined(CONFIG_STM32H7_DMA2)
-#        error STM32 USART6 using DMAMAP_DMA12_USART6RX_1 for receive DMA requires CONFIG_STM32H7_DMA2
+#    if DMAMAP_USART6_RX == DMAMAP_DMA12_USART6RX_1 && !defined(CONFIG_STM32_DMA2)
+#        error STM32 USART6 using DMAMAP_DMA12_USART6RX_1 for receive DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 
@@ -153,11 +153,11 @@
 #    if !defined(DMAMAP_UART7_RX)
 #     error "UART7 DMA map not defined (DMAMAP_UART7_RX)"
 #    endif
-#    if DMAMAP_UART7_RX == DMAMAP_DMA12_UART7RX_0 && !defined(CONFIG_STM32H7_DMA1)
-#        error STM32 UART7 using DMAMAP_DMA12_UART7RX_0 for receive DMA requires CONFIG_STM32H7_DMA1
+#    if DMAMAP_UART7_RX == DMAMAP_DMA12_UART7RX_0 && !defined(CONFIG_STM32_DMA1)
+#        error STM32 UART7 using DMAMAP_DMA12_UART7RX_0 for receive DMA requires CONFIG_STM32_DMA1
 #    endif
-#    if DMAMAP_UART7_RX == DMAMAP_DMA12_UART7RX_1 && !defined(CONFIG_STM32H7_DMA2)
-#        error STM32 UART7 using DMAMAP_DMA12_UART7RX_1 for receive DMA requires CONFIG_STM32H7_DMA2
+#    if DMAMAP_UART7_RX == DMAMAP_DMA12_UART7RX_1 && !defined(CONFIG_STM32_DMA2)
+#        error STM32 UART7 using DMAMAP_DMA12_UART7RX_1 for receive DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 
@@ -165,11 +165,11 @@
 #    if !defined(DMAMAP_UART8_RX)
 #     error "UART8 DMA map not defined (DMAMAP_UART8_RX)"
 #    endif
-#    if DMAMAP_UART8_RX == DMAMAP_DMA12_UART8RX_0 && !defined(CONFIG_STM32H7_DMA1)
-#        error STM32 UART8 using DMAMAP_DMA12_UART8RX_0 for receive DMA requires CONFIG_STM32H7_DMA1
+#    if DMAMAP_UART8_RX == DMAMAP_DMA12_UART8RX_0 && !defined(CONFIG_STM32_DMA1)
+#        error STM32 UART8 using DMAMAP_DMA12_UART8RX_0 for receive DMA requires CONFIG_STM32_DMA1
 #    endif
-#    if DMAMAP_UART8_RX == DMAMAP_DMA12_UART8RX_1 && !defined(CONFIG_STM32H7_DMA2)
-#        error STM32 UART8 using DMAMAP_DMA12_UART8RX_1 for receive DMA requires CONFIG_STM32H7_DMA2
+#    if DMAMAP_UART8_RX == DMAMAP_DMA12_UART8RX_1 && !defined(CONFIG_STM32_DMA2)
+#        error STM32 UART8 using DMAMAP_DMA12_UART8RX_1 for receive DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 
@@ -205,14 +205,14 @@
 #    define ARMV7M_DCACHE_LINESIZE 32
 #  endif
 
-#  if !defined(CONFIG_STM32H7_SERIAL_RXDMA_BUFFER_SIZE) || \
-      (CONFIG_STM32H7_SERIAL_RXDMA_BUFFER_SIZE < ARMV7M_DCACHE_LINESIZE)
-#    undef CONFIG_STM32H7_SERIAL_RXDMA_BUFFER_SIZE
-#    define CONFIG_STM32H7_SERIAL_RXDMA_BUFFER_SIZE ARMV7M_DCACHE_LINESIZE
+#  if !defined(CONFIG_STM32_SERIAL_RXDMA_BUFFER_SIZE) || \
+      (CONFIG_STM32_SERIAL_RXDMA_BUFFER_SIZE < ARMV7M_DCACHE_LINESIZE)
+#    undef CONFIG_STM32_SERIAL_RXDMA_BUFFER_SIZE
+#    define CONFIG_STM32_SERIAL_RXDMA_BUFFER_SIZE ARMV7M_DCACHE_LINESIZE
 #  endif
 
 #  define RXDMA_BUFFER_MASK   (ARMV7M_DCACHE_LINESIZE - 1)
-#  define RXDMA_BUFFER_SIZE   ((CONFIG_STM32H7_SERIAL_RXDMA_BUFFER_SIZE \
+#  define RXDMA_BUFFER_SIZE   ((CONFIG_STM32_SERIAL_RXDMA_BUFFER_SIZE \
                                 + RXDMA_BUFFER_MASK) & ~RXDMA_BUFFER_MASK)
 
 /* DMA priority */
@@ -247,11 +247,11 @@
 #    if !defined(DMAMAP_USART1_TX)
 #     error "USART1 DMA map not defined (DMAMAP_USART1_TX)"
 #    endif
-#    if DMAMAP_USART1_TX == DMAMAP_DMA12_USART1TX_0 && !defined(CONFIG_STM32H7_DMA1)
-#        error STM32 USART1 using DMAMAP_DMA12_USART1TX_0 for transmit DMA requires CONFIG_STM32H7_DMA1
+#    if DMAMAP_USART1_TX == DMAMAP_DMA12_USART1TX_0 && !defined(CONFIG_STM32_DMA1)
+#        error STM32 USART1 using DMAMAP_DMA12_USART1TX_0 for transmit DMA requires CONFIG_STM32_DMA1
 #    endif
-#    if DMAMAP_USART1_TX == DMAMAP_DMA12_USART1TX_1 && !defined(CONFIG_STM32H7_DMA2)
-#        error STM32 USART1 using DMAMAP_DMA12_USART1TX_1 for transmit DMA requires CONFIG_STM32H7_DMA2
+#    if DMAMAP_USART1_TX == DMAMAP_DMA12_USART1TX_1 && !defined(CONFIG_STM32_DMA2)
+#        error STM32 USART1 using DMAMAP_DMA12_USART1TX_1 for transmit DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 
@@ -259,11 +259,11 @@
 #    if !defined(DMAMAP_USART2_TX)
 #     error "USART2 DMA map not defined (DMAMAP_USART2_TX)"
 #    endif
-#    if DMAMAP_USART2_TX == DMAMAP_DMA12_USART2TX_0 && !defined(CONFIG_STM32H7_DMA1)
-#        error STM32 USART2 using DMAMAP_DMA12_USART2TX_0 for transmit DMA requires CONFIG_STM32H7_DMA1
+#    if DMAMAP_USART2_TX == DMAMAP_DMA12_USART2TX_0 && !defined(CONFIG_STM32_DMA1)
+#        error STM32 USART2 using DMAMAP_DMA12_USART2TX_0 for transmit DMA requires CONFIG_STM32_DMA1
 #    endif
-#    if DMAMAP_USART2_TX == DMAMAP_DMA12_USART2TX_1 && !defined(CONFIG_STM32H7_DMA2)
-#        error STM32 USART2 using DMAMAP_DMA12_USART2TX_1 for transmit DMA requires CONFIG_STM32H7_DMA2
+#    if DMAMAP_USART2_TX == DMAMAP_DMA12_USART2TX_1 && !defined(CONFIG_STM32_DMA2)
+#        error STM32 USART2 using DMAMAP_DMA12_USART2TX_1 for transmit DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 
@@ -271,11 +271,11 @@
 #    if !defined(DMAMAP_USART3_TX)
 #     error "USART3 DMA map not defined (DMAMAP_USART3_TX)"
 #    endif
-#    if DMAMAP_USART3_TX == DMAMAP_DMA12_USART3TX_0 && !defined(CONFIG_STM32H7_DMA1)
-#        error STM32 USART3 using DMAMAP_DMA12_USART3TX_0 for transmit DMA requires CONFIG_STM32H7_DMA1
+#    if DMAMAP_USART3_TX == DMAMAP_DMA12_USART3TX_0 && !defined(CONFIG_STM32_DMA1)
+#        error STM32 USART3 using DMAMAP_DMA12_USART3TX_0 for transmit DMA requires CONFIG_STM32_DMA1
 #    endif
-#    if DMAMAP_USART3_TX == DMAMAP_DMA12_USART3TX_1 && !defined(CONFIG_STM32H7_DMA2)
-#        error STM32 USART3 using DMAMAP_DMA12_USART3TX_1 for transmit DMA requires CONFIG_STM32H7_DMA2
+#    if DMAMAP_USART3_TX == DMAMAP_DMA12_USART3TX_1 && !defined(CONFIG_STM32_DMA2)
+#        error STM32 USART3 using DMAMAP_DMA12_USART3TX_1 for transmit DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 
@@ -283,11 +283,11 @@
 #    if !defined(DMAMAP_UART4_TX)
 #     error "UART4 DMA map not defined (DMAMAP_UART4_TX)"
 #    endif
-#    if DMAMAP_UART4_TX == DMAMAP_DMA12_UART4TX_0 && !defined(CONFIG_STM32H7_DMA1)
-#        error STM32 UART4 using DMAMAP_DMA12_UART4TX_0 for transmit DMA requires CONFIG_STM32H7_DMA1
+#    if DMAMAP_UART4_TX == DMAMAP_DMA12_UART4TX_0 && !defined(CONFIG_STM32_DMA1)
+#        error STM32 UART4 using DMAMAP_DMA12_UART4TX_0 for transmit DMA requires CONFIG_STM32_DMA1
 #    endif
-#    if DMAMAP_UART4_TX == DMAMAP_DMA12_UART4TX_1 && !defined(CONFIG_STM32H7_DMA2)
-#        error STM32 UART4 using DMAMAP_DMA12_UART4TX_1 for transmit DMA requires CONFIG_STM32H7_DMA2
+#    if DMAMAP_UART4_TX == DMAMAP_DMA12_UART4TX_1 && !defined(CONFIG_STM32_DMA2)
+#        error STM32 UART4 using DMAMAP_DMA12_UART4TX_1 for transmit DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 
@@ -295,11 +295,11 @@
 #    if !defined(DMAMAP_UART5_TX)
 #     error "UART5 DMA map not defined (DMAMAP_UART5_TX)"
 #    endif
-#    if DMAMAP_UART5_TX == DMAMAP_DMA12_UART5TX_0 && !defined(CONFIG_STM32H7_DMA1)
-#        error STM32 UART5 using DMAMAP_DMA12_UART5TX_0 for transmit DMA requires CONFIG_STM32H7_DMA1
+#    if DMAMAP_UART5_TX == DMAMAP_DMA12_UART5TX_0 && !defined(CONFIG_STM32_DMA1)
+#        error STM32 UART5 using DMAMAP_DMA12_UART5TX_0 for transmit DMA requires CONFIG_STM32_DMA1
 #    endif
-#    if DMAMAP_UART5_TX == DMAMAP_DMA12_UART5TX_1 && !defined(CONFIG_STM32H7_DMA2)
-#        error STM32 UART5 using DMAMAP_DMA12_UART5TX_1 for transmit DMA requires CONFIG_STM32H7_DMA2
+#    if DMAMAP_UART5_TX == DMAMAP_DMA12_UART5TX_1 && !defined(CONFIG_STM32_DMA2)
+#        error STM32 UART5 using DMAMAP_DMA12_UART5TX_1 for transmit DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 
@@ -307,11 +307,11 @@
 #    if !defined(DMAMAP_USART6_TX)
 #     error "USART6 DMA map not defined (DMAMAP_USART6_TX)"
 #    endif
-#    if DMAMAP_USART6_TX == DMAMAP_DMA12_USART6TX_0 && !defined(CONFIG_STM32H7_DMA1)
-#        error STM32 USART6 using DMAMAP_DMA12_USART6TX_0 for transmit DMA requires CONFIG_STM32H7_DMA1
+#    if DMAMAP_USART6_TX == DMAMAP_DMA12_USART6TX_0 && !defined(CONFIG_STM32_DMA1)
+#        error STM32 USART6 using DMAMAP_DMA12_USART6TX_0 for transmit DMA requires CONFIG_STM32_DMA1
 #    endif
-#    if DMAMAP_USART6_TX == DMAMAP_DMA12_USART6TX_1 && !defined(CONFIG_STM32H7_DMA2)
-#        error STM32 USART6 using DMAMAP_DMA12_USART6TX_1 for transmit DMA requires CONFIG_STM32H7_DMA2
+#    if DMAMAP_USART6_TX == DMAMAP_DMA12_USART6TX_1 && !defined(CONFIG_STM32_DMA2)
+#        error STM32 USART6 using DMAMAP_DMA12_USART6TX_1 for transmit DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 
@@ -319,11 +319,11 @@
 #    if !defined(DMAMAP_UART7_TX)
 #     error "UART7 DMA map not defined (DMAMAP_UART7_TX)"
 #    endif
-#    if DMAMAP_UART7_TX == DMAMAP_DMA12_UART7TX_0 && !defined(CONFIG_STM32H7_DMA1)
-#        error STM32 UART7 using DMAMAP_DMA12_UART7TX_0 for transmit DMA requires CONFIG_STM32H7_DMA1
+#    if DMAMAP_UART7_TX == DMAMAP_DMA12_UART7TX_0 && !defined(CONFIG_STM32_DMA1)
+#        error STM32 UART7 using DMAMAP_DMA12_UART7TX_0 for transmit DMA requires CONFIG_STM32_DMA1
 #    endif
-#    if DMAMAP_UART7_TX == DMAMAP_DMA12_UART7TX_1 && !defined(CONFIG_STM32H7_DMA2)
-#        error STM32 UART7 using DMAMAP_DMA12_UART7TX_1 for transmit DMA requires CONFIG_STM32H7_DMA2
+#    if DMAMAP_UART7_TX == DMAMAP_DMA12_UART7TX_1 && !defined(CONFIG_STM32_DMA2)
+#        error STM32 UART7 using DMAMAP_DMA12_UART7TX_1 for transmit DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 
@@ -331,11 +331,11 @@
 #    if !defined(DMAMAP_UART8_TX)
 #     error "UART8 DMA map not defined (DMAMAP_UART8_TX)"
 #    endif
-#    if DMAMAP_UART8_TX == DMAMAP_DMA12_UART8TX_0 && !defined(CONFIG_STM32H7_DMA1)
-#        error STM32 UART8 using DMAMAP_DMA12_UART8TX_0 for transmit DMA requires CONFIG_STM32H7_DMA1
+#    if DMAMAP_UART8_TX == DMAMAP_DMA12_UART8TX_0 && !defined(CONFIG_STM32_DMA1)
+#        error STM32 UART8 using DMAMAP_DMA12_UART8TX_0 for transmit DMA requires CONFIG_STM32_DMA1
 #    endif
-#    if DMAMAP_UART8_TX == DMAMAP_DMA12_UART8TX_1 && !defined(CONFIG_STM32H7_DMA2)
-#        error STM32 UART8 using DMAMAP_DMA12_UART8TX_1 for transmit DMA requires CONFIG_STM32H7_DMA2
+#    if DMAMAP_UART8_TX == DMAMAP_DMA12_UART8TX_1 && !defined(CONFIG_STM32_DMA2)
+#        error STM32 UART8 using DMAMAP_DMA12_UART8TX_1 for transmit DMA requires CONFIG_STM32_DMA2
 #    endif
 #  endif
 #endif
@@ -371,7 +371,7 @@
 #endif
 
 #define TXDMA_BUFFER_MASK   (ARMV7M_DCACHE_LINESIZE - 1)
-#define TXDMA_BUFFER_SIZE   ((CONFIG_STM32H7_SERIAL_RXDMA_BUFFER_SIZE \
+#define TXDMA_BUFFER_SIZE   ((CONFIG_STM32_SERIAL_RXDMA_BUFFER_SIZE \
                               + RXDMA_BUFFER_MASK) & ~RXDMA_BUFFER_MASK)
 
 /* If built with CONFIG_ARMV7M_DCACHE Buffers need to be aligned and
@@ -475,8 +475,8 @@
 
 /* Power management definitions */
 
-#if defined(CONFIG_PM) && !defined(CONFIG_STM32H7_PM_SERIAL_ACTIVITY)
-#  define CONFIG_STM32H7_PM_SERIAL_ACTIVITY 10
+#if defined(CONFIG_PM) && !defined(CONFIG_STM32_PM_SERIAL_ACTIVITY)
+#  define CONFIG_STM32_PM_SERIAL_ACTIVITY 10
 #endif
 #if defined(CONFIG_PM)
 #  warning stm32h7 serial power managemnt was taken from stm32f7 and is untested!
@@ -501,7 +501,7 @@
  * See up_restoreusartint where the masking is done.
  */
 
-#ifdef CONFIG_STM32H7_SERIALBRK_BSDCOMPAT
+#ifdef CONFIG_STM32_SERIALBRK_BSDCOMPAT
 #  define USART_CR1_IE_BREAK_INPROGRESS_SHFTS 15
 #  define USART_CR1_IE_BREAK_INPROGRESS (1 << USART_CR1_IE_BREAK_INPROGRESS_SHFTS)
 #endif
@@ -511,13 +511,13 @@
 
 /* Warnings for potentially unsafe configuration combinations. */
 
-#if defined(CONFIG_STM32H7_FLOWCONTROL_BROKEN) && \
+#if defined(CONFIG_STM32_FLOWCONTROL_BROKEN) && \
     !defined(CONFIG_SERIAL_IFLOWCONTROL_WATERMARKS)
-#  error "CONFIG_STM32H7_FLOWCONTROL_BROKEN requires \
+#  error "CONFIG_STM32_FLOWCONTROL_BROKEN requires \
           CONFIG_SERIAL_IFLOWCONTROL_WATERMARKS to be enabled."
 #endif
 
-#ifndef CONFIG_STM32H7_FLOWCONTROL_BROKEN
+#ifndef CONFIG_STM32_FLOWCONTROL_BROKEN
 /* Combination of RXDMA + IFLOWCONTROL does not work as one might expect.
  * Since RXDMA uses circular DMA-buffer, DMA will always keep reading new
  * data from USART peripheral even if DMA buffer underruns. Thus this
@@ -560,7 +560,7 @@
 #    warning "RXDMA and IFLOWCONTROL both enabled for UART8. \
               This combination can lead to data loss."
 #  endif
-#endif /* CONFIG_STM32H7_FLOWCONTROL_BROKEN */
+#endif /* CONFIG_STM32_FLOWCONTROL_BROKEN */
 
 /****************************************************************************
  * Private Types
@@ -690,6 +690,7 @@ static void up_send(struct uart_dev_s *dev, int ch);
 static void up_txint(struct uart_dev_s *dev, bool enable);
 #endif
 static bool up_txready(struct uart_dev_s *dev);
+static bool up_txempty(struct uart_dev_s *dev);
 
 #ifdef SERIAL_HAVE_TXDMA
 static void up_dma_send(struct uart_dev_s *dev);
@@ -744,7 +745,7 @@ static const struct uart_ops_s g_uart_ops =
   .send           = up_send,
   .txint          = up_txint,
   .txready        = up_txready,
-  .txempty        = up_txready,
+  .txempty        = up_txempty,
 };
 #endif
 
@@ -765,7 +766,7 @@ static const struct uart_ops_s g_uart_rxtxdma_ops =
   .send           = up_send,
   .txint          = up_dma_txint,
   .txready        = up_txready,
-  .txempty        = up_txready,
+  .txempty        = up_txempty,
   .dmatxavail     = up_dma_txavailable,
   .dmasend        = up_dma_send,
 };
@@ -788,7 +789,7 @@ static const struct uart_ops_s g_uart_rxdma_ops =
   .send           = up_send,
   .txint          = up_txint,
   .txready        = up_txready,
-  .txempty        = up_txready,
+  .txempty        = up_txempty,
 };
 #endif
 
@@ -809,7 +810,7 @@ static const struct uart_ops_s g_uart_txdma_ops =
   .send           = up_send,
   .txint          = up_dma_txint,
   .txready        = up_txready,
-  .txempty        = up_txready,
+  .txempty        = up_txempty,
   .dmatxavail     = up_dma_txavailable,
   .dmasend        = up_dma_send,
 };
@@ -868,49 +869,49 @@ static char g_uart8rxfifo[RXDMA_BUFFER_SIZE]
 
 /* Receive/Transmit buffers */
 
-#ifdef CONFIG_STM32H7_USART1
+#ifdef CONFIG_STM32_USART1
 static char g_usart1rxbuffer[CONFIG_USART1_RXBUFSIZE];
 static char g_usart1txbuffer[USART1_TXBUFSIZE_ADJUSTED] \
   USART1_TXBUFSIZE_ALGN;
 #endif
 
-#ifdef CONFIG_STM32H7_USART2
+#ifdef CONFIG_STM32_USART2
 static char g_usart2rxbuffer[CONFIG_USART2_RXBUFSIZE];
 static char g_usart2txbuffer[USART2_TXBUFSIZE_ADJUSTED] \
   USART2_TXBUFSIZE_ALGN;
 #endif
 
-#ifdef CONFIG_STM32H7_USART3
+#ifdef CONFIG_STM32_USART3
 static char g_usart3rxbuffer[CONFIG_USART3_RXBUFSIZE];
 static char g_usart3txbuffer[USART3_TXBUFSIZE_ADJUSTED] \
   USART3_TXBUFSIZE_ALGN;
 #endif
 
-#ifdef CONFIG_STM32H7_UART4
+#ifdef CONFIG_STM32_UART4
 static char g_uart4rxbuffer[CONFIG_UART4_RXBUFSIZE];
 static char g_uart4txbuffer[UART4_TXBUFSIZE_ADJUSTED] \
   UART4_TXBUFSIZE_ALGN;
 #endif
 
-#ifdef CONFIG_STM32H7_UART5
+#ifdef CONFIG_STM32_UART5
 static char g_uart5rxbuffer[CONFIG_UART5_RXBUFSIZE];
 static char g_uart5txbuffer[UART5_TXBUFSIZE_ADJUSTED] \
   UART5_TXBUFSIZE_ALGN;
 #endif
 
-#ifdef CONFIG_STM32H7_USART6
+#ifdef CONFIG_STM32_USART6
 static char g_usart6rxbuffer[CONFIG_USART6_RXBUFSIZE];
 static char g_usart6txbuffer[USART6_TXBUFSIZE_ADJUSTED] \
   USART6_TXBUFSIZE_ALGN;
 #endif
 
-#ifdef CONFIG_STM32H7_UART7
+#ifdef CONFIG_STM32_UART7
 static char g_uart7rxbuffer[CONFIG_UART7_RXBUFSIZE];
 static char g_uart7txbuffer[UART7_TXBUFSIZE_ADJUSTED] \
   UART7_TXBUFSIZE_ALGN;
 #endif
 
-#ifdef CONFIG_STM32H7_UART8
+#ifdef CONFIG_STM32_UART8
 static char g_uart8rxbuffer[CONFIG_UART8_RXBUFSIZE];
 static char g_uart8txbuffer[UART8_TXBUFSIZE_ADJUSTED] \
   UART8_TXBUFSIZE_ALGN;
@@ -918,7 +919,7 @@ static char g_uart8txbuffer[UART8_TXBUFSIZE_ADJUSTED] \
 
 /* This describes the state of the STM32 USART1 ports. */
 
-#ifdef CONFIG_STM32H7_USART1
+#ifdef CONFIG_STM32_USART1
 static struct up_dev_s g_usart1priv =
 {
   .dev =
@@ -988,7 +989,7 @@ static struct up_dev_s g_usart1priv =
 
 /* This describes the state of the STM32 USART2 port. */
 
-#ifdef CONFIG_STM32H7_USART2
+#ifdef CONFIG_STM32_USART2
 static struct up_dev_s g_usart2priv =
 {
   .dev =
@@ -1058,7 +1059,7 @@ static struct up_dev_s g_usart2priv =
 
 /* This describes the state of the STM32 USART3 port. */
 
-#ifdef CONFIG_STM32H7_USART3
+#ifdef CONFIG_STM32_USART3
 static struct up_dev_s g_usart3priv =
 {
   .dev =
@@ -1128,7 +1129,7 @@ static struct up_dev_s g_usart3priv =
 
 /* This describes the state of the STM32 UART4 port. */
 
-#ifdef CONFIG_STM32H7_UART4
+#ifdef CONFIG_STM32_UART4
 static struct up_dev_s g_uart4priv =
 {
   .dev =
@@ -1198,7 +1199,7 @@ static struct up_dev_s g_uart4priv =
 
 /* This describes the state of the STM32 UART5 port. */
 
-#ifdef CONFIG_STM32H7_UART5
+#ifdef CONFIG_STM32_UART5
 static struct up_dev_s g_uart5priv =
 {
   .dev =
@@ -1268,7 +1269,7 @@ static struct up_dev_s g_uart5priv =
 
 /* This describes the state of the STM32 USART6 port. */
 
-#ifdef CONFIG_STM32H7_USART6
+#ifdef CONFIG_STM32_USART6
 static struct up_dev_s g_usart6priv =
 {
   .dev =
@@ -1338,7 +1339,7 @@ static struct up_dev_s g_usart6priv =
 
 /* This describes the state of the STM32 UART7 port. */
 
-#ifdef CONFIG_STM32H7_UART7
+#ifdef CONFIG_STM32_UART7
 static struct up_dev_s g_uart7priv =
 {
   .dev =
@@ -1408,7 +1409,7 @@ static struct up_dev_s g_uart7priv =
 
 /* This describes the state of the STM32 UART8 port. */
 
-#ifdef CONFIG_STM32H7_UART8
+#ifdef CONFIG_STM32_UART8
 static struct up_dev_s g_uart8priv =
 {
   .dev =
@@ -1480,28 +1481,28 @@ static struct up_dev_s g_uart8priv =
 
 static struct up_dev_s * const g_uart_devs[STM32_NSERIAL] =
 {
-#ifdef CONFIG_STM32H7_USART1
+#ifdef CONFIG_STM32_USART1
   [0] = &g_usart1priv,
 #endif
-#ifdef CONFIG_STM32H7_USART2
+#ifdef CONFIG_STM32_USART2
   [1] = &g_usart2priv,
 #endif
-#ifdef CONFIG_STM32H7_USART3
+#ifdef CONFIG_STM32_USART3
   [2] = &g_usart3priv,
 #endif
-#ifdef CONFIG_STM32H7_UART4
+#ifdef CONFIG_STM32_UART4
   [3] = &g_uart4priv,
 #endif
-#ifdef CONFIG_STM32H7_UART5
+#ifdef CONFIG_STM32_UART5
   [4] = &g_uart5priv,
 #endif
-#ifdef CONFIG_STM32H7_USART6
+#ifdef CONFIG_STM32_USART6
   [5] = &g_usart6priv,
 #endif
-#ifdef CONFIG_STM32H7_UART7
+#ifdef CONFIG_STM32_UART7
   [6] = &g_uart7priv,
 #endif
-#ifdef CONFIG_STM32H7_UART8
+#ifdef CONFIG_STM32_UART8
   [7] = &g_uart8priv,
 #endif
 };
@@ -1797,7 +1798,7 @@ static void up_set_format(struct uart_dev_s *dev)
   regval &= ~(USART_CR3_CTSE | USART_CR3_RTSE);
 
 #if defined(CONFIG_SERIAL_IFLOWCONTROL) && \
-   !defined(CONFIG_STM32H7_FLOWCONTROL_BROKEN)
+   !defined(CONFIG_STM32_FLOWCONTROL_BROKEN)
   if (priv->iflow && (priv->rts_gpio != 0))
     {
       regval |= USART_CR3_RTSE;
@@ -1952,7 +1953,7 @@ static void up_pm_setsuspend(bool suspend)
 
   g_serialpm.serial_suspended = suspend;
 
-  for (n = 0; n < STM32H7_NUSART + STM32H7_NUART; n++)
+  for (n = 0; n < STM32_NUSART + STM32_NUART; n++)
     {
       struct up_dev_s *priv = g_uart_devs[n];
 
@@ -1988,55 +1989,55 @@ static void up_set_apb_clock(struct uart_dev_s *dev, bool on)
 
   switch (priv->usartbase)
     {
-    default:
-      return;
-#ifdef CONFIG_STM32H7_USART1
-    case STM32_USART1_BASE:
-      rcc_en = RCC_APB2ENR_USART1EN;
-      regaddr = STM32_RCC_APB2ENR;
-      break;
+      default:
+        return;
+#ifdef CONFIG_STM32_USART1
+      case STM32_USART1_BASE:
+        rcc_en = RCC_APB2ENR_USART1EN;
+        regaddr = STM32_RCC_APB2ENR;
+        break;
 #endif
-#ifdef CONFIG_STM32H7_USART2
-    case STM32_USART2_BASE:
-      rcc_en = RCC_APB1LENR_USART2EN;
-      regaddr = STM32_RCC_APB1LENR;
-      break;
+#ifdef CONFIG_STM32_USART2
+      case STM32_USART2_BASE:
+        rcc_en = RCC_APB1LENR_USART2EN;
+        regaddr = STM32_RCC_APB1LENR;
+        break;
 #endif
-#ifdef CONFIG_STM32H7_USART3
-    case STM32_USART3_BASE:
-      rcc_en = RCC_APB1LENR_USART3EN;
-      regaddr = STM32_RCC_APB1LENR;
-      break;
+#ifdef CONFIG_STM32_USART3
+      case STM32_USART3_BASE:
+        rcc_en = RCC_APB1LENR_USART3EN;
+        regaddr = STM32_RCC_APB1LENR;
+        break;
 #endif
-#ifdef CONFIG_STM32H7_UART4
-    case STM32_UART4_BASE:
-      rcc_en = RCC_APB1LENR_UART4EN;
-      regaddr = STM32_RCC_APB1LENR;
-      break;
+#ifdef CONFIG_STM32_UART4
+      case STM32_UART4_BASE:
+        rcc_en = RCC_APB1LENR_UART4EN;
+        regaddr = STM32_RCC_APB1LENR;
+        break;
 #endif
-#ifdef CONFIG_STM32H7_UART5
-    case STM32_UART5_BASE:
-      rcc_en = RCC_APB1LENR_UART5EN;
-      regaddr = STM32_RCC_APB1LENR;
-      break;
+#ifdef CONFIG_STM32_UART5
+      case STM32_UART5_BASE:
+        rcc_en = RCC_APB1LENR_UART5EN;
+        regaddr = STM32_RCC_APB1LENR;
+        break;
 #endif
-#ifdef CONFIG_STM32H7_USART6
-    case STM32_USART6_BASE:
-      rcc_en = RCC_APB2ENR_USART6EN;
-      regaddr = STM32_RCC_APB2ENR;
-      break;
+#ifdef CONFIG_STM32_USART6
+      case STM32_USART6_BASE:
+        rcc_en = RCC_APB2ENR_USART6EN;
+        regaddr = STM32_RCC_APB2ENR;
+        break;
 #endif
-#ifdef CONFIG_STM32H7_UART7
-    case STM32_UART7_BASE:
-      rcc_en = RCC_APB1LENR_UART7EN;
-      regaddr = STM32_RCC_APB1LENR;
-      break;
+#ifdef CONFIG_STM32_UART7
+      case STM32_UART7_BASE:
+        rcc_en = RCC_APB1LENR_UART7EN;
+        regaddr = STM32_RCC_APB1LENR;
+        break;
 #endif
-#ifdef CONFIG_STM32H7_UART8
-    case STM32_UART8_BASE:
-      rcc_en = RCC_APB1LENR_UART8EN;
-      regaddr = STM32_RCC_APB1LENR;
-      break;
+#ifdef CONFIG_STM32_UART8
+      case STM32_UART8_BASE:
+        rcc_en = RCC_APB1LENR_UART8EN;
+        regaddr = STM32_RCC_APB1LENR;
+        break;
 #endif
     }
 
@@ -2082,8 +2083,15 @@ static int up_setup(struct uart_dev_s *dev)
 
   /* Configure pins for USART use */
 
-  stm32_configgpio(priv->tx_gpio);
-  stm32_configgpio(priv->rx_gpio);
+  if (priv->tx_gpio != 0)
+    {
+      stm32_configgpio(priv->tx_gpio);
+    }
+
+  if (priv->rx_gpio != 0)
+    {
+      stm32_configgpio(priv->rx_gpio);
+    }
 
 #ifdef CONFIG_SERIAL_OFLOWCONTROL
   if (priv->cts_gpio != 0)
@@ -2097,7 +2105,7 @@ static int up_setup(struct uart_dev_s *dev)
     {
       uint32_t config = priv->rts_gpio;
 
-#ifdef CONFIG_STM32H7_FLOWCONTROL_BROKEN
+#ifdef CONFIG_STM32_FLOWCONTROL_BROKEN
       /* Instead of letting hw manage this pin, we will bitbang */
 
       config = (config & ~GPIO_MODE_MASK) | GPIO_OUTPUT;
@@ -2295,15 +2303,15 @@ static void up_shutdown(struct uart_dev_s *dev)
 
   up_disableusartint(priv, NULL);
 
-  /* Disable USART APB1/2 clock */
-
-  up_set_apb_clock(dev, false);
-
-  /* Disable Rx, Tx, and the UART */
+  /* Disable Rx, Tx, and the UART, while its clock still runs */
 
   regval  = up_serialin(priv, STM32_USART_CR1_OFFSET);
   regval &= ~(USART_CR1_UE | USART_CR1_TE | USART_CR1_RE);
   up_serialout(priv, STM32_USART_CR1_OFFSET, regval);
+
+  /* Disable USART APB1/2 clock */
+
+  up_set_apb_clock(dev, false);
 
   /* Release pins.
    * "If the serial-attached device is powered down, the TX
@@ -2314,8 +2322,15 @@ static void up_shutdown(struct uart_dev_s *dev)
    *  If not, then this may need to be a configuration option.
    */
 
-  stm32_unconfiggpio(priv->tx_gpio);
-  stm32_unconfiggpio(priv->rx_gpio);
+  if (priv->tx_gpio != 0)
+    {
+      stm32_unconfiggpio(priv->tx_gpio);
+    }
+
+  if (priv->rx_gpio != 0)
+    {
+      stm32_unconfiggpio(priv->rx_gpio);
+    }
 
 #ifdef CONFIG_SERIAL_OFLOWCONTROL
   if (priv->cts_gpio != 0)
@@ -2396,7 +2411,7 @@ static void up_dma_shutdown(struct uart_dev_s *dev)
  * Description:
  *   Configure the USART to operation in interrupt driven mode.  This method
  *   is called when the serial port is opened.  Normally, this is just after
- *   the the setup() method is called, however, the serial console may
+ *   the setup() method is called, however, the serial console may
  *   operate in a non-interrupt driven mode during the boot phase.
  *
  *   RX and TX interrupts are not enabled when by the attach method (unless
@@ -2420,7 +2435,7 @@ static int up_attach(struct uart_dev_s *dev)
        * in the USART
        */
 
-       up_enable_irq(priv->irq);
+      up_enable_irq(priv->irq);
     }
 
   return ret;
@@ -2439,6 +2454,7 @@ static int up_attach(struct uart_dev_s *dev)
 static void up_detach(struct uart_dev_s *dev)
 {
   struct up_dev_s *priv = (struct up_dev_s *)dev->priv;
+
   up_disable_irq(priv->irq);
   irq_detach(priv->irq);
 }
@@ -2463,8 +2479,8 @@ static int up_interrupt(int irq, void *context, void *arg)
 
   /* Report serial activity to the power management logic */
 
-#if defined(CONFIG_PM) && CONFIG_STM32H7_PM_SERIAL_ACTIVITY > 0
-  pm_activity(PM_IDLE_DOMAIN, CONFIG_STM32H7_PM_SERIAL_ACTIVITY);
+#if defined(CONFIG_PM) && CONFIG_STM32_PM_SERIAL_ACTIVITY > 0
+  pm_activity(PM_IDLE_DOMAIN, CONFIG_STM32_PM_SERIAL_ACTIVITY);
 #endif
 
   /* Get the masked USART status word. */
@@ -2577,348 +2593,361 @@ static int up_interrupt(int irq, void *context, void *arg)
 
 static int up_ioctl(struct file *filep, int cmd, unsigned long arg)
 {
-#if defined(CONFIG_SERIAL_TERMIOS) || defined(CONFIG_SERIAL_TIOCSERGSTRUCT) \
-    || defined(CONFIG_STM32H7_USART_SINGLEWIRE) \
-    || defined(CONFIG_STM32H7_SERIALBRK_BSDCOMPAT)
   struct inode      *inode = filep->f_inode;
   struct uart_dev_s *dev   = inode->i_private;
-#endif
-#if defined(CONFIG_SERIAL_TERMIOS) \
-    || defined(CONFIG_STM32H7_USART_SINGLEWIRE) \
-    || defined(CONFIG_STM32H7_SERIALBRK_BSDCOMPAT)
   struct up_dev_s   *priv  = (struct up_dev_s *)dev->priv;
-#endif
   int                ret   = OK;
+
+  UNUSED(inode);
+  UNUSED(dev);
+  UNUSED(priv);
 
   switch (cmd)
     {
 #ifdef CONFIG_SERIAL_TIOCSERGSTRUCT
-    case TIOCSERGSTRUCT:
-      {
-        struct up_dev_s *user = (struct up_dev_s *)arg;
-        if (!user)
-          {
-            ret = -EINVAL;
-          }
-        else
-          {
-            memcpy(user, dev, sizeof(struct up_dev_s));
-          }
-      }
-      break;
+      case TIOCSERGSTRUCT:
+        {
+          struct up_dev_s *user = (struct up_dev_s *)arg;
+
+          if (!user)
+            {
+              ret = -EINVAL;
+            }
+          else
+            {
+              memcpy(user, dev, sizeof(struct up_dev_s));
+            }
+        }
+        break;
 #endif
 
-#ifdef CONFIG_STM32H7_USART_SINGLEWIRE
-    case TIOCSSINGLEWIRE:
-      {
-        uint32_t cr1;
-        uint32_t cr1_ue;
-        irqstate_t flags;
+#ifdef CONFIG_STM32_USART_SINGLEWIRE
+      case TIOCSSINGLEWIRE:
+        {
+          uint32_t cr1;
+          uint32_t cr1_ue;
+          irqstate_t flags;
 
-        flags = enter_critical_section();
+          flags = enter_critical_section();
 
-        /* Get the original state of UE */
+          /* Get the original state of UE */
 
-        cr1  = up_serialin(priv, STM32_USART_CR1_OFFSET);
-        cr1_ue = cr1 & USART_CR1_UE;
-        cr1 &= ~USART_CR1_UE;
+          cr1  = up_serialin(priv, STM32_USART_CR1_OFFSET);
+          cr1_ue = cr1 & USART_CR1_UE;
+          cr1 &= ~USART_CR1_UE;
 
-        /* Disable UE, HDSEL can only be written when UE=0 */
+          /* Disable UE, HDSEL can only be written when UE=0 */
 
-        up_serialout(priv, STM32_USART_CR1_OFFSET, cr1);
+          up_serialout(priv, STM32_USART_CR1_OFFSET, cr1);
 
-        /* Change the TX port to be open-drain/push-pull and enable/disable
-         * half-duplex mode.
-         */
+          /* Change the TX port to be open-drain/push-pull and enable/disable
+           * half-duplex mode.
+           */
 
-        uint32_t cr = up_serialin(priv, STM32_USART_CR3_OFFSET);
+          uint32_t cr = up_serialin(priv, STM32_USART_CR3_OFFSET);
 
-        if ((arg & SER_SINGLEWIRE_ENABLED) != 0)
-          {
-            uint32_t gpio_val = (arg & SER_SINGLEWIRE_PUSHPULL) ==
-                                 SER_SINGLEWIRE_PUSHPULL ?
-                                 GPIO_PUSHPULL : GPIO_OPENDRAIN;
-            gpio_val |= (arg & SER_SINGLEWIRE_PULL_MASK) ==
-                         SER_SINGLEWIRE_PULLUP ?
-                         GPIO_PULLUP : GPIO_FLOAT;
-            gpio_val |= (arg & SER_SINGLEWIRE_PULL_MASK) ==
-                         SER_SINGLEWIRE_PULLDOWN ?
-                         GPIO_PULLDOWN : GPIO_FLOAT;
-            stm32_configgpio((priv->tx_gpio &
-                            ~(GPIO_PUPD_MASK | GPIO_OPENDRAIN)) | gpio_val);
-            cr |= USART_CR3_HDSEL;
-          }
-        else
-          {
-            stm32_configgpio((priv->tx_gpio &
-                            ~(GPIO_PUPD_MASK | GPIO_OPENDRAIN)) |
-                              GPIO_PUSHPULL);
-            cr &= ~USART_CR3_HDSEL;
-          }
+          if ((arg & SER_SINGLEWIRE_ENABLED) != 0)
+            {
+              uint32_t gpio_val = (arg & SER_SINGLEWIRE_PUSHPULL) ==
+                                   SER_SINGLEWIRE_PUSHPULL ?
+                                   GPIO_PUSHPULL : GPIO_OPENDRAIN;
 
-        up_serialout(priv, STM32_USART_CR3_OFFSET, cr);
+              gpio_val |= (arg & SER_SINGLEWIRE_PULL_MASK) ==
+                           SER_SINGLEWIRE_PULLUP ?
+                           GPIO_PULLUP : GPIO_FLOAT;
+              gpio_val |= (arg & SER_SINGLEWIRE_PULL_MASK) ==
+                           SER_SINGLEWIRE_PULLDOWN ?
+                           GPIO_PULLDOWN : GPIO_FLOAT;
+              if (priv->tx_gpio != 0)
+                {
+                  stm32_configgpio((priv->tx_gpio &
+                                    ~(GPIO_PUPD_MASK | GPIO_OPENDRAIN)) |
+                                    gpio_val);
+                }
 
-        /* Re-enable UE if appropriate */
+              cr |= USART_CR3_HDSEL;
+            }
+          else
+            {
+              if (priv->tx_gpio != 0)
+                {
+                  stm32_configgpio((priv->tx_gpio &
+                                    ~(GPIO_PUPD_MASK | GPIO_OPENDRAIN)) |
+                                    GPIO_PUSHPULL);
+                }
 
-        up_serialout(priv, STM32_USART_CR1_OFFSET, cr1 | cr1_ue);
-        leave_critical_section(flags);
-      }
-     break;
+              cr &= ~USART_CR3_HDSEL;
+            }
+
+          up_serialout(priv, STM32_USART_CR3_OFFSET, cr);
+
+          /* Re-enable UE if appropriate */
+
+          up_serialout(priv, STM32_USART_CR1_OFFSET, cr1 | cr1_ue);
+          leave_critical_section(flags);
+        }
+        break;
 #endif
 
-#ifdef CONFIG_STM32H7_USART_INVERT
-    case TIOCSINVERT:
-      {
-        uint32_t cr1;
-        uint32_t cr1_ue;
-        irqstate_t flags;
+#ifdef CONFIG_STM32_USART_INVERT
+      case TIOCSINVERT:
+        {
+          uint32_t cr1;
+          uint32_t cr1_ue;
+          irqstate_t flags;
 
-        flags = enter_critical_section();
+          flags = enter_critical_section();
 
-        /* Get the original state of UE */
+          /* Get the original state of UE */
 
-        cr1    = up_serialin(priv, STM32_USART_CR1_OFFSET);
-        cr1_ue = cr1 & USART_CR1_UE;
-        cr1   &= ~USART_CR1_UE;
+          cr1    = up_serialin(priv, STM32_USART_CR1_OFFSET);
+          cr1_ue = cr1 & USART_CR1_UE;
+          cr1   &= ~USART_CR1_UE;
 
-        /* Disable UE, {R,T}XINV can only be written when UE=0 */
+          /* Disable UE, {R,T}XINV can only be written when UE=0 */
 
-        up_serialout(priv, STM32_USART_CR1_OFFSET, cr1);
+          up_serialout(priv, STM32_USART_CR1_OFFSET, cr1);
 
-        /* Enable/disable signal inversion. */
+          /* Enable/disable signal inversion. */
 
-        uint32_t cr = up_serialin(priv, STM32_USART_CR2_OFFSET);
+          uint32_t cr = up_serialin(priv, STM32_USART_CR2_OFFSET);
 
-        if (arg & SER_INVERT_ENABLED_RX)
-          {
-            cr |= USART_CR2_RXINV;
-          }
-        else
-          {
-            cr &= ~USART_CR2_RXINV;
-          }
+          if (arg & SER_INVERT_ENABLED_RX)
+            {
+              cr |= USART_CR2_RXINV;
+            }
+          else
+            {
+              cr &= ~USART_CR2_RXINV;
+            }
 
-        if (arg & SER_INVERT_ENABLED_TX)
-          {
-            cr |= USART_CR2_TXINV;
-          }
-        else
-          {
-            cr &= ~USART_CR2_TXINV;
-          }
+          if (arg & SER_INVERT_ENABLED_TX)
+            {
+              cr |= USART_CR2_TXINV;
+            }
+          else
+            {
+              cr &= ~USART_CR2_TXINV;
+            }
 
-        up_serialout(priv, STM32_USART_CR2_OFFSET, cr);
+          up_serialout(priv, STM32_USART_CR2_OFFSET, cr);
 
-        /* Re-enable UE if appropriate */
+          /* Re-enable UE if appropriate */
 
-        up_serialout(priv, STM32_USART_CR1_OFFSET, cr1 | cr1_ue);
-        leave_critical_section(flags);
-      }
-     break;
+          up_serialout(priv, STM32_USART_CR1_OFFSET, cr1 | cr1_ue);
+          leave_critical_section(flags);
+        }
+        break;
 #endif
 
-#ifdef CONFIG_STM32H7_USART_SWAP
-    case TIOCSSWAP:
-      {
-        uint32_t cr1;
-        uint32_t cr1_ue;
-        irqstate_t flags;
+#ifdef CONFIG_STM32_USART_SWAP
+      case TIOCSSWAP:
+        {
+          uint32_t cr1;
+          uint32_t cr1_ue;
+          irqstate_t flags;
 
-        flags = enter_critical_section();
+          flags = enter_critical_section();
 
-        /* Get the original state of UE */
+          /* Get the original state of UE */
 
-        cr1    = up_serialin(priv, STM32_USART_CR1_OFFSET);
-        cr1_ue = cr1 & USART_CR1_UE;
-        cr1   &= ~USART_CR1_UE;
+          cr1    = up_serialin(priv, STM32_USART_CR1_OFFSET);
+          cr1_ue = cr1 & USART_CR1_UE;
+          cr1   &= ~USART_CR1_UE;
 
-        /* Disable UE, SWAP can only be written when UE=0 */
+          /* Disable UE, SWAP can only be written when UE=0 */
 
-        up_serialout(priv, STM32_USART_CR1_OFFSET, cr1);
+          up_serialout(priv, STM32_USART_CR1_OFFSET, cr1);
 
-        /* Enable/disable Swap mode. */
+          /* Enable/disable Swap mode. */
 
-        uint32_t cr = up_serialin(priv, STM32_USART_CR2_OFFSET);
+          uint32_t cr = up_serialin(priv, STM32_USART_CR2_OFFSET);
 
-        if (arg == SER_SWAP_ENABLED)
-          {
-            cr |= USART_CR2_SWAP;
-          }
-        else
-          {
-            cr &= ~USART_CR2_SWAP;
-          }
+          if (arg == SER_SWAP_ENABLED)
+            {
+              cr |= USART_CR2_SWAP;
+            }
+          else
+            {
+              cr &= ~USART_CR2_SWAP;
+            }
 
-        up_serialout(priv, STM32_USART_CR2_OFFSET, cr);
+          up_serialout(priv, STM32_USART_CR2_OFFSET, cr);
 
-        /* Re-enable UE if appropriate */
+          /* Re-enable UE if appropriate */
 
-        up_serialout(priv, STM32_USART_CR1_OFFSET, cr1 | cr1_ue);
-        leave_critical_section(flags);
-      }
-     break;
+          up_serialout(priv, STM32_USART_CR1_OFFSET, cr1 | cr1_ue);
+          leave_critical_section(flags);
+        }
+        break;
 #endif
 
 #ifdef CONFIG_SERIAL_TERMIOS
-    case TCGETS:
-      {
-        struct termios *termiosp = (struct termios *)arg;
+      case TCGETS:
+        {
+          struct termios *termiosp = (struct termios *)arg;
 
-        if (!termiosp)
-          {
-            ret = -EINVAL;
-            break;
-          }
+          if (!termiosp)
+            {
+              ret = -EINVAL;
+              break;
+            }
 
-        /* Note that since we only support 8/9 bit modes and
-         * there is no way to report 9-bit mode, we always claim 8.
-         */
+          /* Note that since we only support 8/9 bit modes and
+           * there is no way to report 9-bit mode, we always claim 8.
+           */
 
-        termiosp->c_cflag =
-          ((priv->parity != 0) ? PARENB : 0) |
-          ((priv->parity == 1) ? PARODD : 0) |
-          ((priv->stopbits2) ? CSTOPB : 0) |
+          termiosp->c_cflag =
+            ((priv->parity != 0) ? PARENB : 0) |
+            ((priv->parity == 1) ? PARODD : 0) |
+            ((priv->stopbits2) ? CSTOPB : 0) |
 #ifdef CONFIG_SERIAL_OFLOWCONTROL
-          ((priv->oflow) ? CCTS_OFLOW : 0) |
+            ((priv->oflow) ? CCTS_OFLOW : 0) |
 #endif
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
-          ((priv->iflow) ? CRTS_IFLOW : 0) |
+            ((priv->iflow) ? CRTS_IFLOW : 0) |
 #endif
-          CS8;
+            CS8;
 
-        cfsetispeed(termiosp, priv->baud);
+          cfsetispeed(termiosp, priv->baud);
 
-        /* TODO: CRTS_IFLOW, CCTS_OFLOW */
-      }
-      break;
+          /* TODO: CRTS_IFLOW, CCTS_OFLOW */
+        }
+        break;
 
-    case TCSETS:
-      {
-        struct termios *termiosp = (struct termios *)arg;
+      case TCSETS:
+        {
+          struct termios *termiosp = (struct termios *)arg;
 
-        if (!termiosp)
-          {
-            ret = -EINVAL;
-            break;
-          }
+          if (!termiosp)
+            {
+              ret = -EINVAL;
+              break;
+            }
 
-        /* Perform some sanity checks before accepting any changes */
+          /* Perform some sanity checks before accepting any changes */
 
-        if (((termiosp->c_cflag & CSIZE) != CS8)
+          if (((termiosp->c_cflag & CSIZE) != CS8)
 #ifdef CONFIG_SERIAL_OFLOWCONTROL
-            || ((termiosp->c_cflag & CCTS_OFLOW) && (priv->cts_gpio == 0))
+              || ((termiosp->c_cflag & CCTS_OFLOW) && (priv->cts_gpio == 0))
 #endif
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
-            || ((termiosp->c_cflag & CRTS_IFLOW) && (priv->rts_gpio == 0))
+              || ((termiosp->c_cflag & CRTS_IFLOW) && (priv->rts_gpio == 0))
 #endif
-           )
-          {
-            ret = -EINVAL;
-            break;
-          }
+             )
+            {
+              ret = -EINVAL;
+              break;
+            }
 
-        if (termiosp->c_cflag & PARENB)
-          {
-            priv->parity = (termiosp->c_cflag & PARODD) ? 1 : 2;
-          }
-        else
-          {
-            priv->parity = 0;
-          }
+          if (termiosp->c_cflag & PARENB)
+            {
+              priv->parity = (termiosp->c_cflag & PARODD) ? 1 : 2;
+            }
+          else
+            {
+              priv->parity = 0;
+            }
 
-        priv->stopbits2 = (termiosp->c_cflag & CSTOPB) != 0;
+          priv->stopbits2 = (termiosp->c_cflag & CSTOPB) != 0;
 #ifdef CONFIG_SERIAL_OFLOWCONTROL
-        priv->oflow = (termiosp->c_cflag & CCTS_OFLOW) != 0;
+          priv->oflow = (termiosp->c_cflag & CCTS_OFLOW) != 0;
 #endif
 #ifdef CONFIG_SERIAL_IFLOWCONTROL
-        priv->iflow = (termiosp->c_cflag & CRTS_IFLOW) != 0;
+          priv->iflow = (termiosp->c_cflag & CRTS_IFLOW) != 0;
 #endif
 
-        /* Note that since there is no way to request 9-bit mode
-         * and no way to support 5/6/7-bit modes, we ignore them
-         * all here.
-         */
+          /* Note that since there is no way to request 9-bit mode
+           * and no way to support 5/6/7-bit modes, we ignore them
+           * all here.
+           */
 
-        /* Note that only cfgetispeed is used because we have knowledge
-         * that only one speed is supported.
-         */
+          /* Note that only cfgetispeed is used because we have knowledge
+           * that only one speed is supported.
+           */
 
-        priv->baud = cfgetispeed(termiosp);
+          priv->baud = cfgetispeed(termiosp);
 
-        /* Effect the changes immediately - note that we do not implement
-         * TCSADRAIN / TCSAFLUSH
-         */
+          /* Effect the changes immediately - note that we do not implement
+           * TCSADRAIN / TCSAFLUSH
+           */
 
-        up_set_format(dev);
-      }
-      break;
+          up_set_format(dev);
+        }
+        break;
 #endif /* CONFIG_SERIAL_TERMIOS */
 
-#ifdef CONFIG_STM32H7_USART_BREAKS
-#  ifdef CONFIG_STM32H7_SERIALBRK_BSDCOMPAT
-    case TIOCSBRK:  /* BSD compatibility: Turn break on, unconditionally */
-      {
-        irqstate_t flags;
-        uint32_t tx_break;
+#ifdef CONFIG_STM32_USART_BREAKS
+#  ifdef CONFIG_STM32_SERIALBRK_BSDCOMPAT
+      case TIOCSBRK:  /* BSD compatibility: Turn break on, unconditionally */
+        {
+          irqstate_t flags;
 
-        flags = enter_critical_section();
+          flags = enter_critical_section();
 
-        /* Disable any further tx activity */
+          /* Disable any further tx activity */
 
-        priv->ie |= USART_CR1_IE_BREAK_INPROGRESS;
+          priv->ie |= USART_CR1_IE_BREAK_INPROGRESS;
 
-        up_txint(dev, false);
+          up_txint(dev, false);
 
-        /* Configure TX as a GPIO output pin and Send a break signal */
+          /* Configure TX as a GPIO output pin and Send a break signal */
 
-        tx_break = GPIO_OUTPUT |
-                (~(GPIO_MODE_MASK | GPIO_OUTPUT_SET) & priv->tx_gpio);
-        stm32_configgpio(tx_break);
+          if (priv->tx_gpio != 0)
+            {
+              uint32_t tx_break = GPIO_OUTPUT |
+                      (~(GPIO_MODE_MASK | GPIO_OUTPUT_SET) & priv->tx_gpio);
 
-        leave_critical_section(flags);
-      }
-      break;
+              stm32_configgpio(tx_break);
+            }
 
-    case TIOCCBRK:  /* BSD compatibility: Turn break off, unconditionally */
-      {
-        irqstate_t flags;
+          leave_critical_section(flags);
+        }
+        break;
 
-        flags = enter_critical_section();
+      case TIOCCBRK:  /* BSD compatibility: Turn break off, unconditionally */
+        {
+          irqstate_t flags;
 
-        /* Configure TX back to U(S)ART */
+          flags = enter_critical_section();
 
-        stm32_configgpio(priv->tx_gpio);
+          /* Configure TX back to U(S)ART */
 
-        priv->ie &= ~USART_CR1_IE_BREAK_INPROGRESS;
+          if (priv->tx_gpio != 0)
+            {
+              stm32_configgpio(priv->tx_gpio);
+            }
 
-        /* Enable further tx activity */
+          priv->ie &= ~USART_CR1_IE_BREAK_INPROGRESS;
 
-        up_txint(dev, true);
+          /* Enable further tx activity */
 
-        leave_critical_section(flags);
-      }
-      break;
+          up_txint(dev, true);
+
+          leave_critical_section(flags);
+        }
+        break;
 #  else
-    case TIOCSBRK:  /* No BSD compatibility: Turn break on for M bit times */
-      {
-        uint32_t cr1;
-        irqstate_t flags;
+      case TIOCSBRK:  /* No BSD compatibility: Turn break on for M bit times */
+        {
+          uint32_t cr1;
+          irqstate_t flags;
 
-        flags = enter_critical_section();
-        cr1   = up_serialin(priv, STM32_USART_CR1_OFFSET);
-        up_serialout(priv, STM32_USART_RQR_OFFSET, cr1 | USART_RQR_SBKRQ);
-        leave_critical_section(flags);
-      }
-      break;
+          flags = enter_critical_section();
+          cr1   = up_serialin(priv, STM32_USART_CR1_OFFSET);
+          up_serialout(priv, STM32_USART_RQR_OFFSET, cr1 | USART_RQR_SBKRQ);
+          leave_critical_section(flags);
+        }
+        break;
 
-    case TIOCCBRK:  /* No BSD compatibility: HW does not support stopping a break */
-      break;
+      case TIOCCBRK:  /* No BSD compatibility: HW does not support stopping a break */
+        break;
 #  endif
 #endif
 
-    default:
-      ret = -ENOTTY;
-      break;
+      default:
+        ret = -ENOTTY;
+        break;
     }
 
   return ret;
@@ -3026,6 +3055,7 @@ static void up_rxint(struct uart_dev_s *dev, bool enable)
 static bool up_rxavailable(struct uart_dev_s *dev)
 {
   struct up_dev_s *priv = (struct up_dev_s *)dev->priv;
+
   return ((up_serialin(priv, STM32_USART_ISR_OFFSET) & USART_ISR_RXNE) != 0);
 }
 #endif
@@ -3060,7 +3090,7 @@ static bool up_rxflowcontrol(struct uart_dev_s *dev,
   struct up_dev_s *priv = (struct up_dev_s *)dev->priv;
 
 #if defined(CONFIG_SERIAL_IFLOWCONTROL_WATERMARKS) && \
-    defined(CONFIG_STM32H7_FLOWCONTROL_BROKEN)
+    defined(CONFIG_STM32_FLOWCONTROL_BROKEN)
   if (priv->iflow && (priv->rts_gpio != 0))
     {
       /* Assert/de-assert nRTS set it high resume/stop sending */
@@ -3569,7 +3599,24 @@ static void up_txint(struct uart_dev_s *dev, bool enable)
 static bool up_txready(struct uart_dev_s *dev)
 {
   struct up_dev_s *priv = (struct up_dev_s *)dev->priv;
+
   return ((up_serialin(priv, STM32_USART_ISR_OFFSET) & USART_ISR_TXE) != 0);
+}
+
+/****************************************************************************
+ * Name: up_txempty
+ *
+ * Description:
+ *   Return true if all data has been sent: the TX FIFO and the shift
+ *   register are empty (transmission complete).
+ *
+ ****************************************************************************/
+
+static bool up_txempty(struct uart_dev_s *dev)
+{
+  struct up_dev_s *priv = (struct up_dev_s *)dev->priv;
+
+  return ((up_serialin(priv, STM32_USART_ISR_OFFSET) & USART_ISR_TC) != 0);
 }
 
 /****************************************************************************
@@ -3714,69 +3761,69 @@ static int up_pm_prepare(struct pm_callback_s *cb, int domain,
 
   switch (pmstate)
     {
-    case PM_NORMAL:
-    case PM_IDLE:
-      break;
+      case PM_NORMAL:
+      case PM_IDLE:
+        break;
 
-    case PM_STANDBY:
-    case PM_SLEEP:
+      case PM_STANDBY:
+      case PM_SLEEP:
 
 #ifdef SERIAL_HAVE_RXDMA
-      /* Flush Rx DMA buffers before checking state of serial device
-       * buffers.
-       */
+        /* Flush Rx DMA buffers before checking state of serial device
+         * buffers.
+         */
 
-      stm32_serial_dma_poll();
+        stm32_serial_dma_poll();
 #endif
 
-      /* Check if any of the active ports have data pending on Tx/Rx
-       * buffers.
-       */
+        /* Check if any of the active ports have data pending on Tx/Rx
+         * buffers.
+         */
 
-      for (n = 0; n < STM32H7_NUSART + STM32H7_NUART; n++)
-        {
-          struct up_dev_s *priv = g_uart_devs[n];
+        for (n = 0; n < STM32_NUSART + STM32_NUART; n++)
+          {
+            struct up_dev_s *priv = g_uart_devs[n];
 
-          if (!priv || !priv->initialized)
-            {
-              /* Not active, skip. */
+            if (!priv || !priv->initialized)
+              {
+                /* Not active, skip. */
 
-              continue;
-            }
+                continue;
+              }
 
-          if (priv->suspended)
-            {
-              /* Port already suspended, skip. */
+            if (priv->suspended)
+              {
+                /* Port already suspended, skip. */
 
-              continue;
-            }
+                continue;
+              }
 
-          if (priv->dev.isconsole)
-            {
-              /* Allow losing some debug traces. */
+            if (priv->dev.isconsole)
+              {
+                /* Allow losing some debug traces. */
 
-              continue;
-            }
+                continue;
+              }
 
-          /* Check if port has data pending (Rx & Tx). */
+            /* Check if port has data pending (Rx & Tx). */
 
-          if (priv->dev.xmit.head != priv->dev.xmit.tail)
-            {
-              return ERROR;
-            }
+            if (priv->dev.xmit.head != priv->dev.xmit.tail)
+              {
+                return ERROR;
+              }
 
-          if (priv->dev.recv.head != priv->dev.recv.tail)
-            {
-              return ERROR;
-            }
-        }
-      break;
+            if (priv->dev.recv.head != priv->dev.recv.tail)
+              {
+                return ERROR;
+              }
+          }
+        break;
 
-    default:
+      default:
 
-      /* Should not get here */
+        /* Should not get here */
 
-      break;
+        break;
     }
 
   return OK;
@@ -3799,6 +3846,7 @@ static int up_pm_prepare(struct pm_callback_s *cb, int domain,
  *
  ****************************************************************************/
 
+#ifdef HAVE_UART
 uart_dev_t *stm32_serial_get_uart(int uart_num)
 {
   int uart_idx = uart_num - 1;
@@ -3815,6 +3863,7 @@ uart_dev_t *stm32_serial_get_uart(int uart_num)
 
   return &g_uart_devs[uart_idx]->dev;
 }
+#endif /* HAVE_UART */
 
 /****************************************************************************
  * Name: arm_earlyserialinit
@@ -3883,7 +3932,7 @@ void arm_serialinit(void)
 #if CONSOLE_UART > 0
   uart_register("/dev/console", &g_uart_devs[CONSOLE_UART - 1]->dev);
 
-#ifndef CONFIG_STM32H7_SERIAL_DISABLE_REORDERING
+#ifndef CONFIG_STM32_SERIAL_DISABLE_REORDERING
   /* If not disabled, register the console UART to ttyS0 and exclude
    * it from initializing it further down
    */
@@ -3912,7 +3961,7 @@ void arm_serialinit(void)
           continue;
         }
 
-#ifndef CONFIG_STM32H7_SERIAL_DISABLE_REORDERING
+#ifndef CONFIG_STM32_SERIAL_DISABLE_REORDERING
       /* Don't create a device for the console - we did that above */
 
       if (g_uart_devs[i]->dev.isconsole)
@@ -3943,9 +3992,9 @@ void arm_serialinit(void)
 #ifdef SERIAL_HAVE_RXDMA
 void stm32_serial_dma_poll(void)
 {
-    irqstate_t flags;
+  irqstate_t flags;
 
-    flags = enter_critical_section();
+  flags = enter_critical_section();
 
 #ifdef CONFIG_USART1_RXDMA
   if (g_usart1priv.rxdma != NULL)

@@ -32,7 +32,7 @@
 #include <string.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #ifdef CONFIG_SERIAL_TERMIOS
 #  include <termios.h>
@@ -678,10 +678,10 @@ static void pl011_putc(struct uart_dev_s *dev, int ch)
   FAR struct pl011_uart_port_s *sport = dev->priv;
   irqstate_t flags;
 
-  flags = spin_lock_irqsave(&sport->lock);
+  flags = spin_lock_irqsave_notrace(&sport->lock);
   while (!pl011_txempty(dev));
   pl011_send(dev, ch);
-  spin_unlock_irqrestore(&sport->lock, flags);
+  spin_unlock_irqrestore_notrace(&sport->lock, flags);
 }
 
 /***************************************************************************
@@ -743,17 +743,24 @@ static void pl011_txint(FAR struct uart_dev_s *dev, bool enable)
   FAR struct pl011_uart_port_s *sport = dev->priv;
   irqstate_t flags;
 
-  flags = spin_lock_irqsave(&sport->lock);
-
   if (enable)
     {
+      /* Fake a TX interrupt with the uart lock held, so that the TX
+       * interrupt cannot run uart_xmitchars() during this call.
+       */
+
+      flags = uart_spinlock(dev, true);
+
+      spin_lock(&sport->lock);
       pl011_irq_tx_enable(sport);
-      spin_unlock_irqrestore(&sport->lock, flags);
+      spin_unlock(&sport->lock);
 
       uart_xmitchars(dev);
+      uart_spinunlock(dev, true, flags);
     }
   else
     {
+      flags = spin_lock_irqsave(&sport->lock);
       pl011_irq_tx_disable(sport);
       spin_unlock_irqrestore(&sport->lock, flags);
     }
@@ -795,6 +802,7 @@ static int pl011_receive(FAR struct uart_dev_s *dev,
 static int pl011_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
 {
   int ret = OK;
+
   UNUSED(filep);
   UNUSED(arg);
 
@@ -826,6 +834,7 @@ static int pl011_irq_handler(int irq, FAR void *context, FAR void *arg)
 {
   FAR struct uart_dev_s        *dev = arg;
   FAR struct pl011_uart_port_s *sport;
+
   UNUSED(irq);
   UNUSED(context);
 

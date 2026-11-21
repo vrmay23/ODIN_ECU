@@ -6,6 +6,7 @@
 config FS_PROCFS
 	bool "PROCFS File System"
 	default n
+	depends on !DISABLE_MOUNTPOINT
 	---help---
 		The PROCFS file system provides access to task status and other driver
 		status through the NuttX file system.  The PROCFS may, for example, be
@@ -25,7 +26,6 @@ menu "Exclude individual procfs entries"
 
 config FS_PROCFS_EXCLUDE_BLOCKS
 	bool "Exclude fs/blocks information"
-	depends on !DISABLE_MOUNTPOINT
 	default DEFAULT_SMALL
 	---help---
 		Causes the fs block usage information to be excluded from the procfs
@@ -94,7 +94,6 @@ config FS_PROCFS_EXCLUDE_MODULE
 
 config FS_PROCFS_EXCLUDE_MOUNT
 	bool "Exclude fs/mount information"
-	depends on !DISABLE_MOUNTPOINT
 	default DEFAULT_SMALL
 	---help---
 		Causes the mount point information to be excluded from the procfs
@@ -103,7 +102,6 @@ config FS_PROCFS_EXCLUDE_MOUNT
 
 config FS_PROCFS_EXCLUDE_MOUNTS
 	bool "Exclude mounts"
-	depends on !DISABLE_MOUNTPOINT
 	default DEFAULT_SMALL
 
 config FS_PROCFS_EXCLUDE_NET
@@ -137,7 +135,6 @@ config FS_PROCFS_EXCLUDE_UPTIME
 
 config FS_PROCFS_EXCLUDE_USAGE
 	bool "Exclude fs/usage information"
-	depends on !DISABLE_MOUNTPOINT
 	default DEFAULT_SMALL
 	---help---
 		Causes the fs usage information to be excluded from the procfs
@@ -147,6 +144,16 @@ config FS_PROCFS_EXCLUDE_USAGE
 config FS_PROCFS_EXCLUDE_VERSION
 	bool "Exclude version"
 	default DEFAULT_SMALL
+
+config FS_PROCFS_PROFILER
+	bool "Include fs/profile information"
+	depends on FS_PROFILER && !DEFAULT_SMALL
+	default n
+	---help---
+		Enable the VFS performance profiler procfs node at /proc/fs/profile.
+		This node provides real-time dynamic statistics (call counts, elapsed
+		time) for core VFS operations (read, write, open, close) to help
+		identify filesystem performance bottlenecks and regressions.
 
 config FS_PROCFS_INCLUDE_PRESSURE
 	bool "Include memory pressure notification"

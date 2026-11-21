@@ -28,7 +28,7 @@
 
 #include <stdint.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/cache.h>
 #include <nuttx/init.h>
@@ -195,34 +195,35 @@ void __start(void)
 #ifdef CONFIG_ARCH_CHIP_STM32H7_CORTEXM4
   /* Wait for CM7 initialization done */
 
-  stm32h7_waitfor_cm7();
+  stm32_waitfor_cm7();
 #endif
 
   /* If enabled reset the MPU */
-  
+
   mpu_early_reset();
+
   /* Clear .bss.  We'll do this inline (vs. calling memset) just to be
    * certain that there are no issues with the state of global variables.
    */
-  
+
   for (dest = (uint32_t *)_sbss; dest < (uint32_t *)_ebss; )
     {
       *dest++ = 0;
     }
-  
+
   /* Move the initialized data section from his temporary holding spot in
    * FLASH into the correct place in SRAM.  The correct place in SRAM is
    * give by _sdata and _edata.  The temporary location is in FLASH at the
    * end of all of the other read-only data (.text, .rodata) at _eronly.
    */
-  
+
   for (src = (const uint32_t *)_eronly,
        dest = (uint32_t *)_sdata; dest < (uint32_t *)_edata;
       )
     {
       *dest++ = *src++;
     }
-  
+
   /* Copy any necessary code sections from FLASH to RAM.  The correct
    * destination in SRAM is given by _sramfuncs and _eramfuncs.  The
    * temporary location is in flash after the data initialization code
@@ -304,11 +305,11 @@ void __start(void)
 
 #if defined(CONFIG_ARCH_STM32H7_DUALCORE) && \
     defined(CONFIG_ARCH_CHIP_STM32H7_CORTEXM7) && \
-    defined(CONFIG_STM32H7_CORTEXM4_ENABLED)
+    defined(CONFIG_STM32_CORTEXM4_ENABLED)
 
   /* Start CM4 core after clock configuration is done */
 
-  stm32h7_start_cm4();
+  stm32_start_cm4();
 #endif
 
   nx_start();

@@ -27,10 +27,13 @@
 #include <nuttx/config.h>
 #include <nuttx/compiler.h>
 
+#include <inttypes.h>
+#include <signal.h>
 #include <stdint.h>
 #include <string.h>
-#include <debug.h>
+#include <unistd.h>
 
+#include <nuttx/debug.h>
 #include <nuttx/irq.h>
 #include <nuttx/arch.h>
 #include <nuttx/pci/pci.h>
@@ -211,7 +214,39 @@ static void up_deinit_8259(void)
   outb(X86_PIC_EOI, X86_IO_PORT_PIC1_CMD);
   outb(X86_PIC_EOI, X86_IO_PORT_PIC2_CMD);
 }
+
+/****************************************************************************
+ * Name: up_apic_enable
+ *
+ * Description:
+ *  Enable xAPIC/x2APCI.
+ *
+ ****************************************************************************/
+
+static void up_apic_enable(void)
+{
+  uint32_t apic_base;
+
+  apic_base = read_msr(MSR_IA32_APIC_BASE) & 0xfffff000;
+
+#ifdef CONFIG_ARCH_X86_64_X2APIC
+  /* Enable the APIC in X2APIC MODE */
+
+  write_msr(MSR_IA32_APIC_BASE, apic_base | MSR_IA32_APIC_EN |
+            MSR_IA32_APIC_X2APIC | MSR_IA32_APIC_BSP);
+#else
+  /* Check xAPIC base - for now it must be 0xfee00000 */
+
+  ASSERT(apic_base == APIC_BASE);
+
+  /* Map xAPIC memory region */
+
+  up_map_region((void *)APIC_BASE, 0x1000,
+                X86_PAGE_WR | X86_PAGE_PRESENT |
+                X86_PAGE_NOCACHE | X86_PAGE_GLOBAL);
 #endif
+}
+#endif    /* CONFIG_ARCH_INTEL64_DISABLE_INT_INIT */
 
 /****************************************************************************
  * Name: up_init_apic
@@ -225,62 +260,59 @@ static void up_apic_init(void)
 {
   uint32_t ver;
   uint32_t icrl;
-  uint32_t apic_base;
 
-#ifndef CONFIG_ARCH_INTEL64_DISABLE_INT_INIT
-  /* Enable the APIC in X2APIC MODE */
+#if !defined(CONFIG_ARCH_INTEL64_DISABLE_INT_INIT)
+  /* Enable xAPIC or x2APIC */
 
-  apic_base = read_msr(MSR_IA32_APIC_BASE) & 0xfffff000;
-  write_msr(MSR_IA32_APIC_BASE, apic_base | MSR_IA32_APIC_EN |
-                                MSR_IA32_APIC_X2APIC | MSR_IA32_APIC_BSP);
+  up_apic_enable();
 #endif
 
   /* Enable the APIC and setup an spurious interrupt vector */
 
-  write_msr(MSR_X2APIC_SPIV, MSR_X2APIC_SPIV_EN | IRQ_SPURIOUS);
+  apic_write(APIC_SPIV, APIC_SPIV_EN | IRQ_SPURIOUS);
 
 #ifndef CONFIG_ARCH_INTEL64_DISABLE_INT_INIT
   /* Disable the LINT interrupt lines */
 
-  write_msr(MSR_X2APIC_LINT0, MSR_X2APIC_MASKED);
-  write_msr(MSR_X2APIC_LINT1, MSR_X2APIC_MASKED);
+  apic_write(APIC_LINT0, APIC_MASKED);
+  apic_write(APIC_LINT1, APIC_MASKED);
 
   /* Disable performance counter overflow interrupts on machines which
    * provide that interrupt entry.
    */
 
-  ver = read_msr(MSR_X2APIC_VER);
+  ver = apic_read(APIC_VER);
   if (((ver >> 16) & 0xff) >= 4)
     {
-      write_msr(MSR_X2APIC_LVTPMR, MSR_X2APIC_MASKED);
+      apic_write(APIC_LVTPMR, APIC_MASKED);
     }
 
   /* Map error interrupt to IRQ_ERROR. */
 
-  write_msr(MSR_X2APIC_LERR, MSR_X2APIC_MASKED);
+  apic_write(APIC_LERR, APIC_MASKED);
 
   /* Clear error status register (requires back-to-back writes). */
 
-  write_msr(MSR_X2APIC_ESR, 0);
-  write_msr(MSR_X2APIC_ESR, 0);
+  apic_write(APIC_ESR, 0);
+  apic_write(APIC_ESR, 0);
 
   /* Ack any outstanding interrupts. */
 
-  write_msr(MSR_X2APIC_EOI, 0);
+  apic_write(APIC_EOI, 0);
 
   /* Send an Init Level De-Assert to synchronize arbitration ID's. */
 
-  write_msr(MSR_X2APIC_ICR, MSR_X2APIC_ICR_BCAST | MSR_X2APIC_ICR_INIT |
-                            MSR_X2APIC_ICR_LEVEL);
+  apic_write(APIC_ICR, APIC_ICR_BCAST | APIC_ICR_INIT |
+             APIC_ICR_LEVEL);
   do
     {
-      icrl = read_msr(MSR_X2APIC_ICR);
+      icrl = apic_read(APIC_ICR);
     }
-  while (icrl & MSR_X2APIC_ICR_DELIVS);
+  while (icrl & APIC_ICR_DELIVS);
 
   /* Enable interrupts on the APIC (but not on the processor). */
 
-  write_msr(MSR_X2APIC_TPR, 0);
+  apic_write(APIC_TPR, 0);
 #endif
 }
 
@@ -476,6 +508,117 @@ static int x86_64_fault_panic_isr(int irq, void *c, void *arg)
 }
 
 /****************************************************************************
+ * Name: x86_64_fault_user_isr
+ *
+ * Description:
+ *   A fault that an unprivileged task raised is that task's own doing -- a
+ *   bad pointer, a jump into nothing, or a deliberate reach across the
+ *   kernel/user boundary.  Killing just that task is the whole point of a
+ *   kernel build, so the system carries on and only the offender dies.
+ *   Taken from ring 0 the same fault is the kernel's own and still panics.
+ *
+ *   The CPL in the saved CS is the whole test.  Everything that runs on
+ *   behalf of a user task inside the kernel -- a system call body, an
+ *   interrupt handler, a kernel thread -- runs in ring 0, so a fault there
+ *   is correctly refused recovery.  That is the same discriminator RISC-V
+ *   uses in STATUS_PPP and arm64 in SPSR_MODE_EL0T; x86_64 cannot use
+ *   TCB_FLAG_SYSCALL, which it has never set (see x86_64_syscall()).
+ *
+ ****************************************************************************/
+
+static int x86_64_fault_user_isr(int irq, void *c, void *arg)
+{
+  /* The frame irq_common() saved for this exception, which is also what
+   * x86_64_fullcontextrestore() is going to iretq from.  It arrives as the
+   * dispatch context rather than through running_regs() so that the frame
+   * being tested is certainly the one being rewritten.
+   */
+
+  uint64_t     *regs = (uint64_t *)c;
+  struct tcb_s *tcb  = this_task();
+  struct tcb_s *ptcb;
+  uint64_t      cr2;
+
+  /* The CPL check is the one that decides this.  The task type is checked
+   * as well, as RISC-V does, so that a frame that cannot be trusted -- an
+   * early-boot fault, before any user task exists -- cannot talk its way
+   * into the recovery path with a stale selector.
+   */
+
+  if (((tcb->flags & TCB_FLAG_TTYPE_MASK) == TCB_FLAG_TTYPE_KERNEL) ||
+      ((regs[REG_CS] & X86_GDT_PL_MASK) != X86_GDT_RPL_USER))
+    {
+      return x86_64_fault_panic_isr(irq, c, arg);
+    }
+
+  ptcb = nxsched_get_tcb(tcb->group->tg_pid);
+
+  _alert("Segmentation fault in %s (PID %d: %s)\n",
+         ptcb != NULL ? get_task_name(ptcb) : "<gone>",
+         tcb->pid, get_task_name(tcb));
+
+  /* Only a page fault sets CR2; for the others it is stale */
+
+  if (irq == ISR14)
+    {
+      __asm__ volatile ("mov %%cr2, %%rax; mov %%rax, %0"
+                        : "=m"(cr2) :: "memory", "rax");
+
+      _alert("Exception %d at RIP=%016" PRIx64 " accessing %016" PRIx64
+             ", error code %" PRId64 "\n",
+             irq, regs[REG_RIP], cr2, regs[REG_ERRCODE]);
+    }
+  else
+    {
+      _alert("Exception %d at RIP=%016" PRIx64 ", error code %" PRId64 "\n",
+             irq, regs[REG_RIP], regs[REG_ERRCODE]);
+    }
+
+#ifdef CONFIG_SCHED_BACKTRACE
+  sched_dumpstack(tcb->pid);
+#endif
+
+  tcb->flags |= TCB_FLAG_FORCED_CANCEL;
+
+  /* Return to _exit(SIGSEGV) in ring 0 instead of to the instruction that
+   * faulted, which would only fault again.  The frame this rewrites is the
+   * one x86_64_fullcontextrestore() is about to iretq from, so CS and SS
+   * have to move to the kernel selectors together with RIP:  iretq takes
+   * the target privilege level from the CS it pops and, in long mode, pops
+   * SS with it even when the level does not change.
+   */
+
+  regs[REG_RIP] = (uint64_t)_exit;
+  regs[REG_RDI] = SIGSEGV;
+  regs[REG_CS]  = X86_GDT_CODE_SEL;
+  regs[REG_SS]  = X86_GDT_DATA_SEL;
+  regs[REG_DS]  = X86_GDT_DATA_SEL;
+  regs[REG_ES]  = X86_GDT_DATA_SEL;
+
+  /* RFLAGS is reset rather than carried over.  The faulting task's flags are
+   * its own to set, and DF in particular must be clear on entry to any C
+   * function.  This is the value up_initial_state() gives a new thread.
+   */
+
+  regs[REG_RFLAGS] = X86_64_RFLAGS_IF;
+
+#ifdef CONFIG_ARCH_KERNEL_STACK
+  /* _exit() must not run on the user stack the fault came from:  the address
+   * environment it belongs to is torn down while _exit() is still running on
+   * it.  The task's kernel stack is unused -- the fault was taken in user
+   * mode, so no system call of this task is in flight -- so start from its
+   * top.  The -8 reproduces the offset a call instruction would have left,
+   * which is what the SysV ABI's 16-byte alignment rule is stated against
+   * and what up_initial_state() sets up for the same reason.
+   */
+
+  regs[REG_RSP] = (uint64_t)tcb->xcp.ktopstk - 8;
+#endif
+
+  return 0;
+}
+
+/****************************************************************************
  * Name: x86_64_fault_kill_isr
  ****************************************************************************/
 
@@ -536,20 +679,40 @@ void up_irqinitialize(void)
   up_irq_restore(X86_64_RFLAGS_IF);
 #endif
 
-  /* Attach default handlers for faults */
+  /* The vector table is shared by all CPUs, so attach the common handlers
+   * only once.  Attaching them again on every CPU would add duplicate
+   * entries to the IRQ chains when CONFIG_IRQCHAIN is enabled.
+   */
 
-  irq_attach(ISR0, x86_64_fault_kill_isr, NULL);
-  irq_attach(ISR6, x86_64_fault_panic_isr, NULL);
-  irq_attach(ISR8, x86_64_fault_panic_isr, NULL);
-  irq_attach(ISR13, x86_64_fault_panic_isr, NULL);
-  irq_attach(ISR14, x86_64_fault_panic_isr, NULL);
-  irq_attach(ISR16, x86_64_fault_kill_isr, NULL);
+  if (cpu == 0)
+    {
+      /* Attach default handlers for faults.
+       *
+       * ISR6, ISR13 and ISR14 are attributable to the instruction that
+       * raised them, so an unprivileged task that raises one is killed on
+       * its own and the system runs on.  The double fault is not:  it says
+       * an exception could not be delivered at all, and there is nothing
+       * left to trust.
+       */
+
+      irq_attach(ISR0, x86_64_fault_kill_isr, NULL);
+      irq_attach(ISR6, x86_64_fault_user_isr, NULL);
+      irq_attach(ISR8, x86_64_fault_panic_isr, NULL);
+      irq_attach(ISR13, x86_64_fault_user_isr, NULL);
+      irq_attach(ISR14, x86_64_fault_user_isr, NULL);
+      irq_attach(ISR16, x86_64_fault_kill_isr, NULL);
 
 #ifdef CONFIG_SMP
-  /* Attach TLB shootdown handler */
+      /* Attach TLB shootdown and SMP call handlers.  IPIs don't use the
+       * IOAPIC but are sent directly to the CPU, so up_enable_irq() is not
+       * needed for them.
+       */
 
-  irq_attach(SMP_IPI_TLBSHOOTDOWN_IRQ, x86_64_tlb_handler, NULL);
+      irq_attach(SMP_IPI_TLBSHOOTDOWN_IRQ, x86_64_tlb_handler, NULL);
+      irq_attach(SMP_IPI_CALL_IRQ, x86_64_smp_call_handler, NULL);
+      irq_attach(SMP_IPI_SCHED_IRQ, x86_64_smp_sched_handler, NULL);
 #endif
+    }
 }
 
 /****************************************************************************
@@ -674,12 +837,7 @@ void up_trigger_irq(int irq, cpu_set_t cpuset)
     {
       if (CPU_ISSET(cpu, &cpuset))
         {
-          write_msr(MSR_X2APIC_ICR,
-                    MSR_X2APIC_ICR_FIXED |
-                    MSR_X2APIC_ICR_ASSERT |
-                    MSR_X2APIC_DESTINATION(
-                      (uint64_t)x86_64_cpu_to_loapic(cpu)) |
-                    irq);
+          x86_64_icr_write(cpu, APIC_ICR_FIXED | APIC_ICR_ASSERT | irq);
         }
     }
 }
@@ -795,4 +953,117 @@ int up_connect_irq(const int *irq, int num, uintptr_t *mar, uint32_t *mdr)
     }
 
   return OK;
+}
+
+/****************************************************************************
+ * Name: up_set_irq_type
+ *
+ * Description:
+ *   Config an IRQ trigger type.
+ *
+ ****************************************************************************/
+
+int up_set_irq_type(int irq, int mode)
+{
+  enum ioapic_trigger_mode trigger_mode = 0;
+  uint32_t maxintr;
+  uint32_t data;
+
+  /* Setup the IO-APIC, remap the interrupt to 32~ */
+
+  maxintr = (up_ioapic_read(IOAPIC_REG_VER) >> 16) & 0xff;
+  if (irq < 0 || irq - IRQ0 > maxintr)
+    {
+      return -EINVAL;
+    }
+
+  if (mode == IRQ_RISING_EDGE)
+    {
+      trigger_mode = TRIGGER_RISING_EDGE;
+    }
+  else if (mode == IRQ_FALLING_EDGE)
+    {
+      trigger_mode = TRIGGER_FALLING_EDGE;
+    }
+  else if (mode == IRQ_HIGH_LEVEL)
+    {
+      trigger_mode = TRIGGER_LEVEL_ACTIVE_HIGH;
+    }
+  else if (mode == IRQ_LOW_LEVEL)
+    {
+      trigger_mode = TRIGGER_LEVEL_ACTIVE_LOW;
+    }
+
+  data = up_ioapic_read(IOAPIC_REG_TABLE + (irq - IRQ0) * 2);
+
+  data &= ~TRIGGER_MODE_MASK;
+  data |= trigger_mode;
+
+  up_ioapic_write(IOAPIC_REG_TABLE + (irq - IRQ0) * 2, data);
+
+  return 0;
+}
+
+/****************************************************************************
+ * Name: up_affinity_irq
+ *
+ * Description:
+ *   Set an IRQ affinity by software.
+ *
+ ****************************************************************************/
+
+void up_affinity_irq(int irq, cpu_set_t cpuset)
+{
+  irqstate_t flags = spin_lock_irqsave(&g_irq_spinlock);
+  uint32_t data;
+  int cpu;
+
+  if (irq >= IRQ_MSI_START && irq <= g_msi_now)
+    {
+      /* Affinity for MSI is not supported now.
+       * For x86 this must be done on PCI level as MSI/MSI-X interrupts
+       * bypass IOAPIC.
+       */
+
+      spin_unlock_irqrestore(&g_irq_spinlock, flags);
+      return;
+    }
+
+  for (cpu = 0; cpu < CONFIG_NCPUS; cpu++)
+    {
+      if (CPU_ISSET(cpu, &cpuset))
+        {
+          data = x86_64_cpu_to_loapic(cpu) << 24;
+          up_ioapic_write(IOAPIC_REG_TABLE + (irq - IRQ0) * 2 + 1, data);
+          break;
+        }
+    }
+
+  spin_unlock_irqrestore(&g_irq_spinlock, flags);
+}
+
+/****************************************************************************
+ * Name: x86_64_icr_write
+ *
+ * Description:
+ *   Write ICR request
+ *
+ ****************************************************************************/
+
+void x86_64_icr_write(uint8_t cpu, uint32_t delivery)
+{
+#ifdef CONFIG_ARCH_X86_64_X2APIC
+  /* Get destination - must be LOAPIC id */
+
+  apic_write(APIC_ICR, delivery |
+             X2APIC_DESTINATION((uint64_t)x86_64_cpu_to_loapic(cpu)));
+#else
+  /* ICR high */
+
+  apic_write(APIC_ICR_HIGH, APIC_DESTINATION(x86_64_cpu_to_loapic(cpu)));
+
+  /* ICR low */
+
+  apic_write(APIC_ICR, delivery);
+#endif
 }

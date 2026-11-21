@@ -31,13 +31,9 @@
 
 #ifndef __ASSEMBLY__
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -53,7 +49,7 @@ typedef void (*shutdown_handler_t)(void);
  ****************************************************************************/
 
 /****************************************************************************
- * Name: esp_register_shutdown_handler
+ * Name: esp_register_reset_handler
  *
  * Description:
  *   This function allows you to register a handler that gets invoked before
@@ -68,14 +64,14 @@ typedef void (*shutdown_handler_t)(void);
  *
  ****************************************************************************/
 
-int esp_register_shutdown_handler(shutdown_handler_t handler);
+int esp_register_reset_handler(shutdown_handler_t handler);
 
 /****************************************************************************
- * Name: esp_unregister_shutdown_handler
+ * Name: esp_unregister_reset_handler
  *
  * Description:
  *   This function allows you to unregister a handler which was previously
- *   registered using esp_register_shutdown_handler function.
+ *   registered using esp_register_reset_handler function.
  *
  * Input Parameters:
  *   handler       - Function to execute on restart.
@@ -86,7 +82,7 @@ int esp_register_shutdown_handler(shutdown_handler_t handler);
  *
  ****************************************************************************/
 
-int esp_unregister_shutdown_handler(shutdown_handler_t handler);
+int esp_unregister_reset_handler(shutdown_handler_t handler);
 
 /****************************************************************************
  * Name: up_shutdown_handler
@@ -107,7 +103,6 @@ void up_shutdown_handler(void);
 #ifdef __cplusplus
 }
 #endif
-#undef EXTERN
 
 #endif /* __ASSEMBLY__ */
 #endif /* __ARCH_RISCV_SRC_COMMON_ESPRESSIF_ESP_SYSTEMRESET_H */

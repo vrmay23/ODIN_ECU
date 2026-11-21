@@ -39,15 +39,13 @@
 #endif
 
 #include <nuttx/irq.h>
+#include <arch/barriers.h>
 
 /****************************************************************************
  * Pre-processor Prototypes
  ****************************************************************************/
 
 #ifdef CONFIG_ARCH_ADDRENV
-#if CONFIG_MM_PGSIZE != 4096
-#  error Only pages sizes of 4096 are currently supported (CONFIG_ARCH_ADDRENV)
-#endif
 
 /* All implementations have 4 levels of page tables */
 
@@ -55,6 +53,40 @@
 #define ARCH_SPGTS          (ARCH_PGT_MAX_LEVELS - 1)
 
 #endif /* CONFIG_ARCH_ADDRENV */
+
+#define UP_WFE() __asm__ __volatile__ ("wfe" : : : "memory")
+
+/* Relax hint for spin waiting: YIELD reduces pipeline contention while
+ * polling the lock.  It does not sleep and needs no wake event.
+ */
+
+#define UP_RELAX() __asm__ __volatile__ ("yield")
+
+/* SEV is not a memory access and is not subject to memory ordering,
+ * so a waiter may observe the event before the lock release store
+ * becomes visible, re-read the stale lock and sleep again with the
+ * event already consumed (missed wakeup).  DSB makes the store visible
+ * before SEV.  A waiter sleeping with an exclusive monitor armed is an
+ * exception: it wakes on the monitor clear from the store itself, so it
+ * needs neither SEV nor DSB.  From ARM Reference Manual DDI 0406C,
+ * "Use of WFE and SEV with Locks".
+ */
+
+#define UP_SEV()                          \
+  do                                      \
+    {                                     \
+      UP_DSB();                           \
+      __asm__ __volatile__ ("sev" : : : "memory"); \
+    }                                     \
+  while (0)
+
+/* The kernel keeps the address of the running thread's TLS info in
+ * TPIDR_EL0, so user code finds it whatever stack it runs on.
+ */
+
+#if !defined(__ASSEMBLY__) && !defined(__KERNEL__)
+#  define up_tls_info() ((struct tls_info_s *)read_sysreg(tpidr_el0))
+#endif
 
 /****************************************************************************
  * Inline functions
@@ -115,14 +147,10 @@ typedef struct arch_addrenv_s arch_addrenv_t;
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

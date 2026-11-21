@@ -23,6 +23,14 @@
 if(CONFIG_NIMBLE)
   nuttx_add_library(nimble)
 
+  if(CONFIG_ESPRESSIF_BLE)
+    target_compile_definitions(
+      nimble
+      PRIVATE os_msys_init=nimble_host_os_msys_init
+              ble_sm_alg_gen_dhkey=nimble_host_ble_sm_alg_gen_dhkey
+              ble_sm_alg_gen_key_pair=nimble_host_ble_sm_alg_gen_key_pair)
+  endif()
+
   if(NOT EXISTS ${CMAKE_CURRENT_LIST_DIR}/mynewt-nimble)
     FetchContent_Declare(
       mynewt-nimble
@@ -32,7 +40,7 @@ if(CONFIG_NIMBLE)
           SOURCE_DIR
           ${CMAKE_CURRENT_LIST_DIR}/mynewt-nimble
           BINARY_DIR
-          ${CMAKE_BINARY_DIR}/apps/wireless/bluetooth/nimble/mynewt-nimble
+          ${NUTTX_BINARY_DIR}/apps/wireless/bluetooth/nimble/mynewt-nimble
       DOWNLOAD_NO_PROGRESS true
       TIMEOUT 30)
 
@@ -87,8 +95,10 @@ if(CONFIG_NIMBLE)
       mynewt-nimble/nimble/host/src/ble_att_clt.c
       mynewt-nimble/nimble/host/src/ble_att_cmd.c
       mynewt-nimble/nimble/host/src/ble_att_svr.c
+      mynewt-nimble/nimble/host/src/ble_cs.c
       mynewt-nimble/nimble/host/src/ble_dtm.c
       mynewt-nimble/nimble/host/src/ble_eddystone.c
+      mynewt-nimble/nimble/host/src/ble_eatt.c
       mynewt-nimble/nimble/host/src/ble_gap.c
       mynewt-nimble/nimble/host/src/ble_gattc.c
       mynewt-nimble/nimble/host/src/ble_gatts.c
@@ -114,6 +124,7 @@ if(CONFIG_NIMBLE)
       mynewt-nimble/nimble/host/src/ble_hs_startup.c
       mynewt-nimble/nimble/host/src/ble_hs_stop.c
       mynewt-nimble/nimble/host/src/ble_ibeacon.c
+      mynewt-nimble/nimble/host/src/ble_iso.c
       mynewt-nimble/nimble/host/src/ble_l2cap.c
       mynewt-nimble/nimble/host/src/ble_l2cap_coc.c
       mynewt-nimble/nimble/host/src/ble_l2cap_sig.c
@@ -127,7 +138,8 @@ if(CONFIG_NIMBLE)
       mynewt-nimble/nimble/host/src/ble_store_util.c
       mynewt-nimble/nimble/host/src/ble_uuid.c
       mynewt-nimble/nimble/host/util/src/addr.c
-      mynewt-nimble/nimble/host/store/ram/src/ble_store_ram.c)
+      mynewt-nimble/nimble/host/store/config/src/ble_store_config.c
+      mynewt-nimble/nimble/host/store/config/src/ble_store_config_conf.c)
 
   set(SRCS ${SRCS_PORTING} ${SRCS_NPL} ${SRCS_TRANSPORT} ${SRCS_SERVICES}
            ${SRCS_HOST})
@@ -152,11 +164,10 @@ if(CONFIG_NIMBLE)
       mynewt-nimble/ext/tinycrypt/src/sha256.c
       mynewt-nimble/ext/tinycrypt/src/utils.c)
     target_include_directories(nimble
-                               PRIVATE mynewt-nimble/ext/tinycrypt/include)
+                               PUBLIC mynewt-nimble/ext/tinycrypt/include)
   endif()
 
   if(CONFIG_NIMBLE_MESH)
-    # TODO
     list(
       APPEND
       SRCS
@@ -165,7 +176,37 @@ if(CONFIG_NIMBLE)
       mynewt-nimble/nimble/host/mesh/src/adv_ext.c
       mynewt-nimble/nimble/host/mesh/src/adv_legacy.c
       mynewt-nimble/nimble/host/mesh/src/aes-ccm.c
-      mynewt-nimble/nimble/host/mesh/src/app_keys.c)
+      mynewt-nimble/nimble/host/mesh/src/app_keys.c
+      mynewt-nimble/nimble/host/mesh/src/beacon.c
+      mynewt-nimble/nimble/host/mesh/src/cdb.c
+      mynewt-nimble/nimble/host/mesh/src/cfg.c
+      mynewt-nimble/nimble/host/mesh/src/cfg_cli.c
+      mynewt-nimble/nimble/host/mesh/src/cfg_srv.c
+      mynewt-nimble/nimble/host/mesh/src/crypto.c
+      mynewt-nimble/nimble/host/mesh/src/friend.c
+      mynewt-nimble/nimble/host/mesh/src/glue.c
+      mynewt-nimble/nimble/host/mesh/src/health_cli.c
+      mynewt-nimble/nimble/host/mesh/src/health_srv.c
+      mynewt-nimble/nimble/host/mesh/src/heartbeat.c
+      mynewt-nimble/nimble/host/mesh/src/light_model.c
+      mynewt-nimble/nimble/host/mesh/src/lpn.c
+      mynewt-nimble/nimble/host/mesh/src/mesh.c
+      mynewt-nimble/nimble/host/mesh/src/model_cli.c
+      mynewt-nimble/nimble/host/mesh/src/model_srv.c
+      mynewt-nimble/nimble/host/mesh/src/msg.c
+      mynewt-nimble/nimble/host/mesh/src/net.c
+      mynewt-nimble/nimble/host/mesh/src/pb_adv.c
+      mynewt-nimble/nimble/host/mesh/src/pb_gatt.c
+      mynewt-nimble/nimble/host/mesh/src/pb_gatt_srv.c
+      mynewt-nimble/nimble/host/mesh/src/prov.c
+      mynewt-nimble/nimble/host/mesh/src/prov_device.c
+      mynewt-nimble/nimble/host/mesh/src/provisioner.c
+      mynewt-nimble/nimble/host/mesh/src/proxy_msg.c
+      mynewt-nimble/nimble/host/mesh/src/proxy_srv.c
+      mynewt-nimble/nimble/host/mesh/src/rpl.c
+      mynewt-nimble/nimble/host/mesh/src/settings.c
+      mynewt-nimble/nimble/host/mesh/src/subnet.c
+      mynewt-nimble/nimble/host/mesh/src/transport.c)
     target_include_directories(nimble
                                PUBLIC mynewt-nimble/nimble/host/mesh/include)
   endif()
@@ -183,7 +224,7 @@ if(CONFIG_NIMBLE)
       mynewt-nimble/nimble/host/services/ipss/include
       mynewt-nimble/nimble/host/services/lls/include
       mynewt-nimble/nimble/host/services/tps/include
-      mynewt-nimble/nimble/host/store/ram/include
+      mynewt-nimble/nimble/host/store/config/include
       mynewt-nimble/nimble/transport/include
       mynewt-nimble/porting/nimble/include)
 
@@ -192,8 +233,12 @@ if(CONFIG_NIMBLE)
                   mynewt-nimble/nimble/transport/socket/include)
 
   target_include_directories(nimble PUBLIC include ${INCLUDES})
+  if(NOT CONFIG_NIMBLE_TINYCRYPT)
+    target_link_libraries(nimble PRIVATE mbedtls)
+  endif()
 
-  target_compile_options(nimble PUBLIC -Wno-pointer-to-int-cast -Wno-undef
-                                       -Wno-format -Wno-unused-but-set-variable)
+  target_compile_options(nimble PUBLIC -Wno-undef -Wno-format
+                                       -Wno-unused-but-set-variable)
+
   target_sources(nimble PRIVATE ${SRCS})
 endif()

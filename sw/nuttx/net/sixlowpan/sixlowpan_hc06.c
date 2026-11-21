@@ -60,7 +60,7 @@
 #include <nuttx/config.h>
 
 #include <string.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/mm/iob.h>
 #include <nuttx/net/netdev.h>
@@ -85,6 +85,16 @@
 #  define UNCOMPRESS_PREFLEN(n) (((n) & UNCOMPRESS_PREFLEN_MASK) >> UNCOMPRESS_PREFLEN_SHIFT)
 #define UNCOMPRESS_MACBASED (1 << 8)
 #define UNCOMPRESS_ZEROPAD  (1 << 9)
+
+#define HC06_CHECK(ptr, nbytes, endofframe)                  \
+  do {                                                       \
+    if ((ptr) + (nbytes) > endofframe)                       \
+      {                                                      \
+        nerr("ERROR: HC06 frame truncated at %s:%d\n",       \
+             __func__, __LINE__);                            \
+        return -EINVAL;                                      \
+      }                                                      \
+  } while (0)
 
 /****************************************************************************
  * Private Types
@@ -398,8 +408,9 @@ static uint8_t compress_laddr(FAR const net_ipv6addr_t srcipaddr,
               macaddr->nv_addr[6], macaddr->nv_addr[7]);
         break;
 
-       default:
-         ninfo("           Unsupported addrlen %u\n", macaddr->nv_addrlen);
+      default:
+        ninfo("           Unsupported addrlen %u\n", macaddr->nv_addrlen);
+        break;
     }
 #endif
 
@@ -427,11 +438,15 @@ static uint8_t compress_laddr(FAR const net_ipv6addr_t srcipaddr,
  *   prefpost takes a byte where the first nibble specify prefix count
  *   and the second postfix count (NOTE: 15/0xf ipaddr=16 bytes copy).
  *
+ * Returned Value:
+ *   OK, or -EINVAL if the inline address bytes pass endofframe.
+ *
  ****************************************************************************/
 
-static void uncompress_addr(FAR const struct netdev_varaddr_s *addr,
-                            FAR const uint8_t *prefix, uint16_t prefpost,
-                            FAR net_ipv6addr_t ipaddr)
+static int uncompress_addr(FAR const struct netdev_varaddr_s *addr,
+                           FAR const uint8_t *prefix, uint16_t prefpost,
+                           FAR net_ipv6addr_t ipaddr,
+                           FAR const uint8_t *endofframe)
 {
   FAR const uint8_t *srcptr;
   bool usemac       = (prefpost & UNCOMPRESS_MACBASED) != 0;
@@ -462,6 +477,10 @@ static void uncompress_addr(FAR const struct netdev_varaddr_s *addr,
         {
           postcount = addr->nv_addrlen;
         }
+    }
+  else
+    {
+      HC06_CHECK(g_hc06ptr, postcount, endofframe);
     }
 
   /* Copy any prefix */
@@ -566,6 +585,8 @@ static void uncompress_addr(FAR const struct netdev_varaddr_s *addr,
         NTOHS(ipaddr[2]), NTOHS(ipaddr[3]),
         NTOHS(ipaddr[4]), NTOHS(ipaddr[5]),
         NTOHS(ipaddr[6]), NTOHS(ipaddr[7]));
+
+  return OK;
 }
 
 /****************************************************************************
@@ -870,22 +891,22 @@ int sixlowpan_compresshdr_hc06(FAR struct radio_driver_s *radio,
 
   switch (ipv6->ttl)
     {
-    case 1:
-      iphc0 |= SIXLOWPAN_IPHC_HLIM_1;
-      break;
+      case 1:
+        iphc0 |= SIXLOWPAN_IPHC_HLIM_1;
+        break;
 
-    case 64:
-      iphc0 |= SIXLOWPAN_IPHC_HLIM_64;
-      break;
+      case 64:
+        iphc0 |= SIXLOWPAN_IPHC_HLIM_64;
+        break;
 
-    case 255:
-      iphc0 |= SIXLOWPAN_IPHC_HLIM_255;
-      break;
+      case 255:
+        iphc0 |= SIXLOWPAN_IPHC_HLIM_255;
+        break;
 
-    default:
-      *g_hc06ptr = ipv6->ttl;
-      g_hc06ptr += 1;
-      break;
+      default:
+        *g_hc06ptr = ipv6->ttl;
+        g_hc06ptr += 1;
+        break;
     }
 
   /* Source address - cannot be multicast */
@@ -1166,17 +1187,18 @@ int sixlowpan_compresshdr_hc06(FAR struct radio_driver_s *radio,
  *              FRAGN frames.
  *
  * Returned Value:
- *   None
+ *   On success returns 0 otherwise a negative error
  *
  ****************************************************************************/
 
-void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
-                                  FAR const void *metadata,
-                                  uint16_t iplen, FAR struct iob_s *iob,
-                                  FAR uint8_t *fptr, FAR uint8_t *bptr)
+int sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
+                                 FAR const void *metadata,
+                                 uint16_t iplen, FAR struct iob_s *iob,
+                                 FAR uint8_t *fptr, FAR uint8_t *bptr)
 {
   FAR struct ipv6_hdr_s *ipv6 = (FAR struct ipv6_hdr_s *)bptr;
   struct netdev_varaddr_s addr;
+  FAR uint8_t *endofframe;
   FAR uint8_t *iphc;
   uint8_t iphc0;
   uint8_t iphc1;
@@ -1193,6 +1215,13 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
 
   g_hc06ptr = iphc + 2;
 
+  /* Compute the end of the IOB frame data. All g_hc06ptr accesses
+   * must stay strictly before this pointer. Used by HC06_CHECK()
+   * throughout this function to prevent OOB reads on crafted frames.
+   */
+
+  endofframe = fptr + iob->io_len;
+
   ninfo("fptr=%p g_frame_hdrlen=%u iphc=%02x:%02x:%02x g_hc06ptr=%p\n",
          fptr, g_frame_hdrlen, iphc[0], iphc[1], iphc[2], g_hc06ptr);
 
@@ -1201,6 +1230,7 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
   if ((iphc1 & SIXLOWPAN_IPHC_CID) != 0)
     {
       ninfo("CID flag set. Increase header by one\n");
+      HC06_CHECK(g_hc06ptr, 1, endofframe);
       g_hc06ptr++;
     }
 
@@ -1214,6 +1244,7 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
         {
           /* Traffic class is carried inline */
 
+          HC06_CHECK(g_hc06ptr, 4, endofframe);
           memcpy(&ipv6->tcf, g_hc06ptr + 1, 3);
           tmp        = *g_hc06ptr;
           g_hc06ptr += 4;
@@ -1236,6 +1267,7 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
 
           /* Highest flow label bits + ECN bits */
 
+          HC06_CHECK(g_hc06ptr, 3, endofframe);
           ipv6->tcf = (*g_hc06ptr & 0x0f) | ((*g_hc06ptr >> 2) & 0x30);
           memcpy(&ipv6->flow, g_hc06ptr + 1, 2);
           g_hc06ptr  += 3;
@@ -1252,6 +1284,7 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
         {
           /* Traffic class is inline */
 
+          HC06_CHECK(g_hc06ptr, 1, endofframe);
           ipv6->vtc   = 0x60 | ((*g_hc06ptr >> 2) & 0x0f);
           ipv6->tcf   = ((*g_hc06ptr << 6) & 0xc0) |
                         ((*g_hc06ptr >> 2) & 0x30);
@@ -1274,6 +1307,7 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
     {
       /* Next header is carried inline */
 
+      HC06_CHECK(g_hc06ptr, 1, endofframe);
       ipv6->proto = *g_hc06ptr;
       ninfo("Next header inline: %d\n", ipv6->proto);
       g_hc06ptr += 1;
@@ -1287,6 +1321,7 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
     }
   else
     {
+      HC06_CHECK(g_hc06ptr, 1, endofframe);
       ipv6->ttl  = *g_hc06ptr;
       g_hc06ptr += 1;
     }
@@ -1301,7 +1336,7 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
   if (ret < 0)
     {
       nerr("ERROR: sixlowpan_extract_srcaddr failed: %d\n", ret);
-      return;
+      return ret;
     }
 
   if ((iphc1 & SIXLOWPAN_IPHC_SAC) != 0)
@@ -1319,7 +1354,7 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
           if (addrcontext == NULL)
             {
               nerr("ERROR: Address context not found\n");
-              return;
+              return -ENOENT;
             }
         }
 
@@ -1330,9 +1365,10 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
        * address.
        */
 
-      uncompress_addr(&addr,
-                      tmp != 0 ? addrcontext->prefix : NULL,
-                      g_unc_ctxconf[tmp], ipv6->srcipaddr);
+      ret = uncompress_addr(&addr,
+                            tmp != 0 ? addrcontext->prefix : NULL,
+                            g_unc_ctxconf[tmp], ipv6->srcipaddr,
+                            endofframe);
     }
   else
     {
@@ -1342,8 +1378,13 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
        * address.
        */
 
-      uncompress_addr(&addr, g_llprefix, g_unc_llconf[tmp],
-                      ipv6->srcipaddr);
+      ret = uncompress_addr(&addr, g_llprefix, g_unc_llconf[tmp],
+                            ipv6->srcipaddr, endofframe);
+    }
+
+  if (ret < 0)
+    {
+      return ret;
     }
 
   /* Destination address.
@@ -1359,7 +1400,7 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
   if (ret < 0)
     {
       nerr("ERROR: sixlowpan_extract_srcaddr failed: %d\n", ret);
-      return;
+      return ret;
     }
 
   if ((iphc1 & SIXLOWPAN_IPHC_M) != 0)
@@ -1368,7 +1409,8 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
 
       if ((iphc1 & SIXLOWPAN_IPHC_DAC) != 0)
         {
-          /* TODO: implement this */
+          nwarn("WARNING: Context based multicast compression\n");
+          return -ENOSYS;
         }
       else
         {
@@ -1387,12 +1429,13 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
 
           if (tmp > 0 && tmp < 3)
             {
+              HC06_CHECK(g_hc06ptr, 1, endofframe);
               prefix[1] = *g_hc06ptr;
               g_hc06ptr++;
             }
 
-          uncompress_addr(&addr, prefix, g_unc_mxconf[tmp],
-                          ipv6->destipaddr);
+          ret = uncompress_addr(&addr, prefix, g_unc_mxconf[tmp],
+                                ipv6->destipaddr, endofframe);
         }
     }
   else
@@ -1415,11 +1458,12 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
           if (addrcontext == NULL)
             {
               nerr("ERROR: Address context not found\n");
-              return;
+              return -ENOENT;
             }
 
-          uncompress_addr(&addr, addrcontext->prefix, g_unc_ctxconf[tmp],
-                          ipv6->destipaddr);
+          ret = uncompress_addr(&addr, addrcontext->prefix,
+                                g_unc_ctxconf[tmp], ipv6->destipaddr,
+                                endofframe);
         }
       else
         {
@@ -1427,9 +1471,14 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
            * DAC = 0 - same as SAC.
            */
 
-          uncompress_addr(&addr, g_llprefix, g_unc_llconf[tmp],
-                          ipv6->destipaddr);
+          ret = uncompress_addr(&addr, g_llprefix, g_unc_llconf[tmp],
+                                ipv6->destipaddr, endofframe);
         }
+    }
+
+  if (ret < 0)
+    {
+      return ret;
     }
 
   g_uncomp_hdrlen += IPv6_HDRLEN;
@@ -1438,13 +1487,15 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
 
   if ((iphc0 & SIXLOWPAN_IPHC_NH) != 0)
     {
-      FAR struct udp_hdr_s *udp =
-                            (FAR struct udp_hdr_s *)(bptr + IPv6_HDRLEN);
-
       /* The next header is compressed, NHC is following */
 
+      HC06_CHECK(g_hc06ptr, 1, endofframe);
+
+#ifdef CONFIG_NET_UDP
       if ((*g_hc06ptr & SIXLOWPAN_NHC_UDP_MASK) == SIXLOWPAN_NHC_UDP_ID)
         {
+          FAR struct udp_hdr_s *udp =
+                            (FAR struct udp_hdr_s *)(bptr + IPv6_HDRLEN);
           uint8_t checksum_compressed;
 
           ipv6->proto         = IP_PROTO_UDP;
@@ -1454,81 +1505,90 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
 
           switch (*g_hc06ptr & SIXLOWPAN_NHC_UDP_CS_P_11)
             {
-            case SIXLOWPAN_NHC_UDP_CS_P_00:
+              case SIXLOWPAN_NHC_UDP_CS_P_00:
 
-              /* 1 byte for NHC, 4 byte for ports, 2 bytes chksum */
+                HC06_CHECK(g_hc06ptr, 5, endofframe);
 
-              memcpy(&udp->srcport, g_hc06ptr + 1, 2);
-              memcpy(&udp->destport, g_hc06ptr + 3, 2);
+                /* 1 byte for NHC, 4 byte for ports, 2 bytes chksum */
 
-              ninfo("Uncompressed UDP ports (ptr+5): %x, %x\n",
-                    HTONS(udp->srcport), HTONS(udp->destport));
+                memcpy(&udp->srcport, g_hc06ptr + 1, 2);
+                memcpy(&udp->destport, g_hc06ptr + 3, 2);
 
-              g_hc06ptr += 5;
-              break;
+                ninfo("Uncompressed UDP ports (ptr+5): %x, %x\n",
+                      HTONS(udp->srcport), HTONS(udp->destport));
 
-            case SIXLOWPAN_NHC_UDP_CS_P_01:
+                g_hc06ptr += 5;
+                break;
 
-              /* 1 byte for NHC + source 16bit inline, dest = 0xF0 + 8 bit
-               * inline
-               */
+              case SIXLOWPAN_NHC_UDP_CS_P_01:
 
-              ninfo("Decompressing destination\n");
+                HC06_CHECK(g_hc06ptr, 4, endofframe);
 
-              memcpy(&udp->srcport, g_hc06ptr + 1, 2);
-              udp->destport =
-                HTONS(SIXLOWPAN_UDP_8_BIT_PORT_MIN + (*(g_hc06ptr + 3)));
+                /* 1 byte for NHC + source 16bit inline, dest = 0xF0 + 8 bit
+                 * inline
+                 */
 
-              ninfo("Uncompressed UDP ports (ptr+4): %x, %x\n",
-                    HTONS(udp->srcport), HTONS(udp->destport));
+                ninfo("Decompressing destination\n");
 
-              g_hc06ptr += 4;
-              break;
+                memcpy(&udp->srcport, g_hc06ptr + 1, 2);
+                udp->destport =
+                  HTONS(SIXLOWPAN_UDP_8_BIT_PORT_MIN + (*(g_hc06ptr + 3)));
 
-            case SIXLOWPAN_NHC_UDP_CS_P_10:
+                ninfo("Uncompressed UDP ports (ptr+4): %x, %x\n",
+                      HTONS(udp->srcport), HTONS(udp->destport));
 
-              /* 1 byte for NHC + source = 0xF0 + 8bit inline, dest = 16 bit
-               * inline
-               */
+                g_hc06ptr += 4;
+                break;
 
-              ninfo("Decompressing source\n");
+              case SIXLOWPAN_NHC_UDP_CS_P_10:
 
-              udp->srcport =
-                HTONS(SIXLOWPAN_UDP_8_BIT_PORT_MIN + (*(g_hc06ptr + 1)));
-              memcpy(&udp->destport, g_hc06ptr + 2, 2);
+                HC06_CHECK(g_hc06ptr, 4, endofframe);
 
-              ninfo("Uncompressed UDP ports (ptr+4): %x, %x\n",
-                    HTONS(udp->srcport), HTONS(udp->destport));
+                /* 1 byte for NHC + source = 0xF0 + 8bit inline,
+                 * dest = 16 bit inline
+                 */
 
-              g_hc06ptr += 4;
-              break;
+                ninfo("Decompressing source\n");
 
-            case SIXLOWPAN_NHC_UDP_CS_P_11:
+                udp->srcport =
+                  HTONS(SIXLOWPAN_UDP_8_BIT_PORT_MIN + (*(g_hc06ptr + 1)));
+                memcpy(&udp->destport, g_hc06ptr + 2, 2);
 
-              /* 1 byte for NHC, 1 byte for ports */
+                ninfo("Uncompressed UDP ports (ptr+4): %x, %x\n",
+                      HTONS(udp->srcport), HTONS(udp->destport));
 
-              udp->srcport =
-                HTONS(SIXLOWPAN_UDP_4_BIT_PORT_MIN +
-                          (*(g_hc06ptr + 1) >> 4));
-              udp->destport =
-                HTONS(SIXLOWPAN_UDP_4_BIT_PORT_MIN +
-                          ((*(g_hc06ptr + 1)) & 0x0f));
+                g_hc06ptr += 4;
+                break;
 
-              ninfo("Uncompressed UDP ports (ptr+2): %x, %x\n",
-                    HTONS(udp->srcport), HTONS(udp->destport));
+              case SIXLOWPAN_NHC_UDP_CS_P_11:
 
-              g_hc06ptr += 2;
-              break;
+                HC06_CHECK(g_hc06ptr, 2, endofframe);
 
-            default:
-              nerr("ERROR: Error unsupported UDP compression\n");
-              return;
+                /* 1 byte for NHC, 1 byte for ports */
+
+                udp->srcport =
+                  HTONS(SIXLOWPAN_UDP_4_BIT_PORT_MIN +
+                            (*(g_hc06ptr + 1) >> 4));
+                udp->destport =
+                  HTONS(SIXLOWPAN_UDP_4_BIT_PORT_MIN +
+                            ((*(g_hc06ptr + 1)) & 0x0f));
+
+                ninfo("Uncompressed UDP ports (ptr+2): %x, %x\n",
+                      HTONS(udp->srcport), HTONS(udp->destport));
+
+                g_hc06ptr += 2;
+                break;
+
+              default:
+                nerr("ERROR: Error unsupported UDP compression\n");
+                return -EINVAL;
             }
 
           if (!checksum_compressed)
             {
               /* Has_checksum, default */
 
+              HC06_CHECK(g_hc06ptr, 2, endofframe);
               memcpy(&udp->udpchksum, g_hc06ptr, 2);
               g_hc06ptr += 2;
 
@@ -1541,6 +1601,15 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
 
           g_uncomp_hdrlen += UDP_HDRLEN;
         }
+      else
+        {
+          nwarn("WARNING: Unsupported next header compression\n");
+          return -EPROTONOSUPPORT;
+        }
+#else
+      nwarn("WARNING: Next header compression unsupported\n");
+      return -EPROTONOSUPPORT;
+#endif /* CONFIG_NET_UDP */
     }
 
   g_frame_hdrlen = g_hc06ptr - fptr;
@@ -1563,14 +1632,19 @@ void sixlowpan_uncompresshdr_hc06(FAR struct radio_driver_s *radio,
       ipv6->len[1] = (iplen - IPv6_HDRLEN) & 0x00ff;
     }
 
+#ifdef CONFIG_NET_UDP
   /* Length field in UDP header */
 
   if (ipv6->proto == IP_PROTO_UDP)
     {
       FAR struct udp_hdr_s *udp =
                           (FAR struct udp_hdr_s *)(bptr + IPv6_HDRLEN);
+
       memcpy(&udp->udplen, &ipv6->len[0], 2);
     }
+#endif /* CONFIG_NET_UDP */
+
+  return OK;
 }
 
 #endif /* CONFIG_NET_6LOWPAN_COMPRESSION_HC06 */

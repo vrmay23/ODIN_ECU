@@ -34,7 +34,7 @@
 
 #include <stdlib.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <assert.h>
 
 #include <nuttx/elf.h>
@@ -153,6 +153,8 @@ int up_relocateadd(const Elf64_Rela *rel, const Elf64_Sym *sym,
 
   switch (relotype)
     {
+      case R_X86_64_NONE:
+        break;
       case R_X86_64_64: /* S + A */
         *(uint64_t *)addr = sym->st_value + rel->r_addend;
         break;

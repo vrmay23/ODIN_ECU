@@ -22,7 +22,7 @@ config MCUBOOT_REPOSITORY
 
 config MCUBOOT_VERSION
 	string "MCUboot version"
-	default "457be0cf3fb03e9e09938728dece8f03309db973"
+	default "d6267bdb7f60a00f068b750f9efa2b6cb36bf47e"
 	---help---
 		Defines MCUboot version to be downloaded. Either release tag
 		or commit hash should be specified. Using newer MCUboot version

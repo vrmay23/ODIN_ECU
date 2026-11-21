@@ -48,6 +48,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <pthread.h>
 #include <unistd.h>
 #include <dirent.h>
 #include <strings.h>
@@ -57,7 +58,7 @@
 #include <libgen.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <arpa/inet.h>
 
@@ -139,11 +140,11 @@ static uint8_t ftpd_listoption(FAR char **param);
 static int ftpd_listbuffer(FAR struct ftpd_session_s *session,
                            FAR char *path, FAR struct stat *st,
                            FAR char *buffer, size_t buflen,
-                           unsigned int opton);
+                           unsigned int option);
 static int fptd_listscan(FAR struct ftpd_session_s *session,
-                         FAR char *path, unsigned int opton);
+                         FAR char *path, unsigned int option);
 static int ftpd_list(FAR struct ftpd_session_s *session,
-                     unsigned int opton);
+                     unsigned int option);
 
 /* Command handlers */
 
@@ -327,6 +328,7 @@ static FAR struct ftpd_account_s *ftpd_account_new(FAR const char *user,
 static void ftpd_account_free(FAR struct ftpd_account_s *account)
 {
   struct ftpd_account_s *prev;
+
   DEBUGASSERT(account);
 
   /* Back up to the first entry in the list */
@@ -369,6 +371,7 @@ static int ftpd_account_setpassword(FAR struct ftpd_account_s *account,
                                     FAR const char *passwd)
 {
   FAR char *temp;
+
   DEBUGASSERT(account);
 
   /* Make of copy of the password string (if it is non-null) */
@@ -405,6 +408,7 @@ static int ftpd_account_add(FAR struct ftpd_server_s *server,
 {
   FAR struct ftpd_account_s *head;
   FAR struct ftpd_account_s *tail;
+
   DEBUGASSERT(server && account);
 
   /* Find the beginning of the list */
@@ -626,6 +630,11 @@ static bool ftpd_account_login(FAR struct ftpd_session_s *session,
       if (account->home != NULL)
         {
           home = strdup(account->home);
+          if (home == NULL)
+            {
+              ftpd_account_free(account);
+              return false;
+            }
         }
 
       flags = account->flags;
@@ -644,6 +653,11 @@ static bool ftpd_account_login(FAR struct ftpd_session_s *session,
         {
           home = strdup(home);
         }
+
+      if (home == NULL)
+        {
+          return false;
+        }
     }
 
   if ((flags & FTPD_ACCOUNTFLAG_ADMIN) != 0)
@@ -651,6 +665,12 @@ static bool ftpd_account_login(FAR struct ftpd_session_s *session,
       /* admin user */
 
       session->home = strdup("/");
+      if (session->home == NULL)
+        {
+          free(home);
+          return false;
+        }
+
       session->work = home;
     }
   else
@@ -659,6 +679,12 @@ static bool ftpd_account_login(FAR struct ftpd_session_s *session,
 
       session->home = home;
       session->work = strdup("/");
+      if (session->work == NULL)
+        {
+          free(home);
+          session->home = NULL;
+          return false;
+        }
     }
 
   return true;
@@ -827,6 +853,7 @@ static int ftpd_rxpoll(int sd, int timeout)
   else if (ret < 0)
     {
       int errval = errno;
+
       ninfo("poll() failed: %d\n", errval);
       return -errval;
     }
@@ -869,6 +896,7 @@ static int ftpd_txpoll(int sd, int timeout)
   else if (ret < 0)
     {
       int errval = errno;
+
       ninfo("poll() failed: %d\n", errval);
       return -errval;
     }
@@ -916,6 +944,7 @@ static int ftpd_accept(int sd, FAR void *addr, FAR socklen_t *addrlen,
   if (acceptsd < 0)
     {
       int errval = errno;
+
       nerr("ERROR: accept() failed: %d\n", errval);
       return -errval;
     }
@@ -975,6 +1004,7 @@ static ssize_t ftpd_send(int sd, FAR const void *data, size_t size,
   if (timeout >= 0)
     {
       int status = ftpd_txpoll(sd, timeout);
+
       if (status < 0)
         {
           ninfo("ftpd_rxpoll: %d\n", status);
@@ -984,10 +1014,11 @@ static ssize_t ftpd_send(int sd, FAR const void *data, size_t size,
 
   /* Then send the data (waiting if necessary) */
 
-  ret = send(sd, data, size, 0);
+  ret = send(sd, data, size, MSG_NOSIGNAL);
   if (ret < 0)
     {
       int errval = errno;
+
       nerr("ERROR: send() failed: %d\n", errval);
       return -errval;
     }
@@ -1050,6 +1081,7 @@ static int ftpd_dataopen(FAR struct ftpd_session_s *session)
       if (session->data.sd < 0)
         {
           int errval = errno;
+
           nerr("ERROR: socket() failed: %d\n", errval);
           ftpd_response(session->cmd.sd, session->txtimeout,
                         g_respfmt1, 451, ' ', "Socket error !");
@@ -1063,6 +1095,7 @@ static int ftpd_dataopen(FAR struct ftpd_session_s *session)
       if (ret < 0)
         {
           int errval = errno;
+
           nerr("ERROR: connect() failed: %d\n", errval);
           ftpd_response(session->cmd.sd, session->txtimeout,
                         g_respfmt1, 451, ' ', "Connect error !");
@@ -1071,15 +1104,15 @@ static int ftpd_dataopen(FAR struct ftpd_session_s *session)
         }
 
 #ifdef CONFIG_NET_SOLINGER
-        {
-          struct linger ling;
+      {
+        struct linger ling;
 
-          memset(&ling, 0, sizeof(ling));
-          ling.l_onoff  = 1;
-          ling.l_linger = 4;
-          setsockopt(session->data.sd, SOL_SOCKET, SO_LINGER, &ling,
-                     sizeof(ling));
-        }
+        memset(&ling, 0, sizeof(ling));
+        ling.l_onoff  = 1;
+        ling.l_linger = 4;
+        setsockopt(session->data.sd, SOL_SOCKET, SO_LINGER, &ling,
+                   sizeof(ling));
+      }
 #endif
 
       return OK;
@@ -1104,15 +1137,15 @@ static int ftpd_dataopen(FAR struct ftpd_session_s *session)
   session->data.sd = sd;
 
 #ifdef CONFIG_NET_SOLINGER
-    {
-      struct linger ling;
+  {
+    struct linger ling;
 
-      memset(&ling, 0, sizeof(ling));
-      ling.l_onoff = 1;
-      ling.l_linger = 4;
-      setsockopt(session->data.sd, SOL_SOCKET, SO_LINGER,
-                 &ling, sizeof(ling));
-    }
+    memset(&ling, 0, sizeof(ling));
+    ling.l_onoff = 1;
+    ling.l_linger = 4;
+    setsockopt(session->data.sd, SOL_SOCKET, SO_LINGER,
+               &ling, sizeof(ling));
+  }
 #endif
 
   return OK;
@@ -1206,11 +1239,12 @@ static FAR struct ftpd_server_s *ftpd_openserver(int port,
       return NULL;
     }
 
-    {
-      int reuse = 1;
-      setsockopt(server->sd, SOL_SOCKET, SO_REUSEADDR,
-                 &reuse, sizeof(reuse));
-    }
+  {
+    int reuse = 1;
+
+    setsockopt(server->sd, SOL_SOCKET, SO_REUSEADDR,
+               &reuse, sizeof(reuse));
+  }
 
   /* Bind the socket to the address */
 
@@ -1702,6 +1736,7 @@ static off_t ftpd_offsatoi(FAR const char *filename, off_t offset)
   if (outstream == NULL)
     {
       int errval = errno;
+
       nerr("ERROR: Failed to open %s: %d\n", filename, errval);
       return -errval;
     }
@@ -1797,7 +1832,7 @@ static int ftpd_stream(FAR struct ftpd_session_s *session, int cmdtype)
 
       case 1: /* stor */
         oflags = O_CREAT | O_WRONLY;
-         break;
+        break;
 
       case 2: /* appe */
         oflags = O_CREAT | O_WRONLY | O_APPEND;
@@ -1987,6 +2022,7 @@ static int ftpd_stream(FAR struct ftpd_session_s *session, int cmdtype)
           /* Change to ascii */
 
           size_t offset = 0;
+
           buflen = 0;
           while (offset < ((size_t)rdbytes))
             {
@@ -2063,22 +2099,22 @@ static int ftpd_stream(FAR struct ftpd_session_s *session, int cmdtype)
     }
 
 errout_with_session:;
-    close(session->fd);
-    session->fd = -1;
+  close(session->fd);
+  session->fd = -1;
 
-    if (isnew && ret < 0)
-      {
-        unlink(path);
-      }
+  if (isnew && ret < 0)
+    {
+      unlink(path);
+    }
 
 errout_with_data:;
-    ftpd_dataclose(session);
+  ftpd_dataclose(session);
 
 errout_with_path:
-    free(abspath);
+  free(abspath);
 
 errout:
-    return ret;
+  return ret;
 }
 
 /****************************************************************************
@@ -2144,7 +2180,7 @@ static uint8_t ftpd_listoption(FAR char **param)
 static int ftpd_listbuffer(FAR struct ftpd_session_s *session,
                            FAR char *path,
                            FAR struct stat *st, FAR char *buffer,
-                           size_t buflen, unsigned int opton)
+                           size_t buflen, unsigned int option)
 {
   UNUSED(session);
 
@@ -2153,7 +2189,7 @@ static int ftpd_listbuffer(FAR struct ftpd_session_s *session,
 
   name = basename(path);
 
-  if ((opton & FTPD_LISTOPTION_L) != 0)
+  if ((option & FTPD_LISTOPTION_L) != 0)
     {
       FAR const char *str;
       struct tm tm;
@@ -2304,11 +2340,11 @@ static int ftpd_listbuffer(FAR struct ftpd_session_s *session,
 
       /* time */
 
-      memcpy(&tm, localtime((FAR const time_t *)&st->st_mtime), sizeof(tm));
+      memcpy(&tm, localtime(&st->st_mtime), sizeof(tm));
       offset += snprintf(&buffer[offset], buflen - offset, " %s %2u",
                          g_monthtab[tm.tm_mon], tm.tm_mday);
       now = time(0);
-      if ((now - st->st_mtime) > (time_t)(60 * 60 * 24 * 180))
+      if (now - st->st_mtime > 60 * 60 * 24 * 180)
         {
           offset += snprintf(&buffer[offset], buflen - offset, " %5u",
                              tm.tm_year + 1900);
@@ -2366,7 +2402,7 @@ static int ftpd_listbuffer(FAR struct ftpd_session_s *session,
  ****************************************************************************/
 
 static int fptd_listscan(FAR struct ftpd_session_s *session, FAR char *path,
-                         unsigned int opton)
+                         unsigned int option)
 {
   FAR char *temp;
   DIR *dir;
@@ -2383,7 +2419,7 @@ static int fptd_listscan(FAR struct ftpd_session_s *session, FAR char *path,
   if (!S_ISDIR(st.st_mode))
     {
       ret = ftpd_listbuffer(session, path, &st, session->data.buffer,
-                            session->data.buflen, opton);
+                            session->data.buflen, option);
       if (ret == 0)
         {
           ret = ftpd_response(session->data.sd, session->txtimeout,
@@ -2397,6 +2433,7 @@ static int fptd_listscan(FAR struct ftpd_session_s *session, FAR char *path,
   if (dir == NULL)
     {
       int errval = errno;
+
       nerr("ERROR: opendir() failed: %d\n", errval);
       return -errval;
     }
@@ -2411,7 +2448,7 @@ static int fptd_listscan(FAR struct ftpd_session_s *session, FAR char *path,
 
       if (entry->d_name[0] == '.')
         {
-          if ((opton & FTPD_LISTOPTION_A) == 0)
+          if ((option & FTPD_LISTOPTION_A) == 0)
             {
               continue;
             }
@@ -2431,7 +2468,7 @@ static int fptd_listscan(FAR struct ftpd_session_s *session, FAR char *path,
         }
 
       ret = ftpd_listbuffer(session, temp, &st, session->data.buffer,
-                            session->data.buflen, opton);
+                            session->data.buflen, option);
       if (ret >= 0)
         {
           ret = ftpd_response(session->data.sd, session->txtimeout,
@@ -2453,7 +2490,7 @@ static int fptd_listscan(FAR struct ftpd_session_s *session, FAR char *path,
  * Name: ftpd_list
  ****************************************************************************/
 
-static int ftpd_list(FAR struct ftpd_session_s *session, unsigned int opton)
+static int ftpd_list(FAR struct ftpd_session_s *session, unsigned int option)
 {
   FAR char *abspath;
   int ret;
@@ -2461,7 +2498,7 @@ static int ftpd_list(FAR struct ftpd_session_s *session, unsigned int opton)
   ret = ftpd_getpath(session, session->param, &abspath, NULL);
   if (ret >= 0)
     {
-      ret = fptd_listscan(session, abspath, opton);
+      ret = fptd_listscan(session, abspath, option);
       free(abspath);
     }
 
@@ -2516,6 +2553,17 @@ static int ftpd_command_user(FAR struct ftpd_session_s *session)
       session->loggedin = false;
       session->home     = strdup(home == NULL ? "/" : home);
       session->work     = strdup("/");
+      if (session->home == NULL || session->work == NULL)
+        {
+          free(session->home);
+          free(session->work);
+          session->home = NULL;
+          session->work = NULL;
+
+          return ftpd_response(session->cmd.sd, session->txtimeout,
+                               g_respfmt1, 451, ' ',
+                               "Memory exhausted !");
+        }
 
       return ftpd_response(session->cmd.sd, session->txtimeout,
                            g_respfmt1, 230, ' ', "Login successful.");
@@ -2599,34 +2647,34 @@ static int ftpd_command_type(FAR struct ftpd_session_s *session)
     {
       switch (toupper(session->param[0]))
         {
-        case 'A':
-          {
-            session->type = FTPD_SESSIONTYPE_A;
-            return ftpd_response(session->cmd.sd, session->txtimeout,
-                                 g_respfmt1, 200, ' ', "Type set to A");
-          }
+          case 'A':
+            {
+              session->type = FTPD_SESSIONTYPE_A;
+              return ftpd_response(session->cmd.sd, session->txtimeout,
+                                   g_respfmt1, 200, ' ', "Type set to A");
+            }
 
-        case 'I':
-          {
-            session->type = FTPD_SESSIONTYPE_I;
-            return ftpd_response(session->cmd.sd, session->txtimeout,
-                                 g_respfmt1, 200, ' ', "Type set to I");
-          }
+          case 'I':
+            {
+              session->type = FTPD_SESSIONTYPE_I;
+              return ftpd_response(session->cmd.sd, session->txtimeout,
+                                   g_respfmt1, 200, ' ', "Type set to I");
+            }
 
-        case 'L':
-          {
-            session->type = FTPD_SESSIONTYPE_L8;
-            return ftpd_response(session->cmd.sd, session->txtimeout,
-                                 g_respfmt1, 200, ' ',
-                                 "Type set to L (byte size 8)");
-          }
+          case 'L':
+            {
+              session->type = FTPD_SESSIONTYPE_L8;
+              return ftpd_response(session->cmd.sd, session->txtimeout,
+                                   g_respfmt1, 200, ' ',
+                                   "Type set to L (byte size 8)");
+            }
 
-        default:
-          {
-            session->type = FTPD_SESSIONTYPE_NONE;
-            return ftpd_response(session->cmd.sd, session->txtimeout,
-                                 g_respfmt1, 501, ' ', "Type unknown !");
-          }
+          default:
+            {
+              session->type = FTPD_SESSIONTYPE_NONE;
+              return ftpd_response(session->cmd.sd, session->txtimeout,
+                                   g_respfmt1, 501, ' ', "Type unknown !");
+            }
         }
     }
   else if (parmlen == 3)
@@ -3290,6 +3338,7 @@ static int ftpd_command_epsv(FAR struct ftpd_session_s *session)
     {
 #if defined(IPPROTO_IPV6) && defined(IPV6_V6ONLY)
       int ipv6only = 0;
+
       setsockopt(session->data.sd, IPPROTO_IPV6, IPV6_V6ONLY,
                  &ipv6only, sizeof(ipv6only));
 #endif
@@ -3416,7 +3465,7 @@ static int ftpd_command_epsv(FAR struct ftpd_session_s *session)
 
 static int ftpd_command_list(FAR struct ftpd_session_s *session)
 {
-  uint8_t opton = FTPD_LISTOPTION_L;
+  uint8_t option = FTPD_LISTOPTION_L;
   int ret;
 
   ret = ftpd_dataopen(session);
@@ -3434,8 +3483,8 @@ static int ftpd_command_list(FAR struct ftpd_session_s *session)
       return ret;
     }
 
-  opton |= ftpd_listoption((char **)(&session->param));
-  ftpd_list(session, opton);
+  option |= ftpd_listoption((char **)(&session->param));
+  ftpd_list(session, option);
 
   ret = ftpd_response(session->cmd.sd, session->txtimeout,
                       g_respfmt1, 226, ' ', "Transfer complete");
@@ -3450,7 +3499,7 @@ static int ftpd_command_list(FAR struct ftpd_session_s *session)
 
 static int ftpd_command_nlst(FAR struct ftpd_session_s *session)
 {
-  uint8_t opton = 0;
+  uint8_t option = 0;
   int ret;
 
   ret = ftpd_dataopen(session);
@@ -3468,8 +3517,8 @@ static int ftpd_command_nlst(FAR struct ftpd_session_s *session)
       return ret;
     }
 
-  opton |= ftpd_listoption((char **)(&session->param));
-  ftpd_list(session, opton);
+  option |= ftpd_listoption((char **)(&session->param));
+  ftpd_list(session, option);
 
   ret = ftpd_response(session->cmd.sd, session->txtimeout,
                       g_respfmt1, 226, ' ', "Transfer complete");
@@ -3517,92 +3566,92 @@ static int ftpd_command_size(FAR struct ftpd_session_s *session)
   ret = 0;
   switch (session->type)
     {
-    case FTPD_SESSIONTYPE_NONE:
-    case FTPD_SESSIONTYPE_L8:
-    case FTPD_SESSIONTYPE_I:
-      {
-        status = stat(path, &st);
-        if (status < 0)
-          {
-            ret = ftpd_response(session->cmd.sd, session->txtimeout,
-                                g_respfmt2, 550, ' ', session->param,
-                                ": not a regular file.");
-          }
-        else if (!S_ISREG(st.st_mode))
-          {
-             ret = ftpd_response(session->cmd.sd, session->txtimeout,
-                                 g_respfmt2, 550, ' ', session->param,
-                                 ": not a regular file.");
-          }
-        else
-          {
-            ret = ftpd_response(session->cmd.sd, session->txtimeout,
-                                "%03u%c%llu\r\n", 213, ' ',
-                                (unsigned long long)st.st_size);
-          }
-      }
-      break;
+      case FTPD_SESSIONTYPE_NONE:
+      case FTPD_SESSIONTYPE_L8:
+      case FTPD_SESSIONTYPE_I:
+        {
+          status = stat(path, &st);
+          if (status < 0)
+            {
+              ret = ftpd_response(session->cmd.sd, session->txtimeout,
+                                  g_respfmt2, 550, ' ', session->param,
+                                  ": not a regular file.");
+            }
+          else if (!S_ISREG(st.st_mode))
+            {
+              ret = ftpd_response(session->cmd.sd, session->txtimeout,
+                                  g_respfmt2, 550, ' ', session->param,
+                                  ": not a regular file.");
+            }
+          else
+            {
+              ret = ftpd_response(session->cmd.sd, session->txtimeout,
+                                  "%03u%c%llu\r\n", 213, ' ',
+                                  (unsigned long long)st.st_size);
+            }
+        }
+        break;
 
-    case FTPD_SESSIONTYPE_A:
-      {
-        status = stat(path, &st);
-        if (status < 0)
-          {
-            ret = -errno;
-            ftpd_response(session->cmd.sd, session->txtimeout,
-                          g_respfmt2, 550, ' ', session->param,
-                          ": not a regular file.");
-            goto errout_with_abspath;
-          }
-        else if (!S_ISREG(st.st_mode))
-          {
-            ret = -EPERM;
-            ftpd_response(session->cmd.sd, session->txtimeout,
-                          g_respfmt2, 550, ' ', session->param,
-                          ": not a regular file.");
-            goto errout_with_abspath;
-          }
+      case FTPD_SESSIONTYPE_A:
+        {
+          status = stat(path, &st);
+          if (status < 0)
+            {
+              ret = -errno;
+              ftpd_response(session->cmd.sd, session->txtimeout,
+                            g_respfmt2, 550, ' ', session->param,
+                            ": not a regular file.");
+              goto errout_with_abspath;
+            }
+          else if (!S_ISREG(st.st_mode))
+            {
+              ret = -EPERM;
+              ftpd_response(session->cmd.sd, session->txtimeout,
+                            g_respfmt2, 550, ' ', session->param,
+                            ": not a regular file.");
+              goto errout_with_abspath;
+            }
 
-        outstream = fopen(path, "r");
-        if (outstream == NULL)
-          {
-            ret = -errno;
-            ftpd_response(session->cmd.sd, session->txtimeout,
-                          g_respfmt2, 550, ' ', session->param,
-                          ": Can not open file !");
-            goto errout_with_abspath;
-          }
+          outstream = fopen(path, "r");
+          if (outstream == NULL)
+            {
+              ret = -errno;
+              ftpd_response(session->cmd.sd, session->txtimeout,
+                            g_respfmt2, 550, ' ', session->param,
+                            ": Can not open file !");
+              goto errout_with_abspath;
+            }
 
-        offset = 0;
-        for (; ; )
-          {
-            ch = getc(outstream);
-            if (ch == EOF)
-              {
-                break;
-              }
-            else if (ch == 'c')
-              {
-                offset++;
-              }
+          offset = 0;
+          for (; ; )
+            {
+              ch = getc(outstream);
+              if (ch == EOF)
+                {
+                  break;
+                }
+              else if (ch == 'c')
+                {
+                  offset++;
+                }
 
-            offset++;
-          }
+              offset++;
+            }
 
-        fclose(outstream);
-        ret = ftpd_response(session->cmd.sd, session->txtimeout,
-                            "%03u%c%llu\r\n", 213, ' ',
-                            (unsigned long long)offset);
-      }
-      break;
+          fclose(outstream);
+          ret = ftpd_response(session->cmd.sd, session->txtimeout,
+                              "%03u%c%llu\r\n", 213, ' ',
+                              (unsigned long long)offset);
+        }
+        break;
 
-    default:
-      {
-        ret = ftpd_response(session->cmd.sd, session->txtimeout,
-                            g_respfmt1, 504, ' ',
-                            "SIZE not implemented for type");
-      }
-      break;
+      default:
+        {
+          ret = ftpd_response(session->cmd.sd, session->txtimeout,
+                              g_respfmt1, 504, ' ',
+                              "SIZE not implemented for type");
+        }
+        break;
     }
 
 errout_with_abspath:
@@ -3734,11 +3783,7 @@ static int ftpd_command_appe(FAR struct ftpd_session_s *session)
 
 static int ftpd_command_rest(FAR struct ftpd_session_s *session)
 {
-#ifdef CONFIG_HAVE_LONG_LONG
   session->restartpos = (off_t)atoll(session->param);
-#else
-  session->restartpos = (off_t)atoi(session->param);
-#endif
   session->flags |= FTPD_SESSIONFLAG_RESTARTPOS;
 
   return ftpd_response(session->cmd.sd, session->txtimeout,
@@ -4492,6 +4537,7 @@ errout:
 void ftpd_close(FTPD_SESSION handle)
 {
   struct ftpd_server_s *server;
+
   DEBUGASSERT(handle);
 
   server = (struct ftpd_server_s *)handle;

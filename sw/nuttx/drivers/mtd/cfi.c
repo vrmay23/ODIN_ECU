@@ -28,7 +28,7 @@
 #include <sys/param.h>
 #include <stdint.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/fs/ioctl.h>
 #include <nuttx/mtd/mtd.h>
@@ -969,8 +969,9 @@ int cfi_check(FAR struct cfi_dev_s *cfi)
 
               cfi->cfi_offset = g_cfi_query_address[i];
               cfi->dev_num = cfi->bankwidth / cfi->dev_width;
-              cfi->page_size = (1 << info->max_write_bytes_num) *
-                               cfi->dev_num;
+              cfi->page_size = MIN(CONFIG_MTD_CFI_PAGE_SIZE,
+                                   (1 << info->max_write_bytes_num) *
+                                   cfi->dev_num);
 
               /* fix amd feature */
 

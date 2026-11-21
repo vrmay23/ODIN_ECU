@@ -36,7 +36,7 @@
 #include <resolv.h>
 #include <string.h>
 #include <unistd.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <stdlib.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -287,6 +287,20 @@ static const struct dhcp6c_retx_s g_dhcp6c_retx[DHCPV6_MSG_MAX] =
  * Private Functions
  ****************************************************************************/
 
+/****************************************************************************
+ * Name: dhcp6c_wakeup
+ *
+ * Description:
+ *   An empty handler for SIGQUIT.  dhcp6c_cancel() sends SIGQUIT to break
+ *   dhcp6c_run() out of a blocking call; an ignored signal need not
+ *   interrupt it.
+ *
+ ****************************************************************************/
+
+static void dhcp6c_wakeup(int signo)
+{
+}
+
 static uint64_t dhcp6c_get_milli_time(void)
 {
   struct timespec t;
@@ -366,11 +380,11 @@ static bool dhcp6c_commit_state(FAR void *handle, enum dhcpv6_state_e state,
 
   if (new_len != 0 || old_len != 0)
     {
-       upd = (new_len != old_len) ||
-             (memcmp(old_data, new_data, new_len) != 0);
+      upd = (new_len != old_len) ||
+            (memcmp(old_data, new_data, new_len) != 0);
 
-       memmove(old_data, new_data, new_len);
-       dhcp6c_resize_state(handle, state, -old_len);
+      memmove(old_data, new_data, new_len);
+      dhcp6c_resize_state(handle, state, -old_len);
     }
 
   return upd;
@@ -407,31 +421,57 @@ static void dhcp6c_get_result(FAR void *handle,
     }
 
   s_data = dhcp6c_get_state(handle, STATE_IA_NA, &s_len);
-  dhcpv6_for_each_option(ite, s_data, s_data + s_len, otype, olen, odata)
+  if (s_data != NULL)
     {
-      addr = (FAR void *)(odata - 4);
-      memcpy(&presult->addr, &addr->addr, sizeof(presult->addr));
-      inet_ntop(AF_INET6, &presult->addr, addr_str, sizeof(addr_str));
-      ninfo("IA_NA %s for iface %i\n", addr_str, pdhcp6c->ifindex);
+      dhcpv6_for_each_option(ite, s_data, s_data + s_len,
+                             otype, olen, odata)
+        {
+          if (otype != DHCPV6_OPT_IA_ADDR ||
+              olen < sizeof(*addr) - sizeof(addr->type) -
+                     sizeof(addr->len))
+            {
+              continue;
+            }
+
+          addr = (FAR void *)(odata - 4);
+          memcpy(&presult->addr, &addr->addr, sizeof(presult->addr));
+          inet_ntop(AF_INET6, &presult->addr, addr_str, sizeof(addr_str));
+          ninfo("IA_NA %s for iface %i\n", addr_str, pdhcp6c->ifindex);
+        }
     }
 
   s_data = dhcp6c_get_state(handle, STATE_IA_PD, &s_len);
-  dhcpv6_for_each_option(ite, s_data, s_data + s_len, otype, olen, odata)
+  if (s_data != NULL)
     {
-      pd = (FAR void *)(odata - 4);
-      memcpy(&presult->pd, &pd->addr, sizeof(presult->pd));
-      presult->pl = pd->prefix;
-      netlib_prefix2ipv6netmask(presult->pl, &presult->netmask);
-      inet_ntop(AF_INET6, &presult->pd, addr_str, sizeof(addr_str));
-      ninfo("IA_PD %s for iface %i\n", addr_str, pdhcp6c->ifindex);
-      inet_ntop(AF_INET6, &presult->netmask, addr_str, sizeof(addr_str));
-      ninfo("netmask %s for iface %i\n", addr_str, pdhcp6c->ifindex);
+      dhcpv6_for_each_option(ite, s_data, s_data + s_len,
+                             otype, olen, odata)
+        {
+          if (otype != DHCPV6_OPT_IA_PREFIX ||
+              olen < sizeof(*pd) - sizeof(pd->type) - sizeof(pd->len))
+            {
+              continue;
+            }
+
+          pd = (FAR void *)(odata - 4);
+          memcpy(&presult->pd, &pd->addr, sizeof(presult->pd));
+          presult->pl = pd->prefix;
+          netlib_prefix2ipv6netmask(presult->pl, &presult->netmask);
+          inet_ntop(AF_INET6, &presult->pd, addr_str, sizeof(addr_str));
+          ninfo("IA_PD %s for iface %i\n", addr_str, pdhcp6c->ifindex);
+          inet_ntop(AF_INET6, &presult->netmask, addr_str,
+                    sizeof(addr_str));
+          ninfo("netmask %s for iface %i\n", addr_str, pdhcp6c->ifindex);
+        }
     }
 
   dns = dhcp6c_get_state(handle, STATE_DNS, &s_len);
-  memcpy(&presult->dns, dns, sizeof(presult->dns));
-  inet_ntop(AF_INET6, &presult->dns, addr_str, sizeof(addr_str));
-  ninfo("DNS server %s for iface %i\n", addr_str, pdhcp6c->ifindex);
+  if (dns != NULL && s_len >= sizeof(presult->dns) &&
+      s_len % sizeof(*dns) == 0)
+    {
+      memcpy(&presult->dns, dns, sizeof(presult->dns));
+      inet_ntop(AF_INET6, &presult->dns, addr_str, sizeof(addr_str));
+      ninfo("DNS server %s for iface %i\n", addr_str, pdhcp6c->ifindex);
+    }
 
   presult->t1 = pdhcp6c->t1;
   presult->t2 = pdhcp6c->t2;
@@ -768,6 +808,7 @@ static int dhcp6c_command(FAR void *handle, enum dhcpv6_msg_e type)
   if (retx->delay)
     {
       struct timespec ts;
+
       ts.tv_sec = 0;
       ts.tv_nsec = dhcp6c_rand_delay(handle, 10 * DHCPV6_REQ_DELAY);
       nanosleep(&ts, NULL);
@@ -864,7 +905,7 @@ static int dhcp6c_command(FAR void *handle, enum dhcpv6_msg_e type)
           len = recv(pdhcp6c->sockfd, buf, buf_length, 0);
           if (type != DHCPV6_MSG_UNKNOWN)
             {
-              ninfo("%s[type:%d] recv len[%d]\n", __func__, type, len);
+              ninfo("%s[type:%d] recv len[%zd]\n", __func__, type, len);
             }
 
           if (!dhcp6c_response_is_valid(handle, buf, len, trid, type))
@@ -904,6 +945,7 @@ end:
 static int dhcp6c_poll_reconfigure(FAR void *handle)
 {
   int ret = dhcp6c_command(handle, DHCPV6_MSG_UNKNOWN);
+
   if (ret != -1)
     {
       ret = dhcp6c_command(handle, ret);
@@ -1194,6 +1236,7 @@ static int dhcp6c_handle_reply(FAR void *handle, enum dhcpv6_msg_e orig,
   FAR uint8_t *ia_na = dhcp6c_get_state(handle, STATE_IA_NA, &ia_na_len);
   FAR uint8_t *ia_pd = dhcp6c_get_state(handle, STATE_IA_PD, &ia_pd_len);
   FAR uint8_t *ia_end;
+
   pdhcp6c->t1 = UINT32_MAX;
   pdhcp6c->t2 = UINT32_MAX;
   pdhcp6c->t3 = UINT32_MAX;
@@ -1363,6 +1406,7 @@ static int dhcp6c_handle_reply(FAR void *handle, enum dhcpv6_msg_e orig,
       else if (otype == DHCPV6_OPT_INFO_REFRESH && olen >= 4)
         {
           uint32_t refresh = ntohl(*((FAR uint32_t *)odata));
+
           if (refresh < (uint32_t)pdhcp6c->t1)
             {
               pdhcp6c->t1 = refresh;
@@ -1378,6 +1422,7 @@ static int dhcp6c_handle_reply(FAR void *handle, enum dhcpv6_msg_e orig,
     {
       size_t new_ia_pd_len;
       size_t new_ia_na_len;
+
       have_update |= dhcp6c_commit_state(handle, STATE_DNS, dns_len);
       have_update |= dhcp6c_commit_state(handle, STATE_SEARCH, search_len);
       have_update |= dhcp6c_commit_state(handle, STATE_SNTP_IP,
@@ -1400,6 +1445,7 @@ static int dhcp6c_handle_reply(FAR void *handle, enum dhcpv6_msg_e orig,
   dhcpv6_for_each_option(ite0, ia_pd, ia_end, otype, olen, odata)
     {
       FAR struct dhcpv6_ia_prefix_s *p = (FAR void *)(odata - 4);
+
       while (!p->valid)
         {
           ia_end = ia_pd + dhcp6c_remove_state(handle, STATE_IA_PD,
@@ -1415,6 +1461,7 @@ static int dhcp6c_handle_reply(FAR void *handle, enum dhcpv6_msg_e orig,
   dhcpv6_for_each_option(ite0, ia_na, ia_end, otype, olen, odata)
     {
       FAR struct dhcpv6_ia_addr_s *p = (FAR void *)(odata - 4);
+
       while (!p->valid)
         {
           ia_end = ia_na + dhcp6c_remove_state(handle, STATE_IA_NA,
@@ -1605,9 +1652,13 @@ static int dhcp6c_lease(FAR void *args, uint8_t type)
           /* If we have any IAs, send renew, otherwise request */
 
           if (ia_pd_len == 0 && ia_na_len == 0)
-            ret = dhcp6c_command(pdhcp6c, DHCPV6_MSG_REQUEST);
+            {
+              ret = dhcp6c_command(pdhcp6c, DHCPV6_MSG_REQUEST);
+            }
           else
-            ret = dhcp6c_command(pdhcp6c, DHCPV6_MSG_RENEW);
+            {
+              ret = dhcp6c_command(pdhcp6c, DHCPV6_MSG_RENEW);
+            }
 
           if (pdhcp6c->cancel)
             {
@@ -1831,6 +1882,7 @@ static FAR void *dhcp6c_precise_open(FAR const char *ifname,
   if (opt != NULL && cnt > 0)
     {
       uint16_t opttype;
+
       for (int i = 0; i < cnt; i++)
         {
           opttype = htons(opt[i]);
@@ -1909,7 +1961,7 @@ void dhcp6c_cancel(FAR void *handle)
       pdhcp6c->cancel = true;
       if (pdhcp6c->thread)
         {
-          old = signal(SIGQUIT, SIG_IGN);
+          old = signal(SIGQUIT, dhcp6c_wakeup);
 
           /* Signal the dhcp6c_run */
 

@@ -56,22 +56,49 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
+/* MIPS requires at least a 4-byte stack alignment.  For floating point use,
+ * however, the stack must be aligned to 8-byte addresses.
+ */
+
+#ifdef CONFIG_LIBC_FLOATINGPOINT
+#  define STACKFRAME_ALIGN   8
+#else
+#  define STACKFRAME_ALIGN   4
+#endif
+
 /****************************************************************************
  * Public Types
  ****************************************************************************/
 
 #ifndef __ASSEMBLY__
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
  * Inline functions
  ****************************************************************************/
+
+/* Return program counter */
+
+static inline_function uint32_t up_getpc(void)
+{
+  uint32_t pc;
+
+  __asm__ __volatile__
+    (
+      "jal 1f\n\t"
+      "nop\n\t"
+      "1:\n\t"
+      "move %0, $ra\n\t"
+      : "=r"(pc)
+      :
+      : "$ra"
+    );
+
+  return pc;
+}
 
 /* Return the current value of the stack pointer */
 
@@ -100,7 +127,7 @@ static inline_function uint32_t up_getsp(void)
  * such value for each processor that can receive an interrupt.
  */
 
-EXTERN volatile uint32_t *g_current_regs;
+extern volatile uint32_t *g_current_regs;
 
 /****************************************************************************
  * Public Function Prototypes
@@ -145,7 +172,6 @@ static inline_function void up_set_current_regs(uint32_t *regs)
 #define up_getusrsp(regs) \
     ((uintptr_t)((uint32_t*)(regs))[REG_SP])
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

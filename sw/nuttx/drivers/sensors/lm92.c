@@ -20,6 +20,19 @@
  *
  ****************************************************************************/
 
+/* WARNING for developers:
+ *
+ * This driver uses the legacy style of writing sensor drivers for NuttX. The
+ * project has since decided to adopt a new sensor framework in order to
+ * have a consistent API and feature-set.
+ *
+ * Sensors which use the uORB framework are typically suffixed "_uorb". You
+ * can also visit the documentation about the new sensor framework to learn
+ * more.
+ */
+
+#warning "This is a deprecated legacy sensor driver."
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
@@ -30,7 +43,7 @@
 #include <fixedmath.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
@@ -440,6 +453,7 @@ static int lm92_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SNIOC_READCONF:
         {
           FAR uint8_t *ptr = (FAR uint8_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
           ret = lm92_readconf(priv, ptr);
           sninfo("conf: %02x ret: %d\n", *ptr, ret);
@@ -458,6 +472,7 @@ static int lm92_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SNIOC_SHUTDOWN:
         {
           uint8_t conf;
+
           ret = lm92_readconf(priv, &conf);
           if (ret == OK)
             {
@@ -473,6 +488,7 @@ static int lm92_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SNIOC_POWERUP:
         {
           uint8_t conf;
+
           ret = lm92_readconf(priv, &conf);
           if (ret == OK)
             {
@@ -502,6 +518,7 @@ static int lm92_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SNIOC_READTHYS:
         {
           FAR b16_t *ptr = (FAR b16_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
           ret = lm92_readb16(priv, LM92_THYS_REG, ptr);
           sninfo("THYS: %08x ret: %d\n", *ptr, ret);
@@ -520,6 +537,7 @@ static int lm92_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SNIOC_READTCRIT:
         {
           FAR b16_t *ptr = (FAR b16_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
           ret = lm92_readb16(priv, LM92_TCRIT_REG, ptr);
           sninfo("TCRIT: %08x ret: %d\n", *ptr, ret);
@@ -538,6 +556,7 @@ static int lm92_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SNIOC_READTLOW:
         {
           FAR b16_t *ptr = (FAR b16_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
           ret = lm92_readb16(priv, LM92_TLOW_REG, ptr);
           sninfo("TLOW: %08x ret: %d\n", *ptr, ret);
@@ -556,6 +575,7 @@ static int lm92_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SNIOC_READTHIGH:
         {
           FAR b16_t *ptr = (FAR b16_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
           ret = lm92_readb16(priv, LM92_THIGH_REG, ptr);
           sninfo("THIGH: %08x ret: %d\n", *ptr, ret);
@@ -574,6 +594,7 @@ static int lm92_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SNIOC_READID:
         {
           FAR uint16_t *ptr = (FAR uint16_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr != NULL);
           ret = lm92_readid(priv, ptr);
           sninfo("id: %04x ret: %d\n", *ptr, ret);
@@ -639,7 +660,7 @@ int lm92_register(FAR const char *devpath, FAR struct i2c_master_s *i2c,
 
   /* Register the character driver */
 
-  ret = register_driver(devpath, &g_lm92fops, 0666, priv);
+  ret = register_driver(devpath, &g_lm92fops, 0600, priv);
   if (ret < 0)
     {
       snerr("ERROR: Failed to register driver: %d\n", ret);

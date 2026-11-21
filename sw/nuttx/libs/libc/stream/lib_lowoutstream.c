@@ -84,9 +84,10 @@ static ssize_t lowoutstream_puts(FAR struct lib_outstream_s *self,
 {
   FAR const char *str = (FAR const char *)buf;
   size_t idx          = 0;
+
   DEBUGASSERT(self);
 
-  while (str[idx] != 0 && idx < len)
+  while (idx < len && str[idx] != 0)
     {
       lowoutstream_putc(self, str[idx]);
       idx++;

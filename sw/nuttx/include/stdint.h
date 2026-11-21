@@ -99,9 +99,9 @@
 #define INT_FAST8_MAX       INT8_MAX
 #define UINT_FAST8_MAX      UINT8_MAX
 
-#define INT_FAST16_MIN      INT16_MIN
-#define INT_FAST16_MAX      INT16_MAX
-#define UINT_FAST16_MAX     UINT16_MAX
+#define INT_FAST16_MIN      INT_MIN
+#define INT_FAST16_MAX      INT_MAX
+#define UINT_FAST16_MAX     UINT_MAX
 
 #ifdef __INT24_DEFINED
 #  define INT_FAST24_MIN    INT24_MIN
@@ -155,6 +155,8 @@
 /****************************************************************************
  * Public Types
  ****************************************************************************/
+
+#ifndef __ASSEMBLY__
 
 /* Exact-width integer types.  NOTE that these types are defined in
  * architecture-specific logic with leading underscore character. This file
@@ -253,6 +255,8 @@ typedef _uint_farptr_t      uint_farptr_t;
 
 typedef _intmax_t           intmax_t;
 typedef _uintmax_t          uintmax_t;
+
+#endif /* __ASSEMBLY__ */
 
 #endif /* CONFIG_ARCH_STDINT_H */
 #endif /* __INCLUDE_STDINT_H */

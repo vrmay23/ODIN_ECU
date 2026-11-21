@@ -24,15 +24,14 @@
 
 #include <nuttx/mm/kasan.h>
 #include <nuttx/compiler.h>
-#include <nuttx/irq.h>
 
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <execinfo.h>
 #include <stdint.h>
 #include <stdio.h>
 
-#ifdef CONFIG_MM_KASAN_GLOBAL
+#if defined(CONFIG_MM_KASAN_GLOBAL) && defined(__KERNEL__)
 #  include "global.c"
 #else
 #  define kasan_global_is_poisoned(addr, size) false
@@ -44,6 +43,8 @@
 #  include "sw_tags.c"
 #elif defined(CONFIG_MM_KASAN_HW_TAGS)
 #  include "hw_tags.c"
+#elif defined(CONFIG_MM_KASAN_SIM)
+#  include "sim_asan.c"
 #else
 #  define kasan_is_poisoned(addr, size) false
 #endif
@@ -127,6 +128,8 @@ static uint32_t g_region_init;
 #  endif
 #endif
 
+static spinlock_t g_kasan_lock = SP_UNLOCKED;
+
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
@@ -177,9 +180,17 @@ static void kasan_show_memory(FAR const uint8_t *addr, size_t size,
 static void kasan_report(FAR const void *addr, size_t size,
                          bool is_write, FAR void *return_address)
 {
-  irqstate_t flags;
+  irqstate_t flags = spin_lock_irqsave_nopreempt(&g_kasan_lock);
+  bool dump_only = (is_write && MM_KASAN_DISABLE_WRITE_PANIC) ||
+                   (!is_write && MM_KASAN_DISABLE_READ_PANIC);
 
-  flags = enter_critical_section();
+#ifdef CONFIG_MM_KASAN
+  if (!dump_only)
+    {
+      kasan_stop();
+    }
+
+#endif
   _alert("kasan detected a %s access error, address at %p,"
          "size is %zu, return address: %p\n",
          is_write ? "write" : "read",
@@ -187,8 +198,7 @@ static void kasan_report(FAR const void *addr, size_t size,
 
   kasan_show_memory(addr, size, 80);
 
-  if ((is_write && MM_KASAN_DISABLE_WRITE_PANIC) ||
-      (!is_write && MM_KASAN_DISABLE_READ_PANIC))
+  if (dump_only)
     {
       dump_stack();
     }
@@ -197,7 +207,7 @@ static void kasan_report(FAR const void *addr, size_t size,
       PANIC();
     }
 
-  leave_critical_section(flags);
+  spin_unlock_irqrestore_nopreempt(&g_kasan_lock, flags);
 }
 
 #if MM_KASAN_WATCHPOINT > 0

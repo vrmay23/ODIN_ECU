@@ -42,27 +42,7 @@ set(CMAKE_RANLIB llvm-ranlib)
 # built-in functions, refer: https://github.com/apache/incubator-nuttx/pull/5971
 
 add_compile_options(-fno-builtin)
-
-if(TOOLCHAIN_CLANG_CONFIG)
-  execute_process(COMMAND clang --version
-                  OUTPUT_VARIABLE clang_full_version_string)
-
-  string(REGEX REPLACE ".*clang version ([0-9]+\\.[0-9]+\.[0-9]+).*" "\\1"
-                       CLANGVER ${clang_full_version_string})
-
-  if(CLANGVER STREQUAL "14.0")
-    set(TOOLCHAIN_CLANG_CONFIG ${TOOLCHAIN_CLANG_CONFIG}_nosys)
-  elseif(CLANGVER STRGREATER_EQUAL "17.0")
-    set(TOOLCHAIN_CLANG_OPTION -target)
-    set(TOOLCHAIN_CLANG_TARGET --target=arm-none-eabi)
-  else()
-    set(TOOLCHAIN_CLANG_OPTION --config)
-  endif()
-  add_compile_options(${TOOLCHAIN_CLANG_OPTION} ${TOOLCHAIN_CLANG_CONFIG}.cfg
-                      ${TOOLCHAIN_CLANG_TARGET})
-  add_link_options(${TOOLCHAIN_CLANG_OPTION} ${TOOLCHAIN_CLANG_CONFIG}.cfg
-                   ${TOOLCHAIN_CLANG_TARGET})
-endif()
+add_compile_options(--target=arm-none-eabi)
 
 # override the ARCHIVE command
 
@@ -128,6 +108,7 @@ endif()
 
 if(CONFIG_PROFILE_ALL)
   add_compile_options(-pg)
+  list(APPEND COMPILE_ONLY_FLAGS -pg)
 endif()
 
 if(CONFIG_MM_UBSAN_ALL)
@@ -215,6 +196,14 @@ endif()
 
 if(CONFIG_DEBUG_SYMBOLS)
   add_compile_options(${CONFIG_DEBUG_SYMBOLS_LEVEL})
+endif()
+
+if(CONFIG_PIC)
+  # Reserve r9 across the base firmware so callbacks into module code arrive
+  # with the module's data base intact. ELF applications are excluded because
+  # they receive r9 via -mpic-register=r9.
+  add_compile_options(
+    $<$<NOT:$<BOOL:$<TARGET_PROPERTY:ELF_BINARY>>>:-ffixed-r9>)
 endif()
 
 add_compile_options(

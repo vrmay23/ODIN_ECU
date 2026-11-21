@@ -49,7 +49,7 @@
 
 #include <stdint.h>
 #include <string.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <sys/time.h>
 
 #include <net/if.h>
@@ -211,7 +211,8 @@ static int icmp_delivery_callback(FAR struct icmp_conn_s *conn,
     }
 
   info->delivered = true;
-  if (devif_conn_event(dev, ICMP_NEWDATA, conn->sconn.list) == ICMP_NEWDATA)
+  if (devif_conn_event(dev, ICMP_NEWDATA, conn->sconn.s_list) ==
+      ICMP_NEWDATA)
     {
       icmp_datahandler(dev, conn, info->iphdrlen);
     }
@@ -442,6 +443,10 @@ void icmp_input(FAR struct net_driver_s *dev)
             }
 
           goto icmp_send_nothing;
+        }
+      else
+        {
+          goto typeerr;
         }
     }
 #endif

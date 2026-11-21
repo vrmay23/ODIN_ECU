@@ -97,6 +97,10 @@
 #define SCTLR_C_BIT         BIT(2)
 #define SCTLR_SA_BIT        BIT(3)
 #define SCTLR_I_BIT         BIT(12)
+#define SCTLR_DZE_BIT       BIT(14)
+#define SCTLR_UCT_BIT       BIT(15)
+#define SCTLR_BR_BIT        BIT(17)
+#define SCTLR_UCI_BIT       BIT(26)
 
 /* Controls the impact of tag check faults
  * due to loads and stores in EL0 EL1.
@@ -191,6 +195,7 @@
 
 #define ICC_IGRPEN1_EL1             S3_0_C12_C12_7
 #define ICC_SGI1R                   S3_0_C12_C11_5
+#define ICC_ASGI1R                  S3_0_C12_C11_6
 #define ICC_SRE_EL1                 S3_0_C12_C12_5
 #define ICC_SRE_EL2                 S3_4_C12_C9_5
 #define ICC_SRE_EL3                 S3_6_C12_C12_5
@@ -213,7 +218,8 @@
 #define ICC_SRE_ELX_SRE_BIT         BIT(0)
 #define ICC_SRE_ELX_DFB_BIT         BIT(1)
 #define ICC_SRE_ELX_DIB_BIT         BIT(2)
-#define ICC_SRE_EL3_EN_BIT          BIT(3)
+#define ICC_SRE_ELX_EN_BIT          BIT(3)
+#define ICC_SRE_EL3_EN_BIT          ICC_SRE_ELX_EN_BIT
 #define ICC_CTLR_EOIMODE_BIT        BIT(1)
 
 /* ICC SGI macros */
@@ -278,6 +284,9 @@
 
 #define CNTV_CTL_ENABLE_BIT         BIT(0)
 #define CNTV_CTL_IMASK_BIT          BIT(1)
+
+#define CNTP_CTL_ENABLE_BIT         BIT(0)
+#define CNTP_CTL_IMASK_BIT          BIT(1)
 
 /*  Maximum numbers of translation tables
  *      This option specifies the maximum numbers of translation tables

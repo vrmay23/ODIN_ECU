@@ -25,6 +25,11 @@
  ****************************************************************************/
 
 #include <assert.h>
+#include <debug.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <string.h>
+#include <sys/param.h>
 
 #include <nuttx/fs/ioctl.h>
 #include <nuttx/mm/map.h>
@@ -85,6 +90,58 @@ const struct file_operations g_shmfs_operations =
  ****************************************************************************/
 
 /****************************************************************************
+ * Name: shmfs_copy
+ *
+ * Description:
+ *   Copy data between a buffer and a memory object.  In the kernel build
+ *   the object is a list of single pages from the page pool, which are not
+ *   always contiguous: copy page by page through the kernel address of
+ *   each page.  In the other builds the object is one block of memory.
+ *
+ ****************************************************************************/
+
+static void shmfs_copy(FAR struct shmfs_object_s *sho, off_t pos,
+                       FAR char *buffer, size_t len, bool write)
+{
+#ifdef CONFIG_BUILD_KERNEL
+  FAR uintptr_t *pages = (FAR uintptr_t *)&sho->paddr;
+  FAR char *vaddr;
+  size_t offset;
+  size_t n;
+
+  while (len > 0)
+    {
+      offset = pos % MM_PGSIZE;
+      n      = MIN(len, MM_PGSIZE - offset);
+      vaddr  = (FAR char *)up_addrenv_page_vaddr(pages[pos / MM_PGSIZE]) +
+               offset;
+
+      if (write)
+        {
+          memcpy(vaddr, buffer, n);
+        }
+      else
+        {
+          memcpy(buffer, vaddr, n);
+        }
+
+      pos    += n;
+      buffer += n;
+      len    -= n;
+    }
+#else
+  if (write)
+    {
+      memcpy((FAR char *)sho->paddr + pos, buffer, len);
+    }
+  else
+    {
+      memcpy(buffer, (FAR char *)sho->paddr + pos, len);
+    }
+#endif
+}
+
+/****************************************************************************
  * Name: shmfs_read
  ****************************************************************************/
 
@@ -121,7 +178,7 @@ static ssize_t shmfs_read(FAR struct file *filep, FAR char *buffer,
 
   if (sho->paddr != NULL)
     {
-      memcpy(buffer, (FAR char *)sho->paddr + startpos, nread);
+      shmfs_copy(sho, startpos, buffer, nread, false);
       filep->f_pos += nread;
     }
   else
@@ -165,7 +222,7 @@ static ssize_t shmfs_write(FAR struct file *filep, FAR const char *buffer,
 
   if (sho->paddr != NULL)
     {
-      memcpy((FAR char *)sho->paddr + startpos, buffer, nwritten);
+      shmfs_copy(sho, startpos, (FAR char *)buffer, nwritten, true);
       filep->f_pos += nwritten;
     }
   else
@@ -256,7 +313,11 @@ static int shmfs_truncate(FAR struct file *filep, off_t length)
 #ifndef CONFIG_DISABLE_PSEUDOFS_OPERATIONS
 static int shmfs_unlink(FAR struct inode *inode)
 {
-  if (atomic_read(&inode->i_crefs) <= 1)
+  /* i_crefs >= 2 at this point: caller holds find ref + tree ref,
+   * both released after we return.  <= 2 means no open fd/mmap.
+   */
+
+  if (atomic_read(&inode->i_crefs) <= 2)
     {
       shmfs_free_object(inode->i_private);
       inode->i_private = NULL;
@@ -355,6 +416,18 @@ static int shmfs_mmap(FAR struct file *filep,
   object = filep->f_inode->i_private;
   if (object)
     {
+#ifndef CONFIG_BUILD_KERNEL
+      /* Without an MMU mapping the object address is returned directly, so
+       * a mapping longer than the object would expose adjacent heap memory.
+       */
+
+      if (entry->length > object->length)
+        {
+          inode_release(filep->f_inode);
+          return -EINVAL;
+        }
+#endif
+
       ret = shmfs_map_object(object, &entry->vaddr);
     }
 
@@ -453,4 +526,30 @@ static int shmfs_munmap(FAR struct task_group_s *group,
     }
 
   return ret;
+}
+
+/****************************************************************************
+ * Public Functions
+ ****************************************************************************/
+
+/****************************************************************************
+ * Name: shmfs_initialize
+ *
+ * Description:
+ *   Create the directory of the shared memory objects
+ *   (CONFIG_FS_SHMFS_VFS_PATH) at boot, so that it exists before the first
+ *   object does.  Anyone can create an object in it (mode 1777).
+ *
+ ****************************************************************************/
+
+void shmfs_initialize(void)
+{
+  int ret;
+
+  ret = register_pseudodir(CONFIG_FS_SHMFS_VFS_PATH, 01777);
+  if (ret < 0 && ret != -EEXIST)
+    {
+      ferr("ERROR: Failed to create %s: %d\n", CONFIG_FS_SHMFS_VFS_PATH,
+           ret);
+    }
 }

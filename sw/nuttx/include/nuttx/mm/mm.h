@@ -33,6 +33,8 @@
 #include <sys/types.h>
 #include <stdbool.h>
 #include <malloc.h>
+#include <signal.h>
+#include <string.h>
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -124,7 +126,7 @@
  * structure from the userspace interface.
  */
 
-#  define USR_HEAP (*USERSPACE->us_heap)
+#  define USR_HEAP (*USERSPACE->us_data->us_heap)
 
 #else
 /* Otherwise, the user heap data structures are in common .bss */
@@ -132,10 +134,25 @@
 #  define USR_HEAP g_mmheap
 #endif
 
+/* MM_INTERNAL_HEAP() selects the heaps whose failed allocations mm_malloc()
+ * reports.  The heap of a process in the kernel build is not one of them:
+ * it starts small, and a failed allocation makes it grow with sbrk() (see
+ * umm_memalign.c).  The user allocator reports a failure of sbrk() (the
+ * warning and CONFIG_MM_PANIC_ON_FAILURE).
+ */
+
 #ifdef CONFIG_MM_KERNEL_HEAP
-#  define MM_INTERNAL_HEAP(heap) ((heap) == USR_HEAP || (heap) == g_kmmheap)
+#  if defined(CONFIG_ARCH_ADDRENV) && defined(CONFIG_BUILD_KERNEL)
+#    define MM_INTERNAL_HEAP(heap) ((heap) == g_kmmheap)
+#  else
+#    define MM_INTERNAL_HEAP(heap) ((heap) == USR_HEAP || (heap) == g_kmmheap)
+#  endif
 #else
-#  define MM_INTERNAL_HEAP(heap) ((heap) == USR_HEAP)
+#  if defined(CONFIG_ARCH_ADDRENV) && defined(CONFIG_BUILD_KERNEL)
+#    define MM_INTERNAL_HEAP(heap) 0
+#  else
+#    define MM_INTERNAL_HEAP(heap) ((heap) == USR_HEAP)
+#  endif
 #endif
 
 #if CONFIG_MM_BACKTRACE >= 0
@@ -152,7 +169,7 @@
     ((node) != NULL && (dump)->pid == (node)->pid)
 #  define MM_DUMP_LEAK(dump, node) \
     ((node) != NULL && (dump)->pid == PID_MM_LEAK && (node)->pid >= 0 && \
-     nxsched_get_tcb((node)->pid) == NULL)
+     kill((node)->pid, 0) != 0)
 #else
 #  define MM_DUMP_ALLOC(dump,node)  ((dump)->pid == PID_MM_ALLOC)
 #  define MM_DUMP_SEQNO(dump,node)  (true)
@@ -182,6 +199,20 @@
 
 struct mm_heap_s; /* Forward reference */
 
+struct mm_heap_config_s
+{
+  /* If allocheap == false, means use the heap memory ([start, start + size])
+   * to construct the heap struct.
+   * If allocheap == true, means malloc struct mm_heap_s from this heap.
+   */
+
+  FAR const char *name;
+  FAR void       *start;
+  size_t          size;
+  bool            nokasan;
+  bool            allocheap;
+};
+
 struct mempool_init_s
 {
   FAR const size_t *poolsize;
@@ -196,13 +227,9 @@ struct mempool_init_s
  * Public Data
  ****************************************************************************/
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 #ifdef CONFIG_MM_BACKTRACE_SEQNO
@@ -235,13 +262,13 @@ extern unsigned long g_mm_seqno;
 #if defined(CONFIG_BUILD_FLAT) || !defined(__KERNEL__)
 /* Otherwise, the user heap data structures are in common .bss */
 
-EXTERN FAR struct mm_heap_s *g_mmheap;
+extern FAR struct mm_heap_s *g_mmheap;
 #endif
 
 #ifdef CONFIG_MM_KERNEL_HEAP
 /* This is the kernel heap */
 
-EXTERN FAR struct mm_heap_s *g_kmmheap;
+extern FAR struct mm_heap_s *g_kmmheap;
 #endif
 
 /****************************************************************************
@@ -250,18 +277,29 @@ EXTERN FAR struct mm_heap_s *g_kmmheap;
 
 /* Functions contained in mm_initialize.c ***********************************/
 
-FAR struct mm_heap_s *mm_initialize(FAR const char *name,
-                                    FAR void *heap_start, size_t heap_size);
+FAR struct mm_heap_s *
+mm_initialize_heap(FAR const struct mm_heap_config_s *config);
+
+static inline_function FAR struct mm_heap_s *
+mm_initialize(FAR const char *name, FAR void *heapstart, size_t heapsize)
+{
+  struct mm_heap_config_s config;
+
+  memset(&config, 0, sizeof(config));
+  config.name  = name;
+  config.start = heapstart;
+  config.size  = heapsize;
+
+  return mm_initialize_heap(&config);
+}
 
 #ifdef CONFIG_MM_HEAP_MEMPOOL
 FAR struct mm_heap_s *
-mm_initialize_pool(FAR const char *name,
-                   FAR void *heap_start, size_t heap_size,
+mm_initialize_pool(FAR const struct mm_heap_config_s *config,
                    FAR const struct mempool_init_s *init);
 
 #else
-#  define mm_initialize_pool(name, heap_start, heap_size, init) \
-          mm_initialize(name, heap_start, heap_size)
+#  define mm_initialize_pool(config, init) mm_initialize_heap(config)
 #endif
 
 void mm_addregion(FAR struct mm_heap_s *heap, FAR void *heapstart,
@@ -291,8 +329,6 @@ void kmm_addregion(FAR void *heapstart, size_t heapsize);
 /* Functions contained in mm_malloc.c ***************************************/
 
 FAR void *mm_malloc(FAR struct mm_heap_s *heap, size_t size) malloc_like1(2);
-
-void mm_free_delaylist(FAR struct mm_heap_s *heap);
 
 /* Functions contained in kmm_malloc.c **************************************/
 
@@ -472,7 +508,6 @@ void mm_notify_pressure(size_t remaining, size_t largest);
 #  define mm_notify_pressure(remaining, largest)
 #endif
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

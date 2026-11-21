@@ -35,7 +35,7 @@
 #include <time.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
@@ -390,7 +390,7 @@ uint32_t fat_systime2fattime(void)
     {
       /* Break done the seconds in date and time units */
 
-      if (gmtime_r((FAR const time_t *)&ts.tv_sec, &tm) != NULL)
+      if (gmtime_r(&ts.tv_sec, &tm) != NULL)
         {
           /* FAT can only represent dates since 1980.  struct tm can
            * represent dates since 1900.
@@ -549,13 +549,16 @@ int fat_mount(struct fat_mountpt_s *fs, bool writeable)
        */
 
       int i;
+
       for (i = 0; i < 4; i++)
         {
           /* Check if the partition exists and, if so, get the bootsector for
            * that partition and see if we can find the boot record there.
            */
 
-          uint8_t part = PART_GETTYPE(i, fs->fs_buffer);
+          uint8_t part;
+
+          part = PART_GETTYPE(i, fs->fs_buffer);
           finfo("Partition %d, offset %d, type %d\n",
                  i, PART_ENTRY(i), part);
 
@@ -690,11 +693,15 @@ int fat_checkmount(struct fat_mountpt_s *fs)
 
       if (fs->fs_blkdriver)
         {
-          struct inode *inode = fs->fs_blkdriver;
+          struct inode *inode;
+
+          inode = fs->fs_blkdriver;
           if (inode && inode->u.i_bops && inode->u.i_bops->geometry)
             {
               struct geometry geo;
-              int errcode = inode->u.i_bops->geometry(inode, &geo);
+              int errcode;
+
+              errcode = inode->u.i_bops->geometry(inode, &geo);
               if (errcode == OK && geo.geo_available &&
                   !geo.geo_mediachanged)
                 {
@@ -722,14 +729,20 @@ int fat_checkmount(struct fat_mountpt_s *fs)
 int fat_hwread(struct fat_mountpt_s *fs, uint8_t *buffer,  off_t sector,
                unsigned int nsectors)
 {
-  int ret = -ENODEV;
+  int ret;
+
+  ret = -ENODEV;
   if (fs && fs->fs_blkdriver)
     {
-      struct inode *inode = fs->fs_blkdriver;
+      struct inode *inode;
+
+      inode = fs->fs_blkdriver;
       if (inode && inode->u.i_bops && inode->u.i_bops->read)
         {
-          ssize_t nsectorsread = inode->u.i_bops->read(inode, buffer,
-                                                       sector, nsectors);
+          ssize_t nsectorsread;
+
+          nsectorsread = inode->u.i_bops->read(inode, buffer,
+                                               sector, nsectors);
           if (nsectorsread == nsectors)
             {
               ret = OK;
@@ -755,13 +768,19 @@ int fat_hwread(struct fat_mountpt_s *fs, uint8_t *buffer,  off_t sector,
 int fat_hwwrite(struct fat_mountpt_s *fs, uint8_t *buffer, off_t sector,
                 unsigned int nsectors)
 {
-  int ret = -ENODEV;
+  int ret;
+
+  ret = -ENODEV;
   if (fs && fs->fs_blkdriver)
     {
-      struct inode *inode = fs->fs_blkdriver;
+      struct inode *inode;
+
+      inode = fs->fs_blkdriver;
       if (inode && inode->u.i_bops && inode->u.i_bops->write)
         {
-          ssize_t nsectorswritten =
+          ssize_t nsectorswritten;
+
+          nsectorswritten =
               inode->u.i_bops->write(inode, buffer, sector, nsectors);
 
           if (nsectorswritten == nsectors)
@@ -932,7 +951,7 @@ off_t fat_getcluster(struct fat_mountpt_s *fs, uint32_t clusterno)
             }
 
           default:
-              break;
+            break;
         }
     }
 
@@ -1053,7 +1072,7 @@ int fat_putcluster(struct fat_mountpt_s *fs, uint32_t clusterno,
 
               fs->fs_buffer[fatindex] = value;
             }
-          break;
+            break;
 
           case FSTYPE_FAT16 :
             {
@@ -1071,7 +1090,7 @@ int fat_putcluster(struct fat_mountpt_s *fs, uint32_t clusterno,
 
               FAT_PUTFAT16(fs->fs_buffer, fatindex, nextcluster & 0xffff);
             }
-          break;
+            break;
 
           case FSTYPE_FAT32 :
             {
@@ -1094,7 +1113,7 @@ int fat_putcluster(struct fat_mountpt_s *fs, uint32_t clusterno,
               FAT_PUTFAT32(fs->fs_buffer, fatindex,
                            val | (nextcluster & 0x0fffffff));
             }
-          break;
+            break;
 
           default:
             return -EINVAL;
@@ -1501,6 +1520,7 @@ int fat_dirshrink(struct fat_mountpt_s *fs, FAR uint8_t *direntry,
 {
   off_t clustersize;
   off_t remaining;
+  off_t savesector;
   uint32_t writetime;
   int32_t lastcluster;
   int32_t cluster;
@@ -1526,6 +1546,7 @@ int fat_dirshrink(struct fat_mountpt_s *fs, FAR uint8_t *direntry,
   /* This sector needs to be written back to disk eventually */
 
   fs->fs_dirty = true;
+  savesector   = fs->fs_currentsector;
 
   /* Now find the cluster change to be removed.  Start with the cluster
    * after the current one (which we know contains data).
@@ -1546,11 +1567,11 @@ int fat_dirshrink(struct fat_mountpt_s *fs, FAR uint8_t *direntry,
 
       if (remaining <= clustersize)
         {
-          /* No.. then nullify next cluster -- removing it from the
-           * chain.
+          /* Keep the retained cluster allocated and terminate its chain.
+           * A zero FAT entry would mark this live cluster as free.
            */
 
-          ret = fat_putcluster(fs, lastcluster, 0);
+          ret = fat_putcluster(fs, lastcluster, FAT_EOF);
           if (ret < 0)
             {
               return ret;
@@ -1583,7 +1604,11 @@ int fat_dirshrink(struct fat_mountpt_s *fs, FAR uint8_t *direntry,
       remaining  -= clustersize;
     }
 
-  return OK;
+  /* FAT lookups reuse fs_buffer. Restore the directory sector for callers
+   * that still hold a pointer into it, just as fat_dirtruncate() does.
+   */
+
+  return fat_fscacheread(fs, savesector);
 }
 
 /****************************************************************************
@@ -1609,7 +1634,7 @@ int fat_dirextend(FAR struct fat_mountpt_s *fs, FAR struct fat_file_s *ff,
    * position.
    */
 
-  pos = ff->ff_size;
+  pos = ff->ff_shared->s_size;
 
   /* Get the first sector to write to. */
 
@@ -1617,12 +1642,12 @@ int fat_dirextend(FAR struct fat_mountpt_s *fs, FAR struct fat_file_s *ff,
     {
       /* Has the starting cluster been defined? */
 
-      if (ff->ff_startcluster == 0)
+      if (ff->ff_shared->s_startcluster == 0)
         {
           /* No.. we have to create a new cluster chain */
 
-          ff->ff_startcluster     = fat_createchain(fs);
-          ff->ff_currentcluster   = ff->ff_startcluster;
+          ff->ff_shared->s_startcluster     = fat_createchain(fs);
+          ff->ff_currentcluster   = ff->ff_shared->s_startcluster;
           ff->ff_sectorsincluster = fs->fs_fatsecperclus;
         }
 
@@ -1692,7 +1717,7 @@ int fat_dirextend(FAR struct fat_mountpt_s *fs, FAR struct fat_file_s *ff,
        */
 
       if (sectndx == 0 && (remaining >= fs->fs_hwsectorsize ||
-          (pos + remaining) >= ff->ff_size))
+          (pos + remaining) >= ff->ff_shared->s_size))
         {
           /* Flush unwritten data in the sector cache. */
 
@@ -1752,9 +1777,19 @@ int fat_dirextend(FAR struct fat_mountpt_s *fs, FAR struct fat_file_s *ff,
       sectndx    = pos & SEC_NDXMASK(fs);
     }
 
+  /* Write the last sector back.  The other handles of the file read it
+   * from the volume, and must see the zeros.
+   */
+
+  ret = fat_ffcacheflush(fs, ff);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
   /* The truncation has completed without error.  Update the file size */
 
-  ff->ff_size = length;
+  ff->ff_shared->s_size = length;
   return OK;
 }
 
@@ -2037,7 +2072,9 @@ int fat_computefreeclusters(struct fat_mountpt_s *fs)
 {
   /* We have to count the number of free clusters */
 
-  uint32_t nfreeclusters = 0;
+  uint32_t nfreeclusters;
+
+  nfreeclusters = 0;
   if (fs->fs_type == FSTYPE_FAT12)
     {
       off_t sector;
@@ -2066,9 +2103,11 @@ int fat_computefreeclusters(struct fat_mountpt_s *fs)
       fatsector    = fs->fs_fatbase;
       offset       = fs->fs_hwsectorsize;
 
-      /* Examine each cluster in the fat */
+      /* Examine each cluster in the fat.  Entries 0 and 1 are reserved,
+       * the data clusters are 2 to fs_nclusters + 1.
+       */
 
-      for (cluster = fs->fs_nclusters; cluster > 0; cluster--)
+      for (cluster = 0; cluster < fs->fs_nclusters + 2; cluster++)
         {
           /* If we are starting a new sector, then read the new sector in
            * fs_buffer
@@ -2096,7 +2135,7 @@ int fat_computefreeclusters(struct fat_mountpt_s *fs)
 
           if (fs->fs_type == FSTYPE_FAT16)
             {
-              if (FAT_GETFAT16(fs->fs_buffer, offset) == 0)
+              if (cluster >= 2 && FAT_GETFAT16(fs->fs_buffer, offset) == 0)
                 {
                   nfreeclusters++;
                 }
@@ -2105,7 +2144,7 @@ int fat_computefreeclusters(struct fat_mountpt_s *fs)
             }
           else
             {
-              if (FAT_GETFAT32(fs->fs_buffer, offset) == 0)
+              if (cluster >= 2 && FAT_GETFAT32(fs->fs_buffer, offset) == 0)
                 {
                   nfreeclusters++;
                 }
@@ -2146,7 +2185,9 @@ int fat_nfreeclusters(struct fat_mountpt_s *fs, fsblkcnt_t *pfreeclusters)
 
   /* Otherwise, we will have to compute the number of free clusters */
 
-  int ret = fat_computefreeclusters(fs);
+  int ret;
+
+  ret = fat_computefreeclusters(fs);
   if (ret == OK)
     {
       *pfreeclusters = fs->fs_fsifreecount;
@@ -2169,7 +2210,7 @@ int fat_currentsector(struct fat_mountpt_s *fs, struct fat_file_s *ff,
   int sectoroffset;
   off_t cluster_start_sector;
 
-  if (position <= ff->ff_size)
+  if (position <= ff->ff_shared->s_size)
     {
       /* sectoroffset is the sector number offset into the current cluster */
 

@@ -65,9 +65,9 @@
  *               and successfully started.  If CONFIG_SCHED_WAITPID is
  *               defined, this return value also indicates that the
  *               application returned successful status (EXIT_SUCCESS)
- *    1          If CONFIG_SCHED_WAITPID is defined, then this return value
- *               indicates that the application task was spawned successfully
- *               but returned failure exit status.
+ *   >0          If CONFIG_SCHED_WAITPID is defined, the application task
+ *               was spawned successfully and returned this non-zero exit
+ *               status.
  *
  ****************************************************************************/
 
@@ -177,6 +177,39 @@ int nsh_fileapp(FAR struct nsh_vtbl_s *vtbl, FAR const char *cmd,
             }
         }
 #endif
+
+      /* Handle redirection of error output */
+
+      if (param->file_err)
+        {
+          /* 2> file: Redirect stderr to a file */
+
+          ret = posix_spawn_file_actions_addopen(&file_actions, 2,
+                                                  param->file_err,
+                                                  param->oflags_err,
+                                                  0644);
+          if (ret != 0)
+            {
+              nsh_error(vtbl, g_fmtcmdfailed, cmd,
+                        "posix_spawn_file_actions_addopen",
+                        NSH_ERRNO);
+              goto errout_with_attrs;
+            }
+        }
+      else if (param->fd_err != -1)
+        {
+          /* 2>&1: Redirect stderr to stdout */
+
+          ret = posix_spawn_file_actions_adddup2(&file_actions,
+                                                 param->fd_err, 2);
+          if (ret != 0)
+            {
+              nsh_error(vtbl, g_fmtcmdfailed, cmd,
+                        "posix_spawn_file_actions_adddup2",
+                        NSH_ERRNO);
+              goto errout_with_attrs;
+            }
+        }
     }
 
 #ifdef CONFIG_BUILTIN
@@ -220,6 +253,14 @@ int nsh_fileapp(FAR struct nsh_vtbl_s *vtbl, FAR const char *cmd,
    */
 
   ret = posix_spawnp(&pid, cmd, &file_actions, &attr, argv, environ);
+  if (ret == EACCES)
+    {
+      nsh_error(vtbl, "nsh: %s: Permission denied\n", cmd);
+      rc = 1;
+      ret = OK;
+      goto errout_with_actions;
+    }
+
   if (ret == OK)
     {
       /* The application was successfully started with pre-emption disabled.
@@ -238,7 +279,6 @@ int nsh_fileapp(FAR struct nsh_vtbl_s *vtbl, FAR const char *cmd,
        *     foreground
        */
 
-       vtbl->np.np_lastpid = pid;
 #ifdef CONFIG_SCHED_WAITPID
       /* CONFIG_SCHED_WAITPID is selected, so we may run the command in
        * foreground unless we were specifically requested to run the command
@@ -284,6 +324,7 @@ int nsh_fileapp(FAR struct nsh_vtbl_s *vtbl, FAR const char *cmd,
                */
 
               int errcode = errno;
+
               if (errcode == ECHILD)
                 {
                   ret = OK;
@@ -299,14 +340,10 @@ int nsh_fileapp(FAR struct nsh_vtbl_s *vtbl, FAR const char *cmd,
 
           else
             {
-              /* Ignore the returned child pid */
+              /* Keep the exit status of the application */
 
               ret = OK;
-
-              /* TODO:  Set the environment variable '?' to a string
-               * corresponding to WEXITSTATUS(rc) so that $? will expand
-               * to the exit status of the most recently executed task.
-               */
+              rc  = WIFEXITED(rc) ? WEXITSTATUS(rc) : 1;
             }
 
           if (vtbl->isctty && tc == 0)
@@ -335,8 +372,10 @@ int nsh_fileapp(FAR struct nsh_vtbl_s *vtbl, FAR const char *cmd,
 #if !defined(CONFIG_SCHED_WAITPID) || !defined(CONFIG_NSH_DISABLEBG)
         {
           struct sched_param sched;
-          sched_getparam(ret, &sched);
-          nsh_output(vtbl, "%s [%d:%d]\n", cmd, ret, sched.sched_priority);
+
+          vtbl->np.np_lastpid = pid;
+          sched_getparam(pid, &sched);
+          nsh_output(vtbl, "%s [%d:%d]\n", cmd, pid, sched.sched_priority);
 
           /* Backgrounded commands always 'succeed' as long as we can start
            * them.
@@ -375,14 +414,11 @@ errout:
 
       ret = ERROR;
     }
-  else if (rc != 0)
+  else
     {
-      /* We can't return the exact status (nsh has nowhere to put it)
-       * so just pass back zero/nonzero in a fashion that doesn't look
-       * like an error.
-       */
+      /* Return the exit status of the application */
 
-      ret = 1;
+      ret = rc;
     }
 
   return ret;

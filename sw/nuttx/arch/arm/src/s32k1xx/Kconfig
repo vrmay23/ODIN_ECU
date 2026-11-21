@@ -75,12 +75,12 @@ config ARCH_CHIP_S32K11X
 	bool
 	select ARCH_CORTEXM0
 	select S32K1XX_HAVE_FIRC_CMU
+	select LIBC_ATOMIC_IRQ
 
 config ARCH_CHIP_S32K14X
 	bool
 	select ARCH_CORTEXM4
 	select ARCH_HAVE_FPU
-	select ARCH_HAVE_FETCHADD
 	select S32K1XX_HAVE_EWM
 	select S32K1XX_HAVE_FTM2
 	select S32K1XX_HAVE_FTM3
@@ -357,7 +357,7 @@ menu "S32K1xx Reset Control Module (RCM)"
 config S32K1XX_RESETCAUSE_PROCFS
 	bool "S32K1XX MCU Reset Cause PROCFS entry"
 	default n
-	depends on !DISABLE_MOUNTPOINT && FS_PROCFS && FS_PROCFS_REGISTER
+	depends on FS_PROCFS && FS_PROCFS_REGISTER
 
 endmenu # S32K1XX Reset Control Module (RCM)
 

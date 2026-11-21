@@ -26,13 +26,13 @@
 
 #include <nuttx/config.h>
 
+#include <string.h>
 #include <sched.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
 
+#include <nuttx/debug.h>
 #include <nuttx/irq.h>
-#include <nuttx/fs/fs.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/semaphore.h>
 #include <nuttx/sched.h>
@@ -40,6 +40,10 @@
 #include "sched/sched.h"
 #include "group/group.h"
 #include "tls/tls.h"
+
+#ifdef CONFIG_FS_CHROOT
+#  include "../../fs/fs_heap.h"
+#endif
 
 /****************************************************************************
  * Private Data
@@ -78,13 +82,74 @@ static inline void group_inherit_identity(FAR struct task_group_s *group)
   /* Inherit the user identity from the parent task group. */
 
   DEBUGASSERT(group != NULL);
-  group->tg_uid = rgroup->tg_uid;
-  group->tg_gid = rgroup->tg_gid;
+  group->tg_uid  = rgroup->tg_uid;
+  group->tg_gid  = rgroup->tg_gid;
   group->tg_euid = rgroup->tg_euid;
   group->tg_egid = rgroup->tg_egid;
+  group->tg_suid = rgroup->tg_suid;
+  group->tg_sgid = rgroup->tg_sgid;
+#if CONFIG_SCHED_NGROUPS > 0
+  group->tg_ngroups = rgroup->tg_ngroups;
+  if (rgroup->tg_ngroups > 0)
+    {
+      memcpy(group->tg_groups, rgroup->tg_groups,
+             rgroup->tg_ngroups * sizeof(gid_t));
+    }
+#endif
 }
 #else
 #  define group_inherit_identity(group)
+#endif
+
+#ifdef CONFIG_FS_CHROOT
+/****************************************************************************
+ * Name: group_inherit_chroot
+ *
+ * Description:
+ *   Inherit the chroot jail from the parent task group.  Kernel threads
+ *   share g_kthread_group and must not inherit a user jail.
+ *   CONFIG_FS_CHROOT is selected in fs/Kconfig.
+ *
+ * Input Parameters:
+ *   group - The new task group.
+ *   ttype - The type of the new thread (TCB_FLAG_TTYPE_* value).
+ *
+ * Returned Value:
+ *   Zero (OK) on success; a negated errno value on failure.
+ *
+ ****************************************************************************/
+
+static int group_inherit_chroot(FAR struct task_group_s *group,
+                                 uint8_t ttype)
+{
+  FAR struct tcb_s *rtcb;
+  FAR struct task_group_s *rgroup;
+
+  if (ttype == TCB_FLAG_TTYPE_KERNEL)
+    {
+      return OK;
+    }
+
+  rtcb   = this_task();
+  rgroup = rtcb->group;
+
+  DEBUGASSERT(group != NULL && rgroup != NULL);
+
+  if (rgroup->tg_root == NULL)
+    {
+      return OK;
+    }
+
+  group->tg_root = fs_heap_strdup(rgroup->tg_root);
+  if (group->tg_root == NULL)
+    {
+      return -ENOMEM;
+    }
+
+  return OK;
+}
+#else
+#  define group_inherit_chroot(group, ttype) (0)
 #endif
 
 /****************************************************************************
@@ -131,6 +196,9 @@ int group_allocate(FAR struct tcb_s *tcb, uint8_t ttype)
     {
       group = &g_kthread_group;
       tcb->group = group;
+#ifdef CONFIG_SCHED_CAPABILITIES
+      group->tg_caps = PR_CAP_ALL;
+#endif
       if (group->tg_info)
         {
           return OK;
@@ -163,6 +231,14 @@ int group_allocate(FAR struct tcb_s *tcb, uint8_t ttype)
   sq_init(&group->tg_members);
 #endif
 
+#ifdef CONFIG_FS_BACKTRACE_DEFAULT
+  /* Enable FD backtrace for the group by default */
+
+  group->tg_flags |= GROUP_FLAG_FD_BACKTRACE;
+#endif
+
+  group->tg_flags |= GROUP_FLAG_DUMPABLE;
+
   /* Attach the group to the TCB */
 
   tcb->group = group;
@@ -170,6 +246,30 @@ int group_allocate(FAR struct tcb_s *tcb, uint8_t ttype)
   /* Inherit the user identity from the parent task group */
 
   group_inherit_identity(group);
+
+  ret = group_inherit_chroot(group, ttype);
+  if (ret < 0)
+    {
+      goto errout_with_group;
+    }
+
+#ifdef CONFIG_SCHED_CAPABILITIES
+  group->tg_caps = this_task()->group != NULL ?
+                   this_task()->group->tg_caps : PR_CAP_ALL;
+#endif
+
+  /* Inherit the resource limits from the parent task group */
+
+  group_init_rlimit(group, this_task()->group);
+
+  /* Inherit the file mode creation mask.  Kernel threads share one group
+   * and keep the mask 0.
+   */
+
+  if (ttype != TCB_FLAG_TTYPE_KERNEL && this_task()->group != NULL)
+    {
+      group->tg_umask = this_task()->group->tg_umask;
+    }
 
   /* Initialize file descriptors for the TCB */
 
@@ -200,7 +300,20 @@ int group_allocate(FAR struct tcb_s *tcb, uint8_t ttype)
   return OK;
 
 errout_with_group:
-  kmm_free(group);
+#ifdef CONFIG_FS_CHROOT
+  if (group->tg_root != NULL)
+    {
+      fs_heap_free(group->tg_root);
+      group->tg_root = NULL;
+    }
+#endif
+
+  if (group != &g_kthread_group)
+    {
+      kmm_free(group);
+    }
+
+  tcb->group = NULL;
   return ret;
 }
 
@@ -254,4 +367,6 @@ void group_initialize(FAR struct tcb_s *tcb)
     {
       group->tg_pid = tcb->pid;
     }
+
+  group->tg_info->ta_pid = group->tg_pid;
 }

@@ -33,7 +33,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 #include <poll.h>
 
@@ -47,6 +47,7 @@
 #include <nuttx/circbuf.h>
 #include <nuttx/sched_note.h>
 
+#include <nuttx/mutex.h>
 #ifdef CONFIG_VIDEO_FB_SPLASHSCREEN
 #  include <nuttx/signal.h>
 #endif
@@ -54,6 +55,8 @@
 /****************************************************************************
  * Pre-processor definitions
  ****************************************************************************/
+
+#define FB_MAX_BUFCOUNT 4
 
 #ifdef CONFIG_VIDEO_FB_SPLASHSCREEN
 #  define SPLASH_BGCOL CONFIG_VIDEO_FB_SPLASHSCREEN_BG_COLOUR
@@ -89,7 +92,7 @@ struct fb_priv_s
 
   /* Polling fds of waiting threads */
 
-  FAR struct pollfd *fds[CONFIG_VIDEO_FB_NPOLLWAITERS];
+  FAR struct pollfd_s *fds[CONFIG_VIDEO_FB_NPOLLWAITERS];
 
 #ifdef CONFIG_FB_SYNC
   sem_t wait;
@@ -98,8 +101,11 @@ struct fb_priv_s
 
 struct fb_paninfo_s
 {
-  FAR struct circbuf_s     buf;        /* Pan buffer queued list             */
-  struct wdog_s            wdog;       /* VSync offset timer                 */
+  FAR struct circbuf_s buf;           /* Pan buffer queued list             */
+  size_t framesize;                   /* Single frame size: stride * yres   */
+  size_t fblen;                       /* Total: framesize * fbcount         */
+  FAR char *fbmem[FB_MAX_BUFCOUNT];   /* Buffer address array               */
+  struct wdog_s wdog;                 /* VSync offset timer                 */
   FAR struct fb_chardev_s *dev;
 };
 
@@ -115,14 +121,16 @@ struct fb_chardev_s
   uint8_t                  plane;          /* Video plan number              */
   clock_t                  vsyncoffset;    /* VSync offset ticks             */
   FAR struct fb_priv_s    *head;
-  FAR struct fb_paninfo_s *paninfo;       /* Pan info array                  */
-  size_t                   paninfo_count; /* Pan info count                  */
+  FAR struct fb_paninfo_s *paninfo;        /* Pan info array                 */
+  size_t                   paninfo_count;  /* Pan info count                 */
+  mutex_t                  lock;           /* Framebuffer device lock        */
 };
 
 struct fb_panelinfo_s
 {
   FAR void *fbmem;                     /* Start of frame buffer memory       */
   size_t fblen;                        /* Size of the framebuffer            */
+  uint16_t stride;                     /* Length of a line in bytes          */
   uint8_t fbcount;                     /* Count of frame buffer              */
   uint8_t bpp;                         /* Bits per pixel                     */
 };
@@ -148,7 +156,7 @@ static off_t   fb_seek(FAR struct file *filep, off_t offset, int whence);
 static int     fb_ioctl(FAR struct file *filep, int cmd, unsigned long arg);
 static int     fb_mmap(FAR struct file *filep,
                        FAR struct mm_map_entry_s *map);
-static int     fb_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int     fb_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                        bool setup);
 static int     fb_get_panelinfo(FAR struct fb_chardev_s *fb,
                                 FAR struct fb_panelinfo_s *panelinfo,
@@ -248,7 +256,9 @@ static int fb_splashscreen(FAR struct fb_videoinfo_s *vinfo,
   FAR uint8_t                      *dst;
   unsigned int                      row;
   unsigned int                      nrun;
+  unsigned int                      width;
   FAR fb_pixel_t                    *buf;
+  FAR fb_pixel_t                    *bufp;
   FAR fb_pixel_t                    colour;
   int                               ret = OK;
 
@@ -293,8 +303,7 @@ static int fb_splashscreen(FAR struct fb_videoinfo_s *vinfo,
 
   for (row = 0; row < g_splscr.height; row++)
     {
-      unsigned int width;
-      FAR fb_pixel_t *bufp = buf; /* Start address of the buffer */
+      bufp = buf; /* Start address of the buffer */
 
       /* Process each run-length encoded pixel in the image */
 
@@ -327,17 +336,47 @@ static int fb_splashscreen(FAR struct fb_videoinfo_s *vinfo,
 #endif /* CONFIG_VIDEO_FB_SPLASHSCREEN */
 
 /****************************************************************************
- * Name: fb_get_panbuf
+ * Name: fb_get_paninfo
  ****************************************************************************/
 
-static FAR struct circbuf_s *fb_get_panbuf(FAR struct fb_chardev_s *fb,
-                                           int overlay)
+static inline_function FAR struct fb_paninfo_s *
+fb_get_paninfo(FAR struct fb_chardev_s *fb, int overlay)
 {
   int id = overlay + 1;
 
   DEBUGASSERT(id >= 0 && id < fb->paninfo_count);
 
-  return &(fb->paninfo[id].buf);
+  return &fb->paninfo[id];
+}
+
+/****************************************************************************
+ * Name: fb_map_region
+ ****************************************************************************/
+
+static inline_function FAR char *
+fb_map_region(FAR struct fb_paninfo_s *paninfo, size_t offset,
+              size_t length, FAR size_t *bytes)
+{
+  size_t idx = paninfo->fbmem[1] ? offset / paninfo->framesize : 0;
+  size_t off = paninfo->fbmem[1] ? offset % paninfo->framesize : offset;
+  size_t lim = paninfo->fbmem[1] ? paninfo->framesize : paninfo->fblen;
+
+  if (bytes != NULL)
+    {
+      *bytes = lim - off < length ? lim - off : length;
+    }
+
+  return paninfo->fbmem[idx] + off;
+}
+
+/****************************************************************************
+ * Name: fb_get_panbuf
+ ****************************************************************************/
+
+static inline_function FAR struct circbuf_s *
+fb_get_panbuf(FAR struct fb_chardev_s *fb, int overlay)
+{
+  return &(fb_get_paninfo(fb, overlay)->buf);
 }
 
 /****************************************************************************
@@ -544,12 +583,13 @@ static ssize_t fb_read(FAR struct file *filep, FAR char *buffer, size_t len)
 {
   FAR struct inode        *inode;
   FAR struct fb_chardev_s *fb;
+  FAR struct fb_paninfo_s *paninfo;
   FAR struct fb_priv_s    *priv;
-  struct fb_panelinfo_s    panelinfo;
+  FAR const char          *addr;
   size_t                   start;
   size_t                   end;
   size_t                   size;
-  int                      ret;
+  size_t                   bytes;
 
   ginfo("len: %u\n", (unsigned int)len);
 
@@ -560,36 +600,38 @@ static ssize_t fb_read(FAR struct file *filep, FAR char *buffer, size_t len)
   priv  = filep->f_priv;
 
   DEBUGASSERT(fb->vtable != NULL && priv != NULL);
-
-  /* Get panel info */
-
-  ret = fb_get_panelinfo(fb, &panelinfo, priv->overlay);
-
-  if (ret < 0)
-    {
-      return ret;
-    }
+  nxmutex_lock(&fb->lock);
+  paninfo = fb_get_paninfo(fb, priv->overlay);
 
   /* Get the start and size of the transfer */
 
   start = filep->f_pos;
-  if (start >= panelinfo.fblen)
+  if (start >= paninfo->fblen)
     {
+      nxmutex_unlock(&fb->lock);
       return 0;  /* Return end-of-file */
     }
 
   end = start + len;
-  if (end >= panelinfo.fblen)
+  if (end >= paninfo->fblen)
     {
-      end = panelinfo.fblen;
+      end = paninfo->fblen;
     }
 
   size = end - start;
 
-  /* And transfer the data from the frame buffer */
+  /* Transfer the data from the frame buffer */
 
-  memcpy(buffer, panelinfo.fbmem + start, size);
+  while (start < end)
+    {
+      addr = fb_map_region(paninfo, start, end - start, &bytes);
+      memcpy(buffer, addr, bytes);
+      buffer += bytes;
+      start  += bytes;
+    }
+
   filep->f_pos += size;
+  nxmutex_unlock(&fb->lock);
   return size;
 }
 
@@ -602,12 +644,13 @@ static ssize_t fb_write(FAR struct file *filep, FAR const char *buffer,
 {
   FAR struct inode        *inode;
   FAR struct fb_chardev_s *fb;
+  FAR struct fb_paninfo_s *paninfo;
   FAR struct fb_priv_s    *priv;
-  struct fb_panelinfo_s    panelinfo;
+  FAR char                *addr;
   size_t                   start;
   size_t                   end;
   size_t                   size;
-  int                      ret;
+  size_t                   bytes;
 
   ginfo("len: %u\n", (unsigned int)len);
 
@@ -618,36 +661,38 @@ static ssize_t fb_write(FAR struct file *filep, FAR const char *buffer,
   priv  = filep->f_priv;
 
   DEBUGASSERT(fb->vtable != NULL && priv != NULL);
-
-  /* Get panel info */
-
-  ret = fb_get_panelinfo(fb, &panelinfo, priv->overlay);
-
-  if (ret < 0)
-    {
-      return ret;
-    }
+  nxmutex_lock(&fb->lock);
+  paninfo = fb_get_paninfo(fb, priv->overlay);
 
   /* Get the start and size of the transfer */
 
   start = filep->f_pos;
-  if (start >= panelinfo.fblen)
+  if (start >= paninfo->fblen)
     {
+      nxmutex_unlock(&fb->lock);
       return -EFBIG;  /* Cannot extend the framebuffer */
     }
 
   end = start + len;
-  if (end >= panelinfo.fblen)
+  if (end >= paninfo->fblen)
     {
-      end = panelinfo.fblen;
+      end = paninfo->fblen;
     }
 
   size = end - start;
 
-  /* And transfer the data into the frame buffer */
+  /* Transfer the data into the frame buffer */
 
-  memcpy(panelinfo.fbmem + start, buffer, size);
+  while (start < end)
+    {
+      addr = fb_map_region(paninfo, start, end - start, &bytes);
+      memcpy(addr, buffer, bytes);
+      buffer += bytes;
+      start  += bytes;
+    }
+
   filep->f_pos += size;
+  nxmutex_unlock(&fb->lock);
   return size;
 }
 
@@ -665,8 +710,8 @@ static off_t fb_seek(FAR struct file *filep, off_t offset, int whence)
 {
   FAR struct inode        *inode;
   FAR struct fb_chardev_s *fb;
+  FAR struct fb_paninfo_s *paninfo;
   FAR struct fb_priv_s    *priv;
-  struct fb_panelinfo_s    panelinfo;
   off_t                    newpos;
   int                      ret;
 
@@ -679,38 +724,29 @@ static off_t fb_seek(FAR struct file *filep, off_t offset, int whence)
   priv  = filep->f_priv;
 
   DEBUGASSERT(fb->vtable != NULL && priv != NULL);
+  paninfo = fb_get_paninfo(fb, priv->overlay);
 
   /* Determine the new, requested file position */
 
   switch (whence)
     {
-    case SEEK_CUR:
-      newpos = filep->f_pos + offset;
-      break;
+      case SEEK_CUR:
+        newpos = filep->f_pos + offset;
+        break;
 
-    case SEEK_SET:
-      newpos = offset;
-      break;
+      case SEEK_SET:
+        newpos = offset;
+        break;
 
-    case SEEK_END:
+      case SEEK_END:
+        newpos = paninfo->fblen + offset;
+        break;
 
-      /* Get panel info */
+      default:
 
-      ret = fb_get_panelinfo(fb, &panelinfo, priv->overlay);
+        /* Return EINVAL if the whence argument is invalid */
 
-      if (ret < 0)
-        {
-          return ret;
-        }
-
-      newpos = panelinfo.fblen + offset;
-      break;
-
-    default:
-
-      /* Return EINVAL if the whence argument is invalid */
-
-      return -EINVAL;
+        return -EINVAL;
     }
 
   /* Opengroup.org:
@@ -775,7 +811,9 @@ static int fb_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
               break;
             }
 
+          nxmutex_lock(&fb->lock);
           ret = fb->vtable->getvideoinfo(fb->vtable, vinfo);
+          nxmutex_unlock(&fb->lock);
         }
         break;
 
@@ -785,7 +823,9 @@ static int fb_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
             (FAR struct fb_planeinfo_s *)((uintptr_t)arg);
 
           DEBUGASSERT(pinfo != NULL);
+          nxmutex_lock(&fb->lock);
           ret = fb_get_planeinfo(fb, pinfo, pinfo->display);
+          nxmutex_unlock(&fb->lock);
         }
         break;
 
@@ -867,7 +907,9 @@ static int fb_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
               break;
             }
 
+          nxmutex_lock(&fb->lock);
           ret = fb->vtable->updatearea(fb->vtable, area);
+          nxmutex_unlock(&fb->lock);
         }
         break;
 #endif
@@ -1141,19 +1183,21 @@ static int fb_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
           union fb_paninfo_u paninfo;
 
           DEBUGASSERT(pinfo != NULL && fb->vtable != NULL);
-
           memcpy(&paninfo, pinfo, sizeof(*pinfo));
 
+          nxmutex_lock(&fb->lock);
           if (fb->vtable->pandisplay != NULL)
             {
               ret = fb->vtable->pandisplay(fb->vtable, pinfo);
               if (ret < 0)
                 {
+                  nxmutex_unlock(&fb->lock);
                   break;
                 }
             }
 
           ret = fb_add_paninfo(fb, &paninfo, FB_NO_OVERLAY);
+          nxmutex_unlock(&fb->lock);
         }
         break;
 
@@ -1183,15 +1227,18 @@ static int fb_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
               break;
             }
 
+          nxmutex_lock(&fb->lock);
           ret = fb->vtable->getvideoinfo(fb->vtable, &vinfo);
           if (ret < 0)
             {
+              nxmutex_unlock(&fb->lock);
               break;
             }
 
           ret = fb_get_planeinfo(fb, &pinfo, 0);
           if (ret < 0)
             {
+              nxmutex_unlock(&fb->lock);
               break;
             }
 
@@ -1262,7 +1309,9 @@ static int fb_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
                 varinfo->blue.length   = 8;
                 varinfo->transp.length = 8;
                 break;
-          }
+            }
+
+          nxmutex_unlock(&fb->lock);
         }
         break;
 
@@ -1280,15 +1329,18 @@ static int fb_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
               break;
             }
 
+          nxmutex_lock(&fb->lock);
           ret = fb->vtable->getvideoinfo(fb->vtable, &vinfo);
           if (ret < 0)
             {
+              nxmutex_unlock(&fb->lock);
               break;
             }
 
           ret = fb_get_planeinfo(fb, &pinfo, 0);
           if (ret < 0)
             {
+              nxmutex_unlock(&fb->lock);
               break;
             }
 
@@ -1305,12 +1357,15 @@ static int fb_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
           fixinfo->visual      = FB_ISMONO(vinfo.fmt) ?
                                  FB_VISUAL_MONO10 : FB_VISUAL_TRUECOLOR;
           fixinfo->line_length = pinfo.stride;
+          nxmutex_unlock(&fb->lock);
         }
         break;
 
       case FBIOGET_PANINFOCNT:
         {
+          nxmutex_lock(&fb->lock);
           ret = fb_paninfo_count(fb->vtable, (int)arg);
+          nxmutex_unlock(&fb->lock);
         }
         break;
 
@@ -1350,9 +1405,10 @@ static int fb_mmap(FAR struct file *filep, FAR struct mm_map_entry_s *map)
 {
   FAR struct inode        *inode;
   FAR struct fb_chardev_s *fb;
+  FAR struct fb_paninfo_s *paninfo;
   FAR struct fb_priv_s    *priv;
-  struct fb_panelinfo_s    panelinfo;
-  int                      ret;
+  FAR void                *addr;
+  size_t                   rest;
 
   /* Get the framebuffer instance */
 
@@ -1361,34 +1417,36 @@ static int fb_mmap(FAR struct file *filep, FAR struct mm_map_entry_s *map)
   priv  = filep->f_priv;
 
   DEBUGASSERT(fb->vtable != NULL && priv != NULL);
+  nxmutex_lock(&fb->lock);
+  paninfo = fb_get_paninfo(fb, priv->overlay);
 
-  /* Get panel info */
-
-  ret = fb_get_panelinfo(fb, &panelinfo, priv->overlay);
-
-  if (ret < 0)
+  if (map->offset < 0 || map->length == 0 ||
+      map->offset + map->length > paninfo->fblen)
     {
-      return ret;
+      nxmutex_unlock(&fb->lock);
+      return -EINVAL;
+    }
+
+  /* Map virtual offset to physical address */
+
+  addr = fb_map_region(paninfo, map->offset, map->length, &rest);
+  if (map->length > rest)
+    {
+      nxmutex_unlock(&fb->lock);
+      return -EINVAL;
     }
 
   /* Return the address corresponding to the start of frame buffer. */
 
-  if (map->offset >= 0 && map->offset < panelinfo.fblen &&
-      map->length && map->offset + map->length <= panelinfo.fblen)
-    {
 #ifdef CONFIG_BUILD_KERNEL
-      map->vaddr = vm_map_region((uintptr_t)panelinfo.fbmem + map->offset,
-                                 panelinfo.fblen);
-      map->length = panelinfo.fblen;
-      map->munmap = fb_munmap;
-      mm_map_add(get_current_mm(), map);
+  map->vaddr = vm_map_region((uintptr_t)addr, map->length);
+  map->munmap = fb_munmap;
+  mm_map_add(get_current_mm(), map);
 #else
-      map->vaddr = (FAR char *)panelinfo.fbmem + map->offset;
+  map->vaddr = addr;
 #endif
-      return OK;
-    }
-
-  return -EINVAL;
+  nxmutex_unlock(&fb->lock);
+  return OK;
 }
 
 /****************************************************************************
@@ -1399,13 +1457,13 @@ static int fb_mmap(FAR struct file *filep, FAR struct mm_map_entry_s *map)
  *
  ****************************************************************************/
 
-static int fb_poll(FAR struct file *filep, struct pollfd *fds, bool setup)
+static int fb_poll(FAR struct file *filep, struct pollfd_s *fds, bool setup)
 {
   FAR struct inode        *inode;
   FAR struct fb_chardev_s *fb;
   FAR struct fb_priv_s    *priv;
   FAR struct circbuf_s    *panbuf;
-  FAR struct pollfd      **pollfds = NULL;
+  FAR struct pollfd_s    **pollfds = NULL;
   irqstate_t               flags;
   int                      ret = OK;
   int                      i;
@@ -1450,7 +1508,8 @@ static int fb_poll(FAR struct file *filep, struct pollfd *fds, bool setup)
     {
       /* This is a request to tear down the poll. */
 
-      FAR struct pollfd **slot = (FAR struct pollfd **)fds->priv;
+      FAR struct pollfd_s **slot = (FAR struct pollfd_s **)fds->priv;
+
       *slot = NULL;
       fds->priv = NULL;
     }
@@ -1476,6 +1535,7 @@ static int fb_get_panelinfo(FAR struct fb_chardev_s *fb,
   if (overlay != FB_NO_OVERLAY)
     {
       struct fb_overlayinfo_s oinfo;
+
       DEBUGASSERT(fb->vtable->getoverlayinfo != NULL);
       memset(&oinfo, 0, sizeof(oinfo));
       ret = fb->vtable->getoverlayinfo(fb->vtable, overlay, &oinfo);
@@ -1488,6 +1548,7 @@ static int fb_get_panelinfo(FAR struct fb_chardev_s *fb,
 
       panelinfo->fbmem   = oinfo.fbmem;
       panelinfo->fblen   = oinfo.fblen;
+      panelinfo->stride  = oinfo.stride;
       panelinfo->fbcount = oinfo.yres_virtual == 0 ?
                            1 : (oinfo.yres_virtual / oinfo.yres);
       panelinfo->bpp     = oinfo.bpp;
@@ -1510,6 +1571,7 @@ static int fb_get_panelinfo(FAR struct fb_chardev_s *fb,
 
   panelinfo->fbmem   = pinfo.fbmem;
   panelinfo->fblen   = pinfo.fblen;
+  panelinfo->stride  = pinfo.stride;
   panelinfo->fbcount = pinfo.yres_virtual == 0 ?
                        1 : (pinfo.yres_virtual / vinfo.yres);
   panelinfo->bpp     = pinfo.bpp;
@@ -1897,14 +1959,18 @@ int fb_register_device(int display, int plane,
 {
   FAR struct fb_chardev_s *fb;
   struct fb_panelinfo_s    panelinfo;
+  struct fb_planeinfo_s    planeinfo;
 #ifdef CONFIG_VIDEO_FB_SPLASHSCREEN
   struct fb_planeinfo_s    pinfo;
+#  ifdef CONFIG_FB_UPDATE
+  struct fb_area_s area;
+#  endif
 #endif
   struct fb_videoinfo_s    vinfo;
   char                     devname[16];
-  int                      nplanes;
+  size_t                   i;
+  size_t                   j;
   int                      ret;
-  ssize_t                  i;
 
   /* Allocate a framebuffer state instance */
 
@@ -1918,6 +1984,7 @@ int fb_register_device(int display, int plane,
   DEBUGASSERT(vtable != NULL);
   fb->plane  = plane;
   fb->vtable = vtable;
+  nxmutex_init(&fb->lock);
 
   /* Initialize the frame buffer instance. */
 
@@ -1929,8 +1996,7 @@ int fb_register_device(int display, int plane,
       goto errout_with_fb;
     }
 
-  nplanes = vinfo.nplanes;
-  DEBUGASSERT(vinfo.nplanes > 0 && (unsigned)plane < vinfo.nplanes);
+  DEBUGASSERT((unsigned)plane < vinfo.nplanes);
 
 #ifdef CONFIG_FB_OVERLAY
   fb->paninfo_count = vinfo.noverlays;
@@ -1947,6 +2013,8 @@ int fb_register_device(int display, int plane,
       goto errout_with_fb;
     }
 
+  /* Init circbuf for each panel */
+
   for (i = 0; i < fb->paninfo_count; i++)
     {
       ret = fb_get_panelinfo(fb, &panelinfo, i - 1);
@@ -1957,19 +2025,41 @@ int fb_register_device(int display, int plane,
 
       ret = circbuf_init(&(fb->paninfo[i].buf), NULL, panelinfo.fbcount
                          * sizeof(union fb_paninfo_u));
-
       DEBUGASSERT(ret == 0);
-
       fb->paninfo[i].dev = fb;
 
       /* Clear the framebuffer memory */
 
       memset(panelinfo.fbmem, 0, panelinfo.fblen);
+
+      /* Initialize buffer address map */
+
+      DEBUGASSERT(panelinfo.fbcount <= FB_MAX_BUFCOUNT);
+      fb->paninfo[i].framesize = panelinfo.stride * vinfo.yres;
+      fb->paninfo[i].fblen     = fb->paninfo[i].framesize *
+                                 panelinfo.fbcount;
+      fb->paninfo[i].fbmem[0]  = panelinfo.fbmem;
+
+      /* Fill fbmem[1..n] only for non-consecutive primary plane. */
+
+      for (j = 1; i == 0 && j < panelinfo.fbcount; j++)
+        {
+          ret = fb_get_planeinfo(fb, &planeinfo, j);
+          if (ret < 0)
+            {
+              goto errout_with_paninfo;
+            }
+
+          if (planeinfo.fbmem != fb->paninfo[0].fbmem[0])
+            {
+              fb->paninfo[0].fbmem[j] = planeinfo.fbmem;
+            }
+        }
     }
 
   /* Register the framebuffer device */
 
-  if (nplanes < 2)
+  if (vinfo.nplanes < 2)
     {
       snprintf(devname, sizeof(devname), "/dev/fb%d", display);
     }
@@ -1978,7 +2068,7 @@ int fb_register_device(int display, int plane,
       snprintf(devname, sizeof(devname), "/dev/fb%d.%d", display, plane);
     }
 
-  ret = register_driver(devname, &g_fb_fops, 0666, fb);
+  ret = register_driver(devname, &g_fb_fops, 0600, fb);
 
   if (ret < 0)
     {
@@ -2005,17 +2095,48 @@ int fb_register_device(int display, int plane,
       goto errout_with_paninfo;
     }
 
+#  ifdef CONFIG_FB_UPDATE
+  if (fb->vtable->updatearea == NULL)
+    {
+      gerr("ERROR: updatearea() == NULL\n");
+    }
+  else
+    {
+      area.x = 0;
+      area.y = 0;
+      area.w = vinfo.xres;
+      area.h = vinfo.yres;
+
+      ret = fb->vtable->updatearea(fb->vtable, &area);
+      if (ret < 0)
+        {
+          goto errout_with_paninfo;
+        }
+    }
+#  endif
+
   if (SPLASH_SLEEP != 0)
     {
       nxsched_sleep(SPLASH_SLEEP);
     }
 
-#  ifdef VIDEO_FB_SPLASHSCREEN_CLR_ON_EXIT
+#  ifdef CONFIG_VIDEO_FB_SPLASHSCREEN_CLR_ON_EXIT
   ret = fb_splash_fill(&vinfo, &pinfo, 0); /* Fill with black to clear LCD  */
   if (ret < 0)
     {
       goto errout_with_paninfo;
     }
+
+#    ifdef CONFIG_FB_UPDATE
+  if (fb->vtable->updatearea != NULL)
+    {
+      ret = fb->vtable->updatearea(fb->vtable, &area);
+      if (ret < 0)
+        {
+          goto errout_with_paninfo;
+        }
+    }
+#    endif
 #  endif
 #endif
 
@@ -2030,6 +2151,7 @@ errout_with_paninfo:
 
   kmm_free(fb->paninfo);
 errout_with_fb:
+  nxmutex_destroy(&fb->lock);
   kmm_free(fb);
   return ret;
 }

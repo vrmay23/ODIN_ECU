@@ -34,6 +34,7 @@
 
 #include <nuttx/cancelpt.h>
 #include <nuttx/fs/fs.h>
+#include <nuttx/lib/lib.h>
 
 #ifdef CONFIG_FDSAN
 #  include <android/fdsan.h>
@@ -119,9 +120,16 @@ int file_close(FAR struct file *filep)
 
       if (inode->u.i_ops && inode->u.i_ops->close)
         {
+          clock_t start_time;
+
+          FS_PROFILE_START(start_time);
+
           /* Perform the close operation */
 
           ret = inode->u.i_ops->close(filep);
+
+          FS_PROFILE_STOP(start_time, g_fs_profile.total_close_time,
+                          g_fs_profile.closes);
         }
 
       /* And release the inode */

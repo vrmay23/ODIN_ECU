@@ -80,8 +80,8 @@ static void optee_rpc_cmd_get_time(FAR struct optee_msg_arg *arg)
       return;
     }
 
-  arg->params[0].u.value.a = (uint32_t)ts.tv_sec;   /* Seconds since epoch. */
-  arg->params[0].u.value.b = (uint32_t)ts.tv_nsec;  /* Nanoseconds.         */
+  arg->params[0].u.value.a = ts.tv_sec;  /* Seconds since epoch. */
+  arg->params[0].u.value.b = ts.tv_nsec; /* Nanoseconds.         */
 
   arg->ret = TEE_SUCCESS;
 }
@@ -254,11 +254,11 @@ static void optee_rpc_cmd_shm_free(FAR struct optee_priv_data *priv,
 #ifdef CONFIG_DEV_OPTEE_SUPPLICANT
         arg->ret = optee_supplicant_free(shm->id);
         if (arg->ret)
-            {
-              /* The supplicant either failed or isn't running. */
+          {
+            /* The supplicant either failed or isn't running. */
 
-              return;
-            }
+            return;
+          }
 #else
         arg->ret = TEE_ERROR_NOT_SUPPORTED;
         return;

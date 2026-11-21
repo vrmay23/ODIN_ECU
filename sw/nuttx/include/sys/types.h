@@ -31,6 +31,17 @@
 #include <nuttx/compiler.h>
 
 #ifndef __ASSEMBLY__
+#  include <arch/types.h>
+
+/* Wide character type, defined before <stdint.h> is included: a program's
+ * own <stdint.h> may include <inttypes.h>, which uses wchar_t while this
+ * file is still being read.  wchar_t is a built-in type in C++.
+ */
+
+#  if !defined(__cplusplus)
+typedef _wchar_t     wchar_t;
+#  endif
+
 #  include <stdint.h>
 #endif
 
@@ -123,18 +134,13 @@ typedef uint16_t     size_t;
 typedef int16_t      ssize_t;
 typedef uint16_t     rsize_t;
 
-/* uid_t is used for user IDs
- * gid_t is used for group IDs.
- */
-
-typedef int16_t      uid_t;
-typedef int16_t      gid_t;
-
 #else /* CONFIG_SMALL_MEMORY */
 
 typedef _size_t      size_t;
 typedef _ssize_t     ssize_t;
 typedef _size_t      rsize_t;
+
+#endif /* CONFIG_SMALL_MEMORY */
 
 /* uid_t is used for user IDs
  * gid_t is used for group IDs.
@@ -143,15 +149,13 @@ typedef _size_t      rsize_t;
 typedef unsigned int uid_t;
 typedef unsigned int gid_t;
 
-#endif /* CONFIG_SMALL_MEMORY */
-
 /* dev_t is used for device IDs */
 
 typedef uint32_t     dev_t;
 
 /* ino_t is used for file serial numbers */
 
-typedef uint16_t     ino_t;
+typedef uint32_t     ino_t;
 
 /* nlink_t is used for link counts */
 
@@ -164,10 +168,11 @@ typedef uint16_t     nlink_t;
 typedef int          pid_t;
 
 /* id_t is a general identifier that can be used to contain at least a pid_t,
- * uid_t, or gid_t.
+ * uid_t, or gid_t.  It has the type of uid_t and gid_t, as in glibc and
+ * musl.
  */
 
-typedef int          id_t;
+typedef unsigned int id_t;
 
 /* Unix requires a key of type key_t defined in file sys/types.h for
  * requesting resources such as shared memory segments, message queues and
@@ -179,16 +184,6 @@ typedef int32_t      key_t;
 /* Signed integral type of the result of subtracting two pointers */
 
 typedef intptr_t     ptrdiff_t;
-
-#if !defined(__cplusplus)
-/* Wide character types.  wchar_t is a built-in type in C++ and
- * its declaration here may cause compilation errors on some compilers.
- *
- * REVISIT: wchar_t belongs in stddef.h
- */
-
-typedef _wchar_t     wchar_t;
-#endif
 
 /* wint_t
  *   An integral type capable of storing any valid value of wchar_t, or WEOF.
@@ -236,7 +231,7 @@ typedef off_t        loff_t;
 
 /* blksize_t is a signed integer value used for file block sizes */
 
-typedef int16_t      blksize_t;
+typedef int32_t      blksize_t;
 
 /* Network related */
 
@@ -247,17 +242,13 @@ typedef uint16_t     sa_family_t;
 /* Used for system times in clock ticks. This type is the natural width of
  * the system timer.
  *
- * NOTE: The signed-ness of clock_t is not specified at OpenGroup.org.  An
- * unsigned type is used to support the full range of the internal clock.
+ * NOTE: The signed-ness of clock_t is not specified at OpenGroup.org, but
+ * a signed type is used to align with other OSes (Linux, BSD, etc.) and
+ * to allow expressing negative tick differences directly.
  */
 
-#ifdef CONFIG_SYSTEM_TIME64
-typedef uint64_t     clock_t;
-typedef uint64_t     time_t;         /* Holds time in seconds */
-#else
-typedef uint32_t     clock_t;
-typedef uint32_t     time_t;         /* Holds time in seconds */
-#endif
+typedef int64_t      clock_t;
+typedef int64_t      time_t;         /* Holds time in seconds */
 typedef int          clockid_t;      /* Identifies one time base source */
 typedef FAR void    *timer_t;        /* Represents one POSIX timer */
 
@@ -269,6 +260,17 @@ typedef FAR void    *timer_t;        /* Represents one POSIX timer */
 
 typedef uint32_t     useconds_t;
 typedef int32_t      suseconds_t;
+
+/* struct timeval represents time as seconds plus microseconds.  POSIX
+ * defines it in <sys/time.h> and <sys/select.h>; programs also expect it
+ * after <sys/types.h>.
+ */
+
+struct timeval
+{
+  time_t tv_sec;         /* Seconds */
+  long tv_usec;          /* Microseconds */
+};
 
 /* This is the smallest integer type that will hold a bitset of all CPUs */
 
@@ -285,13 +287,18 @@ typedef unsigned short u_short;
 typedef unsigned int   u_int;
 typedef unsigned long  u_long;
 
-/* SYSV types provided only to support porting to NuttX.  */
+/* SYSV types provided only to support porting to NuttX.  unchar and
+ * s_char are not in other C libraries: not with NUTTX_NO_EXTENSIONS (see
+ * nuttx/compiler.h), so that a program can use the names.
+ */
 
+#ifndef NUTTX_NO_EXTENSIONS
 typedef unsigned char  unchar;
+typedef signed char    s_char;
+#endif
 typedef unsigned short ushort;
 typedef unsigned int   uint;
 typedef unsigned long  ulong;
-typedef signed char    s_char;
 typedef FAR char      *caddr_t;
 
 /* These were defined by ISO C without the first `_'.  */
@@ -315,35 +322,65 @@ struct fsid_s
 
 typedef CODE int (*main_t)(int argc, FAR char *argv[]);
 
-/* POSIX-like OS return values: */
+/* POSIX-like OS return values (not with NUTTX_NO_EXTENSIONS, see
+ * nuttx/compiler.h):
+ */
+
+#ifndef NUTTX_NO_EXTENSIONS
+#  ifdef OK
+#    undef OK
+#  endif
 
 enum
 {
   ERROR = -1,
   OK = 0
 };
-
-/****************************************************************************
- * Public Function Prototypes
- ****************************************************************************/
-
-#ifdef __cplusplus
-#define EXTERN extern "C"
-extern "C"
-{
-#else
-#define EXTERN extern
 #endif
 
-/* This entry point must be supplied by the application */
-
-#ifdef CONFIG_INIT_ENTRYPOINT
-int CONFIG_INIT_ENTRYPOINT(int argc, FAR char *argv[]);
+#ifndef __PTHREAD_ATTR_T_DEFINED
+struct pthread_attr_s;
+typedef struct pthread_attr_s pthread_attr_t;
+#  define __PTHREAD_ATTR_T_DEFINED 1
 #endif
 
-#undef EXTERN
-#if defined(__cplusplus)
-}
+#ifndef __PTHREAD_COND_T_DEFINED
+struct pthread_cond_s;
+typedef struct pthread_cond_s pthread_cond_t;
+#  define __PTHREAD_COND_T_DEFINED 1
+#endif
+
+#ifndef __PTHREAD_CONDATTR_T_DEFINED
+typedef struct pthread_condattr_s pthread_condattr_t;
+#  define __PTHREAD_CONDATTR_T_DEFINED 1
+#endif
+
+#ifndef __PTHREAD_KEY_T_DEFINED
+typedef int pthread_key_t;
+#  define __PTHREAD_KEY_T_DEFINED 1
+#endif
+
+#ifndef __PTHREAD_MUTEX_T_DEFINED
+struct pthread_mutex_s;
+typedef struct pthread_mutex_s pthread_mutex_t;
+#  define __PTHREAD_MUTEX_T_DEFINED 1
+#endif
+
+#ifndef __PTHREAD_MUTEXATTR_T_DEFINED
+struct pthread_mutexattr_s;
+typedef struct pthread_mutexattr_s pthread_mutexattr_t;
+#  define __PTHREAD_MUTEXATTR_T_DEFINED 1
+#endif
+
+#ifndef __PTHREAD_T_DEFINED
+typedef pid_t pthread_t;
+#  define __PTHREAD_T_DEFINED 1
+#endif
+
+#ifndef __PTHREAD_ONCE_T_DEFINED
+struct pthread_once_s;
+typedef struct pthread_once_s pthread_once_t;
+#  define __PTHREAD_ONCE_T_DEFINED 1
 #endif
 
 #endif /* __ASSEMBLY__ */

@@ -27,7 +27,7 @@
 #ifdef CONFIG_ESP32S3_SPI
 
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <sys/param.h>
 #include <sys/types.h>
 #include <inttypes.h>
@@ -45,8 +45,8 @@
 #include <arch/board/board.h>
 
 #include "esp32s3_spi.h"
-#include "esp32s3_irq.h"
-#include "esp32s3_gpio.h"
+#include "esp_irq.h"
+#include "esp_gpio.h"
 
 #ifdef CONFIG_ESP32S3_SPI_DMA
 #include "esp32s3_dma.h"
@@ -124,9 +124,9 @@ struct esp32s3_spi_config_s
   enum spi_mode_e mode;       /* SPI default mode */
 
   uint8_t id;                 /* ESP32-S3 SPI device ID: SPIx {2,3} */
-  uint8_t cs_pin;             /* GPIO configuration for CS */
-  uint8_t mosi_pin;           /* GPIO configuration for MOSI */
-  uint8_t miso_pin;           /* GPIO configuration for MISO */
+  int8_t cs_pin;              /* GPIO configuration for CS */
+  int8_t mosi_pin;            /* GPIO configuration for MOSI */
+  int8_t miso_pin;            /* GPIO configuration for MISO */
   uint8_t clk_pin;            /* GPIO configuration for CLK */
 #ifdef CONFIG_ESP32S3_SPI_DMA
   uint8_t periph;             /* Peripheral ID */
@@ -196,7 +196,7 @@ static int esp32s3_spi_hwfeatures(struct spi_dev_s *dev,
                                   spi_hwfeatures_t features);
 #endif
 static uint32_t esp32s3_spi_send(struct spi_dev_s *dev, uint32_t wd);
-static void esp32s3_spi_exchange(struct spi_dev_s *dev,
+static int  esp32s3_spi_exchange(struct spi_dev_s *dev,
                                  const void *txbuffer,
                                  void *rxbuffer, size_t nwords);
 #ifdef CONFIG_ESP32S3_SPI_DMA
@@ -597,7 +597,7 @@ static void esp32s3_spi_select(struct spi_dev_s *dev,
 
   if (priv->config->cs_pin >= 0)
     {
-      esp32s3_gpiowrite(priv->config->cs_pin, !selected);
+      esp_gpiowrite(priv->config->cs_pin, !selected);
     }
 #endif
 
@@ -893,6 +893,7 @@ static void esp32s3_spi_dma_exchange(struct esp32s3_spi_priv_s *priv,
   if (tp == NULL)
     {
       tp = rp;
+      memset(tp, 0, bytes);
     }
 
   esp32s3_spi_set_regbits(SPI_DMA_INT_CLR_REG(priv->config->id),
@@ -1116,12 +1117,15 @@ static void esp32s3_spi_poll_exchange(struct esp32s3_spi_priv_s *priv,
       for (int i = 0 ; i < transfer_size; i += sizeof(uintptr_t))
         {
           uint32_t w_wd = UINT32_MAX;
+          size_t chunk = MIN(sizeof(uint32_t), transfer_size - i);
 
           if (tp != NULL)
             {
-              memcpy(&w_wd, tp, sizeof(uintptr_t));
+              /* The last word may be partial: never read past txbuffer */
 
-              tp += sizeof(uintptr_t);
+              memcpy(&w_wd, tp, chunk);
+
+              tp += chunk;
             }
 
           putreg32(w_wd, data_buf_reg);
@@ -1183,13 +1187,16 @@ static void esp32s3_spi_poll_exchange(struct esp32s3_spi_priv_s *priv,
           for (int i = 0 ; i < transfer_size; i += sizeof(uintptr_t))
             {
               uint32_t r_wd = getreg32(data_buf_reg);
+              size_t chunk = MIN(sizeof(uint32_t), transfer_size - i);
 
               spiinfo("recv=0x%" PRIx32 " data_reg=0x%" PRIxPTR "\n",
                       r_wd, data_buf_reg);
 
-              memcpy(rp, &r_wd, sizeof(uintptr_t));
+              /* The last word may be partial: never write past rxbuffer */
 
-              rp += sizeof(uintptr_t);
+              memcpy(rp, &r_wd, chunk);
+
+              rp += chunk;
 
               /* Update data_buf_reg to point to the next data buffer
                * register.
@@ -1220,11 +1227,11 @@ static void esp32s3_spi_poll_exchange(struct esp32s3_spi_priv_s *priv,
  *              uint16_t's
  *
  * Returned Value:
- *   None.
+ *   Returns zero (OK) on success; a negated errno value on failure.
  *
  ****************************************************************************/
 
-static void esp32s3_spi_exchange(struct spi_dev_s *dev,
+static int  esp32s3_spi_exchange(struct spi_dev_s *dev,
                                  const void *txbuffer,
                                  void *rxbuffer,
                                  size_t nwords)
@@ -1243,6 +1250,8 @@ static void esp32s3_spi_exchange(struct spi_dev_s *dev,
     {
       esp32s3_spi_poll_exchange(priv, txbuffer, rxbuffer, nwords);
     }
+
+  return OK;
 }
 
 #ifndef CONFIG_SPI_EXCHANGE
@@ -1425,7 +1434,7 @@ static int esp32s3_spi_init(struct spi_dev_s *dev)
 
   if (config->cs_pin >= 0)
     {
-      esp32s3_gpiowrite(config->cs_pin, true);
+      esp_gpiowrite(config->cs_pin, true);
     }
 #ifdef CONFIG_ESP32S3_SPI_UDCS
 #ifdef CONFIG_ESP32S3_SPI2
@@ -1444,21 +1453,21 @@ static int esp32s3_spi_init(struct spi_dev_s *dev)
 
   if (config->mosi_pin >= 0)
     {
-      esp32s3_gpiowrite(config->mosi_pin, true);
+      esp_gpiowrite(config->mosi_pin, true);
     }
 
   if (config->miso_pin >= 0)
     {
-      esp32s3_gpiowrite(config->miso_pin, true);
+      esp_gpiowrite(config->miso_pin, true);
     }
 
-  esp32s3_gpiowrite(config->clk_pin, true);
+  esp_gpiowrite(config->clk_pin, true);
 
 #if SPI_HAVE_SWCS
   if (config->cs_pin >= 0)
     {
-      esp32s3_configgpio(config->cs_pin, OUTPUT_FUNCTION_1);
-      esp32s3_gpio_matrix_out(config->cs_pin, SIG_GPIO_OUT_IDX, 0, 0);
+      esp_configgpio(config->cs_pin, OUTPUT_FUNCTION_1);
+      esp_gpio_matrix_out(config->cs_pin, SIG_GPIO_OUT_IDX, 0, 0);
     }
 #ifdef CONFIG_ESP32S3_SPI_UDCS
 #ifdef CONFIG_ESP32S3_SPI2
@@ -1483,51 +1492,51 @@ static int esp32s3_spi_init(struct spi_dev_s *dev)
 #if !SPI_HAVE_SWCS
       if (config->cs_pin >= 0)
         {
-          esp32s3_configgpio(config->cs_pin, OUTPUT_FUNCTION_5);
-          esp32s3_gpio_matrix_out(config->cs_pin, SIG_GPIO_OUT_IDX, 0, 0);
+          esp_configgpio(config->cs_pin, OUTPUT_FUNCTION_5);
+          esp_gpio_matrix_out(config->cs_pin, SIG_GPIO_OUT_IDX, 0, 0);
         }
 #endif
 
       if (config->mosi_pin >= 0)
         {
-          esp32s3_configgpio(config->mosi_pin, OUTPUT_FUNCTION_5);
-          esp32s3_gpio_matrix_out(config->mosi_pin, SIG_GPIO_OUT_IDX, 0, 0);
+          esp_configgpio(config->mosi_pin, OUTPUT_FUNCTION_5);
+          esp_gpio_matrix_out(config->mosi_pin, SIG_GPIO_OUT_IDX, 0, 0);
         }
 
       if (config->miso_pin >= 0)
         {
-          esp32s3_configgpio(config->miso_pin, INPUT_FUNCTION_5 | PULLUP);
-          esp32s3_gpio_matrix_out(config->miso_pin, SIG_GPIO_OUT_IDX, 0, 0);
+          esp_configgpio(config->miso_pin, INPUT_FUNCTION_5 | PULLUP);
+          esp_gpio_matrix_out(config->miso_pin, SIG_GPIO_OUT_IDX, 0, 0);
         }
 
-      esp32s3_configgpio(config->clk_pin, OUTPUT_FUNCTION_5);
-      esp32s3_gpio_matrix_out(config->clk_pin, SIG_GPIO_OUT_IDX, 0, 0);
+      esp_configgpio(config->clk_pin, OUTPUT_FUNCTION_5);
+      esp_gpio_matrix_out(config->clk_pin, SIG_GPIO_OUT_IDX, 0, 0);
     }
   else
     {
 #if !SPI_HAVE_SWCS
       if (config->cs_pin >= 0)
         {
-          esp32s3_configgpio(config->cs_pin, OUTPUT);
-          esp32s3_gpio_matrix_out(config->cs_pin, config->cs_outsig, 0, 0);
+          esp_configgpio(config->cs_pin, OUTPUT);
+          esp_gpio_matrix_out(config->cs_pin, config->cs_outsig, 0, 0);
         }
 #endif
 
       if (config->mosi_pin >= 0)
         {
-          esp32s3_configgpio(config->mosi_pin, OUTPUT);
-          esp32s3_gpio_matrix_out(config->mosi_pin,
+          esp_configgpio(config->mosi_pin, OUTPUT);
+          esp_gpio_matrix_out(config->mosi_pin,
                                   config->mosi_outsig, 0, 0);
         }
 
       if (config->miso_pin >= 0)
         {
-          esp32s3_configgpio(config->miso_pin, INPUT | PULLUP);
-          esp32s3_gpio_matrix_in(config->miso_pin, config->miso_insig, 0);
+          esp_configgpio(config->miso_pin, INPUT | PULLUP);
+          esp_gpio_matrix_in(config->miso_pin, config->miso_insig, 0);
         }
 
-      esp32s3_configgpio(config->clk_pin, OUTPUT);
-      esp32s3_gpio_matrix_out(config->clk_pin, config->clk_outsig, 0, 0);
+      esp_configgpio(config->clk_pin, OUTPUT);
+      esp_gpio_matrix_out(config->clk_pin, config->clk_outsig, 0, 0);
     }
 
   modifyreg32(SYSTEM_PERIP_CLK_EN0_REG, 0, config->clk_bit);
@@ -1682,8 +1691,7 @@ struct spi_dev_s *esp32s3_spibus_initialize(int port)
       /* Disable the provided CPU Interrupt to configure it. */
 
       up_disable_irq(priv->config->irq);
-      esp32s3_teardown_irq(priv->cpu, priv->config->periph, priv->cpuint);
-      irq_detach(priv->config->irq);
+      esp_teardown_irq(priv->config->periph, priv->cpuint);
 
       priv->cpuint = -ENOMEM;
       priv->cpu = -ENODEV;
@@ -1692,27 +1700,16 @@ struct spi_dev_s *esp32s3_spibus_initialize(int port)
   /* Set up to receive peripheral interrupts on the current CPU */
 
   priv->cpu = this_cpu();
-  priv->cpuint = esp32s3_setup_irq(priv->cpu, priv->config->periph,
-                                   ESP32S3_INT_PRIO_DEF,
-                                   ESP32S3_CPUINT_LEVEL);
+  priv->cpuint = esp_setup_irq(priv->config->periph,
+                               ESP32S3_INT_PRIO_DEF,
+                               ESP_IRQ_TRIGGER_LEVEL,
+                               esp32s3_spi_interrupt,
+                               priv);
   if (priv->cpuint < 0)
     {
       /* Failed to allocate a CPU interrupt of this type. */
 
       nxmutex_unlock(&priv->lock);
-      return NULL;
-    }
-
-  /* Attach and enable the IRQ */
-
-  if (irq_attach(priv->config->irq, esp32s3_spi_interrupt, priv) != OK)
-    {
-      /* Failed to attach IRQ, so CPU interrupt must be freed. */
-
-      esp32s3_teardown_irq(priv->cpu, priv->config->periph, priv->cpuint);
-      priv->cpuint = -ENOMEM;
-      nxmutex_unlock(&priv->lock);
-
       return NULL;
     }
 
@@ -1725,8 +1722,7 @@ struct spi_dev_s *esp32s3_spibus_initialize(int port)
     {
 #ifdef CONFIG_ESP32S3_SPI_DMA
       up_disable_irq(priv->config->irq);
-      esp32s3_teardown_irq(priv->cpu, priv->config->periph, priv->cpuint);
-      irq_detach(priv->config->irq);
+      esp_teardown_irq(priv->config->periph, priv->cpuint);
       priv->cpuint = -ENOMEM;
 #endif
       nxmutex_unlock(&priv->lock);
@@ -1773,8 +1769,7 @@ int esp32s3_spibus_uninitialize(struct spi_dev_s *dev)
 
 #ifdef CONFIG_ESP32S3_SPI_DMA
   up_disable_irq(priv->config->irq);
-  esp32s3_teardown_irq(priv->cpu, priv->config->periph, priv->cpuint);
-  irq_detach(priv->config->irq);
+  esp_teardown_irq(priv->config->periph, priv->cpuint);
 
   priv->cpuint = -ENOMEM;
 

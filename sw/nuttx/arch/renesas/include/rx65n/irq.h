@@ -988,10 +988,12 @@
 #ifndef __ASSEMBLY__
 struct xcptcontext
 {
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
   /* These are saved copies of LR and SR used during signal processing. */
 
   uint32_t saved_pc;
   uint32_t saved_sr;
+#endif
 
   /* Register save area */
 
@@ -1025,6 +1027,23 @@ static inline_function irqstate_t __getsr(void)
 static inline_function void __setsr(irqstate_t psw)
 {
   __asm__ __volatile__("mvtc %0, psw": :"r"(psw));
+}
+
+/* Return program counter */
+
+static inline_function uint32_t up_getpc(void)
+{
+  uint32_t pc;
+
+  __asm__ __volatile__
+    (
+      "bsr 1f        \n\t"
+      "1:            \n\t"
+      "pop %0        \n\t"
+      : "=r"(pc)
+    );
+
+  return pc;
 }
 
 /* Return the current value of the stack pointer */

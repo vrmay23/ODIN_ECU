@@ -53,7 +53,7 @@
 
 /* Can't support USB host or device features if USB OTG FS is not enabled */
 
-#ifndef CONFIG_STM32H7_OTGFS
+#ifndef CONFIG_STM32_OTGFS
 #  undef HAVE_USBDEV
 #  undef HAVE_USBHOST
 #endif
@@ -88,7 +88,7 @@
 #  undef HAVE_USBMONITOR
 #endif
 
-#if !defined(CONFIG_STM32H7_PROGMEM) || !defined(CONFIG_MTD_PROGMEM)
+#if !defined(CONFIG_STM32_PROGMEM) || !defined(CONFIG_MTD_PROGMEM)
 #  undef HAVE_PROGMEM_CHARDEV
 #endif
 
@@ -126,12 +126,32 @@
 #define GPIO_LCD_LED     (GPIO_OUTPUT | GPIO_PUSHPULL | GPIO_SPEED_50MHz | \
                           GPIO_OUTPUT_CLEAR | GPIO_PORTE | GPIO_PIN10)
 
+/* Morse Micro HaLow module (Quectel FGH100M) on SPI1
+ *
+ *   PA4 - CS       GPIO output, idle high
+ *   PA2 - RESET_N  GPIO output, held low (in reset) at boot
+ *   PA3 - WAKE     GPIO output, active high
+ *   PA1 - SPI_IRQ  GPIO input, active low, EXTI1
+ *   PA0 - BUSY     GPIO input, active high, EXTI0
+ */
+
+#define GPIO_HALOW_CS    (GPIO_OUTPUT | GPIO_PUSHPULL | GPIO_SPEED_100MHz | \
+                          GPIO_OUTPUT_SET | GPIO_PORTA | GPIO_PIN4)
+#define GPIO_HALOW_RESET (GPIO_OUTPUT | GPIO_PUSHPULL | GPIO_SPEED_50MHz | \
+                          GPIO_OUTPUT_CLEAR | GPIO_PORTA | GPIO_PIN2)
+#define GPIO_HALOW_WAKE  (GPIO_OUTPUT | GPIO_PUSHPULL | GPIO_SPEED_50MHz | \
+                          GPIO_OUTPUT_CLEAR | GPIO_PORTA | GPIO_PIN3)
+#define GPIO_HALOW_IRQ   (GPIO_INPUT | GPIO_PULLUP | GPIO_EXTI | \
+                          GPIO_PORTA | GPIO_PIN1)
+#define GPIO_HALOW_BUSY  (GPIO_INPUT | GPIO_PULLDOWN | GPIO_EXTI | \
+                          GPIO_PORTA | GPIO_PIN0)
+
 /* SD Card
  *
  * PD4  Card detected pin
  */
 
-#if defined(CONFIG_STM32H7_SDMMC1)
+#if defined(CONFIG_STM32_SDMMC1)
 #  define HAVE_SDIO
 #endif
 
@@ -168,13 +188,13 @@ void weak_function stm32_spidev_initialize(void);
  *   CONFIG_BOARD_LATE_INITIALIZE=y :
  *     Called from board_late_initialize().
  *
- *   CONFIG_BOARD_LATE_INITIALIZE=n && CONFIG_BOARDCTL=y &&
- *   CONFIG_NSH_ARCHINIT:
- *     Called from the NSH library
- *
  ****************************************************************************/
 
 int stm32_bringup(void);
+
+#ifdef CONFIG_IEEE80211_MORSE
+int stm32_morse_initialize(void);
+#endif
 
 /****************************************************************************
  * Name: stm32_dma_alloc_init

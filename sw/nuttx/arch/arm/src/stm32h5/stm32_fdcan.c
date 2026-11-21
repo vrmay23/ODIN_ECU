@@ -30,7 +30,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <assert.h>
 
 #include <arch/board/board.h>
@@ -75,7 +75,7 @@
 #  define STM32_CANRAM1_BASE         (STM32_FDCAN_SRAM_BASE + 0x0000)
 #  define STM32_CANRAM2_BASE         (STM32_FDCAN_SRAM_BASE + 1*(FDCAN_MSGRAM_WORDS * 4))
 
-#  ifdef CONFIG_STM32H5_FDCAN1
+#  ifdef CONFIG_STM32_FDCAN1
 #    define FDCAN1_STDFILTER_SIZE    (28)
 #    define FDCAN1_EXTFILTER_SIZE    (8)
 #    define FDCAN1_RXFIFO0_SIZE      (3)
@@ -90,7 +90,7 @@
 #    define FDCAN1_TXEVENTFIFO_WORDS (6)
 #    define FDCAN1_TXFIFIOQ_WORDS    (54)
 #  endif
-#  ifdef CONFIG_STM32H5_FDCAN2
+#  ifdef CONFIG_STM32_FDCAN2
 #    define FDCAN2_STDFILTER_SIZE    (28)
 #    define FDCAN2_EXTFILTER_SIZE    (8)
 #    define FDCAN2_RXFIFO0_SIZE      (3)
@@ -108,18 +108,18 @@
 
 /* FDCAN1 Configuration *****************************************************/
 
-#ifdef CONFIG_STM32H5_FDCAN1
+#ifdef CONFIG_STM32_FDCAN1
 
 /* Bit timing */
 
-#  ifndef CONFIG_STM32H5_FDCAN1_AUTO_BIT_TIMING
+#  ifndef CONFIG_STM32_FDCAN1_AUTO_BIT_TIMING
 
-#    define FDCAN1_NTSEG1  (CONFIG_STM32H5_FDCAN1_NTSEG1 - 1)
-#    define FDCAN1_NTSEG2  (CONFIG_STM32H5_FDCAN1_NTSEG2 - 1)
+#    define FDCAN1_NTSEG1  (CONFIG_STM32_FDCAN1_NTSEG1 - 1)
+#    define FDCAN1_NTSEG2  (CONFIG_STM32_FDCAN1_NTSEG2 - 1)
 #    define FDCAN1_NBRP    ((STM32_FDCANCLK_FREQUENCY /             \
                              ((FDCAN1_NTSEG1 + FDCAN1_NTSEG2 + 3) * \
-                              CONFIG_STM32H5_FDCAN1_BITRATE)) - 1)
-#    define FDCAN1_NSJW    (CONFIG_STM32H5_FDCAN1_NSJW - 1)
+                              CONFIG_STM32_FDCAN1_BITRATE)) - 1)
+#    define FDCAN1_NSJW    (CONFIG_STM32_FDCAN1_NSJW - 1)
 
 #    if FDCAN1_NTSEG1 > FDCAN_NBTP_NTSEG1_MAX
 #      error Invalid FDCAN1 NTSEG1
@@ -134,13 +134,13 @@
 #      error Invalid FDCAN1 NBRP
 #    endif
 
-#    ifdef CONFIG_STM32H5_FDCAN1_FD_BRS
-#      define FDCAN1_DTSEG1 (CONFIG_STM32H5_FDCAN1_DTSEG1 - 1)
-#      define FDCAN1_DTSEG2 (CONFIG_STM32H5_FDCAN1_DTSEG2 - 1)
+#    ifdef CONFIG_STM32_FDCAN1_FD_BRS
+#      define FDCAN1_DTSEG1 (CONFIG_STM32_FDCAN1_DTSEG1 - 1)
+#      define FDCAN1_DTSEG2 (CONFIG_STM32_FDCAN1_DTSEG2 - 1)
 #      define FDCAN1_DBRP   ((STM32_FDCANCLK_FREQUENCY /             \
                               ((FDCAN1_DTSEG1 + FDCAN1_DTSEG2 + 3) * \
-                               CONFIG_STM32H5_FDCAN1_DBITRATE)) - 1)
-#      define FDCAN1_DSJW   (CONFIG_STM32H5_FDCAN1_DSJW - 1)
+                               CONFIG_STM32_FDCAN1_DBITRATE)) - 1)
+#      define FDCAN1_DSJW   (CONFIG_STM32_FDCAN1_DSJW - 1)
 #    else
 #      define FDCAN1_DTSEG1 1
 #      define FDCAN1_DTSEG2 1
@@ -174,22 +174,22 @@
 #  define FDCAN1_TXFIFOQ_INDEX     (FDCAN1_TXEVENTFIFO_INDEX + FDCAN1_TXEVENTFIFO_WORDS)
 #  define FDCAN1_MSGRAM_WORDS      (FDCAN1_TXFIFOQ_INDEX + FDCAN1_TXFIFIOQ_WORDS)
 
-#endif /* CONFIG_STM32H5_FDCAN1 */
+#endif /* CONFIG_STM32_FDCAN1 */
 
 /* FDCAN2 Configuration *****************************************************/
 
-#ifdef CONFIG_STM32H5_FDCAN2
+#ifdef CONFIG_STM32_FDCAN2
 
 /* Bit timing */
 
-#  ifndef CONFIG_STM32H5_FDCAN2_AUTO_BIT_TIMING
+#  ifndef CONFIG_STM32_FDCAN2_AUTO_BIT_TIMING
 
-#    define FDCAN2_NTSEG1  (CONFIG_STM32H5_FDCAN2_NTSEG1 - 1)
-#    define FDCAN2_NTSEG2  (CONFIG_STM32H5_FDCAN2_NTSEG2 - 1)
+#    define FDCAN2_NTSEG1  (CONFIG_STM32_FDCAN2_NTSEG1 - 1)
+#    define FDCAN2_NTSEG2  (CONFIG_STM32_FDCAN2_NTSEG2 - 1)
 #    define FDCAN2_NBRP    (((STM32_FDCANCLK_FREQUENCY /              \
                             ((FDCAN2_NTSEG1 + FDCAN2_NTSEG2 + 3) *  \
-                             CONFIG_STM32H5_FDCAN2_BITRATE)) - 1))
-#    define FDCAN2_NSJW    (CONFIG_STM32H5_FDCAN2_NSJW - 1)
+                             CONFIG_STM32_FDCAN2_BITRATE)) - 1))
+#    define FDCAN2_NSJW    (CONFIG_STM32_FDCAN2_NSJW - 1)
 
 #    if FDCAN2_NTSEG1 > FDCAN_NBTP_NTSEG1_MAX
 #      error Invalid FDCAN2 NTSEG1
@@ -204,13 +204,13 @@
 #      error Invalid FDCAN1 NBRP
 #    endif
 
-#    ifdef CONFIG_STM32H5_FDCAN2_FD_BRS
-#      define FDCAN2_DTSEG1 (CONFIG_STM32H5_FDCAN2_DTSEG1 - 1)
-#      define FDCAN2_DTSEG2 (CONFIG_STM32H5_FDCAN2_DTSEG2 - 1)
+#    ifdef CONFIG_STM32_FDCAN2_FD_BRS
+#      define FDCAN2_DTSEG1 (CONFIG_STM32_FDCAN2_DTSEG1 - 1)
+#      define FDCAN2_DTSEG2 (CONFIG_STM32_FDCAN2_DTSEG2 - 1)
 #      define FDCAN2_DBRP   (((STM32_FDCANCLK_FREQUENCY /                 \
                              ((FDCAN2_DTSEG1 + FDCAN2_DTSEG2 + 3) *     \
-                              CONFIG_STM32H5_FDCAN2_DBITRATE)) - 1))
-#      define FDCAN2_DSJW   (CONFIG_STM32H5_FDCAN2_DSJW - 1)
+                              CONFIG_STM32_FDCAN2_DBITRATE)) - 1))
+#      define FDCAN2_DSJW   (CONFIG_STM32_FDCAN2_DSJW - 1)
 #    else
 #      define FDCAN2_DTSEG1 1
 #      define FDCAN2_DTSEG2 1
@@ -245,7 +245,7 @@
 #  define FDCAN2_TXFIFOQ_INDEX     (FDCAN2_TXEVENTFIFO_INDEX + FDCAN2_TXEVENTFIFO_WORDS)
 #  define FDCAN2_MSGRAM_WORDS      (FDCAN2_TXFIFOQ_INDEX + FDCAN2_TXFIFIOQ_WORDS)
 
-#endif /* CONFIG_STM32H5_FDCAN2 */
+#endif /* CONFIG_STM32_FDCAN2 */
 
 /* Interrupts ***************************************************************/
 
@@ -325,13 +325,13 @@
 /* Debug configurations that may be enabled just for testing FDCAN */
 
 #ifndef CONFIG_DEBUG_CAN_INFO
-#  undef CONFIG_STM32H5_FDCAN_REGDEBUG
+#  undef CONFIG_STM32_FDCAN_REGDEBUG
 #endif
 
-#undef STM32H5_FDCAN_LOOPBACK
-#if defined(CONFIG_STM32H5_FDCAN1_LOOPBACK) ||   \
-    defined(CONFIG_STM32H5_FDCAN2_LOOPBACK)
-#  define STM32H5_FDCAN_LOOPBACK 1
+#undef STM32_FDCAN_LOOPBACK
+#if defined(CONFIG_STM32_FDCAN1_LOOPBACK) ||   \
+    defined(CONFIG_STM32_FDCAN2_LOOPBACK)
+#  define STM32_FDCAN_LOOPBACK 1
 #endif
 
 /****************************************************************************
@@ -403,7 +403,7 @@ struct stm32_config_s
   uint8_t rxfifo1esize;     /* RX FIFO1 element size (words) */
   uint8_t txeventesize;     /* TXevent element size (words) */
   uint8_t txbufferesize;    /* TX buffer element size (words) */
-#ifdef STM32H5_FDCAN_LOOPBACK
+#ifdef STM32_FDCAN_LOOPBACK
   bool loopback;            /* True: Loopback mode */
 #endif
 
@@ -427,6 +427,8 @@ struct stm32_fdcan_s
   uint8_t nstdalloc;        /* Number of allocated standard filters */
   uint32_t nbtp;            /* Current nominal bit timing */
   uint32_t dbtp;            /* Current data bit timing */
+  bool dar;                 /* Automatic retransmission disabled */
+  uint32_t txbusy;          /* TX buffers requested and not yet reaped */
   uint32_t rxints;          /* Configured RX interrupts */
   uint32_t txints;          /* Configured TX interrupts */
 
@@ -435,7 +437,7 @@ struct stm32_fdcan_s
 #endif
   uint32_t stdfilters[4];   /* Standard filter bit allocator.  4*32=128 */
 
-#ifdef CONFIG_STM32H5_FDCAN_REGDEBUG
+#ifdef CONFIG_STM32_FDCAN_REGDEBUG
   uintptr_t regaddr;        /* Last register address read */
   uint32_t regval;          /* Last value read from the register */
   unsigned int count;       /* Number of times that the value was read */
@@ -460,7 +462,7 @@ struct fdcan_bitseg
 static uint32_t fdcan_getreg(struct stm32_fdcan_s *priv, int offset);
 static void fdcan_putreg(struct stm32_fdcan_s *priv, int offset,
                          uint32_t regval);
-#ifdef CONFIG_STM32H5_FDCAN_REGDEBUG
+#ifdef CONFIG_STM32_FDCAN_REGDEBUG
 static void fdcan_dumpregs(struct stm32_fdcan_s *priv,
                            const char *msg);
 static void fdcan_dumprxregs(struct stm32_fdcan_s *priv,
@@ -513,6 +515,7 @@ static void fdcan_error(struct can_dev_s *dev, uint32_t status);
 static void fdcan_receive(struct can_dev_s *dev,
                           volatile uint32_t *rxbuffer,
                           unsigned long nwords);
+static void fdcan_reaptx(struct can_dev_s *dev);
 static int  fdcan_interrupt(int irq, void *context, void *arg);
 
 /* Hardware initialization */
@@ -537,7 +540,7 @@ static const struct can_ops_s g_fdcanops =
   .co_txempty       = fdcan_txempty,
 };
 
-#ifdef CONFIG_STM32H5_FDCAN1
+#ifdef CONFIG_STM32_FDCAN1
 /* Message RAM allocation */
 
 /* Constant configuration */
@@ -547,11 +550,11 @@ static const struct stm32_config_s g_fdcan1const =
   .rxpinset         = GPIO_FDCAN1_RX,
   .txpinset         = GPIO_FDCAN1_TX,
   .base             = STM32_FDCAN1_BASE,
-  .baud             = CONFIG_STM32H5_FDCAN1_BITRATE,
-#if defined(CONFIG_STM32H5_FDCAN1_FD_BRS)
-  .data_baud        = CONFIG_STM32H5_FDCAN1_DBITRATE,
+  .baud             = CONFIG_STM32_FDCAN1_BITRATE,
+#if defined(CONFIG_STM32_FDCAN1_FD_BRS)
+  .data_baud        = CONFIG_STM32_FDCAN1_DBITRATE,
 #endif
-#ifndef CONFIG_STM32H5_FDCAN1_AUTO_BIT_TIMING
+#ifndef CONFIG_STM32_FDCAN1_AUTO_BIT_TIMING
   .nbtp             = FDCAN_NBTP_NBRP(FDCAN1_NBRP) |
                       FDCAN_NBTP_NTSEG1(FDCAN1_NTSEG1) |
                       FDCAN_NBTP_NTSEG2(FDCAN1_NTSEG2) |
@@ -564,14 +567,14 @@ static const struct stm32_config_s g_fdcan1const =
   .port             = 1,
   .irq0             = STM32_IRQ_FDCAN1_IT0,
   .irq1             = STM32_IRQ_FDCAN1_IT1,
-#if defined(CONFIG_STM32H5_FDCAN1_CLASSIC)
+#if defined(CONFIG_STM32_FDCAN1_CLASSIC)
   .mode             = FDCAN_CLASSIC_MODE,
-#elif defined(CONFIG_STM32H5_FDCAN1_FD)
+#elif defined(CONFIG_STM32_FDCAN1_FD)
   .mode             = FDCAN_FD_MODE,
 #else
   .mode             = FDCAN_FD_BRS_MODE,
 #endif
-#if defined(CONFIG_STM32H5_FDCAN1_NONISO_FORMAT)
+#if defined(CONFIG_STM32_FDCAN1_NONISO_FORMAT)
   .format           = FDCAN_NONISO_BOSCH_V1_FORMAT,
 #else
   .format           = FDCAN_ISO11898_1_FORMAT,
@@ -587,7 +590,7 @@ static const struct stm32_config_s g_fdcan1const =
   .txeventesize     = (FDCAN1_TXEVENTFIFO_WORDS / FDCAN1_TXEVENTFIFO_SIZE),
   .txbufferesize    = (FDCAN1_TXFIFIOQ_WORDS / FDCAN1_TXFIFIOQ_SIZE),
 
-#ifdef CONFIG_STM32H5_FDCAN1_LOOPBACK
+#ifdef CONFIG_STM32_FDCAN1_LOOPBACK
   .loopback         = true,
 #endif
 
@@ -609,9 +612,9 @@ static const struct stm32_config_s g_fdcan1const =
 static struct stm32_fdcan_s g_fdcan1priv;
 static struct can_dev_s g_fdcan1dev;
 
-#endif /* CONFIG_STM32H5_FDCAN1 */
+#endif /* CONFIG_STM32_FDCAN1 */
 
-#ifdef CONFIG_STM32H5_FDCAN2
+#ifdef CONFIG_STM32_FDCAN2
 /* FDCAN2 message RAM allocation */
 
 /* FDCAN2 constant configuration */
@@ -621,11 +624,11 @@ static const struct stm32_config_s g_fdcan2const =
   .rxpinset         = GPIO_FDCAN2_RX,
   .txpinset         = GPIO_FDCAN2_TX,
   .base             = STM32_FDCAN2_BASE,
-  .baud             = CONFIG_STM32H5_FDCAN2_BITRATE,
-#if defined(CONFIG_STM32H5_FDCAN2_FD_BRS)
-  .data_baud        = CONFIG_STM32H5_FDCAN2_DBITRATE,
+  .baud             = CONFIG_STM32_FDCAN2_BITRATE,
+#if defined(CONFIG_STM32_FDCAN2_FD_BRS)
+  .data_baud        = CONFIG_STM32_FDCAN2_DBITRATE,
 #endif
-#ifndef CONFIG_STM32H5_FDCAN2_AUTO_BIT_TIMING
+#ifndef CONFIG_STM32_FDCAN2_AUTO_BIT_TIMING
   .nbtp             = FDCAN_NBTP_NBRP(FDCAN2_NBRP) |
                       FDCAN_NBTP_NTSEG1(FDCAN2_NTSEG1) |
                       FDCAN_NBTP_NTSEG2(FDCAN2_NTSEG2) |
@@ -638,14 +641,14 @@ static const struct stm32_config_s g_fdcan2const =
   .port             = 2,
   .irq0             = STM32_IRQ_FDCAN2_IT0,
   .irq1             = STM32_IRQ_FDCAN2_IT1,
-#if defined(CONFIG_STM32H5_FDCAN2_CLASSIC)
+#if defined(CONFIG_STM32_FDCAN2_CLASSIC)
   .mode             = FDCAN_CLASSIC_MODE,
-#elif defined(CONFIG_STM32H5_FDCAN2_FD)
+#elif defined(CONFIG_STM32_FDCAN2_FD)
   .mode             = FDCAN_FD_MODE,
 #else
   .mode             = FDCAN_FD_BRS_MODE,
 #endif
-#if defined(CONFIG_STM32H5_FDCAN2_NONISO_FORMAT)
+#if defined(CONFIG_STM32_FDCAN2_NONISO_FORMAT)
   .format           = FDCAN_NONISO_BOSCH_V1_FORMAT,
 #else
   .format           = FDCAN_ISO11898_1_FORMAT,
@@ -661,7 +664,7 @@ static const struct stm32_config_s g_fdcan2const =
   .txeventesize     = (FDCAN2_TXEVENTFIFO_WORDS / FDCAN2_TXEVENTFIFO_SIZE),
   .txbufferesize    = (FDCAN2_TXFIFIOQ_WORDS / FDCAN2_TXFIFIOQ_SIZE),
 
-#ifdef CONFIG_STM32H5_FDCAN2_LOOPBACK
+#ifdef CONFIG_STM32_FDCAN2_LOOPBACK
   .loopback         = true,
 #endif
 
@@ -683,7 +686,7 @@ static const struct stm32_config_s g_fdcan2const =
 static struct stm32_fdcan_s g_fdcan2priv;
 static struct can_dev_s g_fdcan2dev;
 
-#endif /* CONFIG_STM32H5_FDCAN2 */
+#endif /* CONFIG_STM32_FDCAN2 */
 
 /****************************************************************************
  * Private Functions
@@ -703,7 +706,7 @@ static struct can_dev_s g_fdcan2dev;
  *
  ****************************************************************************/
 
-#ifdef CONFIG_STM32H5_FDCAN_REGDEBUG
+#ifdef CONFIG_STM32_FDCAN_REGDEBUG
 static uint32_t fdcan_getreg(struct stm32_fdcan_s *priv, int offset)
 {
   const struct stm32_config_s *config  = priv->config;
@@ -762,6 +765,7 @@ static uint32_t fdcan_getreg(struct stm32_fdcan_s *priv, int offset)
 static uint32_t fdcan_getreg(struct stm32_fdcan_s *priv, int offset)
 {
   const struct stm32_config_s *config = priv->config;
+
   return getreg32(config->base + offset);
 }
 
@@ -783,7 +787,7 @@ static uint32_t fdcan_getreg(struct stm32_fdcan_s *priv, int offset)
  *
  ****************************************************************************/
 
-#ifdef CONFIG_STM32H5_FDCAN_REGDEBUG
+#ifdef CONFIG_STM32_FDCAN_REGDEBUG
 static void fdcan_putreg(struct stm32_fdcan_s *priv, int offset,
                          uint32_t regval)
 {
@@ -804,6 +808,7 @@ static void fdcan_putreg(struct stm32_fdcan_s *priv, int offset,
                          uint32_t regval)
 {
   const struct stm32_config_s *config = priv->config;
+
   putreg32(regval, config->base + offset);
 }
 
@@ -823,7 +828,7 @@ static void fdcan_putreg(struct stm32_fdcan_s *priv, int offset,
  *
  ****************************************************************************/
 
-#ifdef CONFIG_STM32H5_FDCAN_REGDEBUG
+#ifdef CONFIG_STM32_FDCAN_REGDEBUG
 static void fdcan_dumpregs(struct stm32_fdcan_s *priv,
                            const char *msg)
 {
@@ -869,7 +874,7 @@ static void fdcan_dumpregs(struct stm32_fdcan_s *priv,
  *
  ****************************************************************************/
 
-#ifdef CONFIG_STM32H5_FDCAN_REGDEBUG
+#ifdef CONFIG_STM32_FDCAN_REGDEBUG
 static void fdcan_dumprxregs(struct stm32_fdcan_s *priv,
                              const char *msg)
 {
@@ -912,7 +917,7 @@ static void fdcan_dumprxregs(struct stm32_fdcan_s *priv,
  *
  ****************************************************************************/
 
-#ifdef CONFIG_STM32H5_FDCAN_REGDEBUG
+#ifdef CONFIG_STM32_FDCAN_REGDEBUG
 static void fdcan_dumptxregs(struct stm32_fdcan_s *priv,
                              const char *msg)
 {
@@ -961,7 +966,7 @@ static void fdcan_dumptxregs(struct stm32_fdcan_s *priv,
  *
  ****************************************************************************/
 
-#ifdef CONFIG_STM32H5_FDCAN_REGDEBUG
+#ifdef CONFIG_STM32_FDCAN_REGDEBUG
 static void fdcan_dumpramlayout(struct stm32_fdcan_s *priv)
 {
   const struct stm32_config_s *config = priv->config;
@@ -1194,12 +1199,12 @@ static int fdcan_add_extfilter(struct stm32_fdcan_s *priv,
               regval |= (FDCAN_CCCR_INIT | FDCAN_CCCR_CCE);
               fdcan_putreg(priv, STM32_FDCAN_CCCR_OFFSET, regval);
 
-             /* Update the Global Filter Configuration so that received
-              * messages are rejected if they do not match the acceptance
-              * filter.
-              *
-              *   ANFE=2: Discard all rejected frames
-              */
+              /* Update the Global Filter Configuration so that received
+               * messages are rejected if they do not match the acceptance
+               * filter.
+               *
+               *   ANFE=2: Discard all rejected frames
+               */
 
               regval  = fdcan_getreg(priv, STM32_FDCAN_RXGFC_OFFSET);
               regval &= ~FDCAN_RXGFC_ANFE_MASK;
@@ -1444,12 +1449,12 @@ static int fdcan_add_stdfilter(struct stm32_fdcan_s *priv,
               regval |= (FDCAN_CCCR_INIT | FDCAN_CCCR_CCE);
               fdcan_putreg(priv, STM32_FDCAN_CCCR_OFFSET, regval);
 
-             /* Update the Global Filter Configuration so that received
-              * messages are rejected if they do not match the acceptance
-              * filter.
-              *
-              *   ANFS=2: Discard all rejected frames
-              */
+              /* Update the Global Filter Configuration so that received
+               * messages are rejected if they do not match the acceptance
+               * filter.
+               *
+               *   ANFS=2: Discard all rejected frames
+               */
 
               regval  = fdcan_getreg(priv, STM32_FDCAN_RXGFC_OFFSET);
               regval &= ~FDCAN_RXGFC_ANFS_MASK;
@@ -2007,7 +2012,8 @@ static int fdcan_ioctl(struct can_dev_s *dev, int cmd, unsigned long arg)
           uint8_t state;
 
           DEBUGASSERT(bt != NULL);
-          DEBUGASSERT(bt->bt_baud < STM32_FDCANCLK_FREQUENCY);
+          DEBUGASSERT(bt->bt_baud > 0 &&
+            bt->bt_baud < STM32_FDCANCLK_FREQUENCY);
           DEBUGASSERT(bt->bt_sjw > 0 && bt->bt_sjw <= 16);
           DEBUGASSERT(bt->bt_tseg1 > 1 && bt->bt_tseg1 <= 64);
           DEBUGASSERT(bt->bt_tseg2 > 0 && bt->bt_tseg2 <= 16);
@@ -2159,6 +2165,68 @@ static int fdcan_ioctl(struct can_dev_s *dev, int cmd, unsigned long arg)
       case CANIOC_BUSOFF_RECOVERY:
         {
           ret = fdcan_start_busoff_recovery_sequence(priv);
+        }
+        break;
+
+      /* CANIOC_SET_NART:
+       *   Description : Enable/Disable NART (No Automatic Retry).  The frame
+       *                 is dropped instead of retried if it loses
+       *                 arbitration or hits an error (CCCR.DAR).
+       *   Argument : 1 to disable automatic retransmission, 0 to enable it
+       *   Returned Value : Zero (OK) is returned on success.  Otherwise -1
+       *                    (ERROR) is returned with the errno variable set
+       *                    to indicate the nature of the error.
+       *   Dependencies : None
+       *
+       * CCCR.DAR is protected, so the controller passes through
+       * initialization mode, which drops any frame on the wire.  Call this
+       * while the bus is quiet.
+       */
+
+      case CANIOC_SET_NART:
+        {
+          irqstate_t flags;
+          uint32_t   regval;
+          bool       dar = (arg != 0);
+
+          if (priv->dar == dar)
+            {
+              ret = OK;
+              break;
+            }
+
+          flags = enter_critical_section();
+
+          priv->dar = dar;
+
+          regval = fdcan_getreg(priv, STM32_FDCAN_CCCR_OFFSET);
+          fdcan_putreg(priv, STM32_FDCAN_CCCR_OFFSET,
+                       regval | FDCAN_CCCR_INIT);
+          while ((fdcan_getreg(priv, STM32_FDCAN_CCCR_OFFSET) &
+                  FDCAN_CCCR_INIT) == 0);
+
+          regval = fdcan_getreg(priv, STM32_FDCAN_CCCR_OFFSET);
+          fdcan_putreg(priv, STM32_FDCAN_CCCR_OFFSET,
+                       regval | FDCAN_CCCR_CCE);
+
+          regval = fdcan_getreg(priv, STM32_FDCAN_CCCR_OFFSET) &
+                   ~FDCAN_CCCR_DAR;
+          if (dar)
+            {
+              regval |= FDCAN_CCCR_DAR;
+            }
+
+          fdcan_putreg(priv, STM32_FDCAN_CCCR_OFFSET, regval);
+
+          regval &= ~(FDCAN_CCCR_INIT | FDCAN_CCCR_CCE);
+          fdcan_putreg(priv, STM32_FDCAN_CCCR_OFFSET, regval);
+
+          leave_critical_section(flags);
+
+          /* Entering initialization mode cancels any pending transmission */
+
+          fdcan_reaptx(dev);
+          ret = OK;
         }
         break;
 
@@ -2341,14 +2409,19 @@ static int fdcan_send(struct can_dev_s *dev, struct can_msg_s *msg)
       *dest++ = wordbuffer;
     }
 
-  /* Enable transmit interrupts from the TX FIFOQ buffer by setting TC
-   * interrupt bit in IR (also requires that the TC interrupt is enabled)
+  /* Enable transmit interrupts from every TX FIFOQ buffer by setting their
+   * TC interrupt bits (also requires that the TC interrupt is enabled), so
+   * each buffer is reaped as soon as it finishes.  fdcan_txready() holds
+   * a buffer back until then.
    */
 
-  fdcan_putreg(priv, STM32_FDCAN_TXBTIE_OFFSET, (1 << ndx));
+  fdcan_putreg(priv, STM32_FDCAN_TXBTIE_OFFSET,
+               (1 << config->ntxfifoq) - 1);
 
   /* And request to send the packet */
 
+  DEBUGASSERT((priv->txbusy & (1 << ndx)) == 0);
+  priv->txbusy |= (1 << ndx);
   fdcan_putreg(priv, STM32_FDCAN_TXBAR_OFFSET, (1 << ndx));
 
   return OK;
@@ -2372,16 +2445,20 @@ static bool fdcan_txready(struct can_dev_s *dev)
 {
   struct stm32_fdcan_s *priv    = dev->cd_priv;
   uint32_t              regval  = 0;
+  uint32_t              ndx     = 0;
   bool                  notfull = false;
 
   /* Return the state of the TX FIFOQ.  Return TRUE if the TX FIFO/Queue is
-   * not full.
+   * not full and the buffer it would use next has been reaped: the
+   * hardware frees a buffer before its interrupt reports it done, and
+   * reusing it then would lose that completion.
    */
 
   regval  = fdcan_getreg(priv, STM32_FDCAN_TXFQS_OFFSET);
   notfull = ((regval & FDCAN_TXFQS_TFQF) == 0);
+  ndx     = (regval & FDCAN_TXFQS_TFQPI_MASK) >> FDCAN_TXFQS_TFQPI_SHIFT;
 
-  return notfull;
+  return notfull && (priv->txbusy & (1 << ndx)) == 0;
 }
 
 /****************************************************************************
@@ -2404,35 +2481,17 @@ static bool fdcan_txready(struct can_dev_s *dev)
 
 static bool fdcan_txempty(struct can_dev_s *dev)
 {
-  struct stm32_fdcan_s *priv   = dev->cd_priv;
-  uint32_t              regval = 0;
-#ifndef CONFIG_STM32H5_FDCAN_QUEUE_MODE
-  int                   tffl   = 0;
-  bool                  empty  = false;
-#endif
+  struct stm32_fdcan_s *priv = dev->cd_priv;
 
   DEBUGASSERT(priv != NULL && priv->config != NULL);
 
-  /* Return the state of the TX FIFOQ.  Return TRUE if the TX FIFO/Queue is
-   * empty.  We don't have a reliable indication that the FIFO is empty, so
-   * we have to use some heuristics.
+  /* Empty only once every request has been reported done.  The upper half
+   * retires a message itself when its queue is full and this says empty,
+   * so saying empty while a completion is still owed would report that
+   * message done twice.
    */
 
-  regval = fdcan_getreg(priv, STM32_FDCAN_TXFQS_OFFSET);
-  if ((regval & FDCAN_TXFQS_TFQF) != 0)
-    {
-      return false;
-    }
-
-  /* Tx FIFO Free Level */
-
-#ifndef CONFIG_STM32H5_FDCAN_QUEUE_MODE
-  tffl  = (regval & FDCAN_TXFQS_TFFL_MASK) >> FDCAN_TXFQS_TFFL_SHIFT;
-  empty = (tffl >= priv->config->ntxfifoq);
-  return empty;
-#else
-  return true;
-#endif
+  return priv->txbusy == 0;
 }
 
 /****************************************************************************
@@ -2791,6 +2850,42 @@ static void fdcan_receive(struct can_dev_s *dev,
 }
 
 /****************************************************************************
+ * Name: fdcan_reaptx
+ *
+ * Description:
+ *   Call can_txdone() once for each TX buffer we requested that is no
+ *   longer pending, whether it was sent or dropped.  TXBTO cannot be used
+ *   for this: its bits stay set until the buffer is requested again, and
+ *   are never set for a frame dropped with retransmission disabled.
+ *
+ * Input Parameters:
+ *   dev - CAN-common state data
+ *
+ * Returned Value:
+ *   None
+ *
+ ****************************************************************************/
+
+static void fdcan_reaptx(struct can_dev_s *dev)
+{
+  struct stm32_fdcan_s *priv = dev->cd_priv;
+  irqstate_t            flags;
+  uint32_t              done;
+
+  flags = enter_critical_section();
+
+  done = priv->txbusy & ~fdcan_getreg(priv, STM32_FDCAN_TXBRP_OFFSET);
+  priv->txbusy &= ~done;
+
+  for (; done != 0; done &= done - 1)
+    {
+      can_txdone(dev);
+    }
+
+  leave_critical_section(flags);
+}
+
+/****************************************************************************
  * Name: fdcan_interrupt
  *
  * Description:
@@ -2920,16 +3015,26 @@ static int fdcan_interrupt(int irq, void *context, void *arg)
 #endif
     }
 
-  /* Check for successful completion of a transmission */
+  /* Check for completion of a transmission.
+   *
+   * A frame dropped with automatic retransmission disabled (lost
+   * arbitration or an error) raises neither TC nor TCF, though its TXBCF
+   * bit is set and TXBCIE enables it (measured on the STM32H563).  It does
+   * empty the TX FIFO, and with retransmission disabled every pending frame
+   * finishes within a frame time, so the FIFO always empties: TFE always
+   * comes.  Without it, a node that only ever loses arbitration never gets
+   * its sender slots back and write() blocks for good.
+   */
 
-  if ((pending & FDCAN_INT_TC) != 0)
+  if ((pending & (FDCAN_INT_TC | FDCAN_INT_TFE)) != 0)
     {
       /* Check if we have disabled the ACKE in the error-handling above
        * (see FDCAN_TXERR_INTS) to prevent Interrupt-Flooding and
        * re-enable the error interrupt here again.
        */
 
-      if ((ie & (FDCAN_INT_PEA | FDCAN_INT_PED)) == 0)
+      if ((pending & FDCAN_INT_TC) != 0 &&
+          (ie & (FDCAN_INT_PEA | FDCAN_INT_PED)) == 0)
         {
           ie |= (FDCAN_INT_PEA | FDCAN_INT_PED);
           fdcan_putreg(priv, STM32_FDCAN_IE_OFFSET, ie);
@@ -2942,18 +3047,9 @@ static int fdcan_interrupt(int irq, void *context, void *arg)
 
       fdcan_putreg(priv, STM32_FDCAN_IR_OFFSET, priv->txints);
 
-      /* Check all TX buffers */
+      /* Tell the upper half about every finished buffer */
 
-      regval = fdcan_getreg(priv, STM32_FDCAN_TXBTO_OFFSET);
-      for (ndx = 0; ndx < config->ntxfifoq; ndx++)
-        {
-          if ((regval & (1 << ndx)) != 0)
-            {
-              /* Tell the upper half that the transfer is finished. */
-
-              can_txdone(dev);
-            }
-        }
+      fdcan_reaptx(dev);
     }
   else if ((pending & priv->txints) != 0)
     {
@@ -3168,6 +3264,8 @@ static int fdcan_hw_initialize(struct stm32_fdcan_s *priv)
 
   fdcan_putreg(priv, STM32_FDCAN_IR_OFFSET, FDCAN_INT_ALL);
 
+  priv->txbusy = 0;
+
   /* Configure FDCAN bit timing */
 
   fdcan_putreg(priv, STM32_FDCAN_NBTP_OFFSET, priv->nbtp);
@@ -3214,7 +3312,13 @@ static int fdcan_hw_initialize(struct stm32_fdcan_s *priv)
   /* CC control register */
 
   regval  = fdcan_getreg(priv, STM32_FDCAN_CCCR_OFFSET);
-  regval &= ~(FDCAN_CCCR_NISO | FDCAN_CCCR_FDOE | FDCAN_CCCR_BRSE);
+  regval &= ~(FDCAN_CCCR_NISO | FDCAN_CCCR_FDOE | FDCAN_CCCR_BRSE |
+              FDCAN_CCCR_DAR);
+
+  if (priv->dar)
+    {
+      regval |= FDCAN_CCCR_DAR;
+    }
 
   /* Select ISO11898-1 or Non ISO Bosch CAN FD Specification V1.0 */
 
@@ -3275,14 +3379,14 @@ static int fdcan_hw_initialize(struct stm32_fdcan_s *priv)
   /* Enable FIFO/Queue mode */
 
   regval  = fdcan_getreg(priv, STM32_FDCAN_TXBC_OFFSET);
-#ifdef CONFIG_STM32H5_FDCAN_QUEUE_MODE
+#ifdef CONFIG_STM32_FDCAN_QUEUE_MODE
   regval |= FDCAN_TXBC_TFQM;
 #else
   regval &= ~FDCAN_TXBC_TFQM;
 #endif
   fdcan_putreg(priv, STM32_FDCAN_TXBC_OFFSET, regval);
 
-#ifdef STM32H5_FDCAN_LOOPBACK
+#ifdef STM32_FDCAN_LOOPBACK
   /* Is loopback mode selected for this peripheral? */
 
   if (config->loopback)
@@ -3461,7 +3565,7 @@ int32_t fdcan_bittiming(struct fdcan_bitseg *timing)
       return 3; /* Solution not found */
     }
 
-#ifdef CONFIG_STM32H5_FDCAN_REGDEBUG
+#ifdef CONFIG_STM32_FDCAN_REGDEBUG
   ninfo("[fdcan] CLK_FREQ %lu, target_bitrate %lu, prescaler %lu, bs1 %d"
         ", bs2 %d\n", CLK_FREQ, target_bitrate, prescaler_bs, bs1 - 1,
         bs2 - 1);
@@ -3506,7 +3610,7 @@ struct can_dev_s *stm32_fdcaninitialize(int port)
 
   /* Select FDCAN peripheral to be initialized */
 
-#ifdef CONFIG_STM32H5_FDCAN1
+#ifdef CONFIG_STM32_FDCAN1
   if (port == FDCAN1)
     {
       /* Select the FDCAN1 device structure */
@@ -3514,13 +3618,13 @@ struct can_dev_s *stm32_fdcaninitialize(int port)
       dev    = &g_fdcan1dev;
       priv   = &g_fdcan1priv;
       config = &g_fdcan1const;
-#ifndef CONFIG_STM32H5_FDCAN1_AUTO_BIT_TIMING
+#ifndef CONFIG_STM32_FDCAN1_AUTO_BIT_TIMING
       auto_bit_timing = false;
 #endif
     }
   else
 #endif
-#ifdef CONFIG_STM32H5_FDCAN2
+#ifdef CONFIG_STM32_FDCAN2
   if (port == FDCAN2)
     {
       /* Select the FDCAN2 device structure */
@@ -3528,7 +3632,7 @@ struct can_dev_s *stm32_fdcaninitialize(int port)
       dev    = &g_fdcan2dev;
       priv   = &g_fdcan2priv;
       config = &g_fdcan2const;
-#ifndef CONFIG_STM32H5_FDCAN2_AUTO_BIT_TIMING
+#ifndef CONFIG_STM32_FDCAN2_AUTO_BIT_TIMING
       auto_bit_timing = false;
 #endif
     }

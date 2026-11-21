@@ -28,7 +28,7 @@
 
 #include <unistd.h>
 #include <string.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <netinet/in.h>
 #include <net/if.h>
@@ -328,8 +328,13 @@ int arp_send(in_addr_t ipaddr)
         {
           /* ARP request for the same destination is in progress, directly
            * wait arp response notify.
+           *
+           * Drop the device lock: this path skips the netdev_unlock()
+           * below, and the receive path needs that same lock to deliver
+           * the reply.  The waiter above is already installed.
            */
 
+          netdev_unlock(dev);
           goto wait;
         }
 
@@ -465,7 +470,7 @@ int arp_send_async(in_addr_t ipaddr, arp_send_finish_cb_t cb)
 
   if (!state)
     {
-      nerr("ERROR: %s \n", ENOMEM_STR);
+      nerr("ERROR: Out of memory\n");
       ret = -ENOMEM;
       goto errout;
     }

@@ -28,7 +28,8 @@
 
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
+#include <nuttx/elf.h>
 
 #include <nuttx/lib/elf.h>
 
@@ -60,11 +61,29 @@ int libelf_loadhdrs(FAR struct mod_loadinfo_s *loadinfo)
   size_t shdrsize;
   size_t phdrsize;
   int ret;
+  int i;
 
   DEBUGASSERT(loadinfo->shdr == NULL);
   DEBUGASSERT(loadinfo->phdr == NULL);
 
   /* Verify that there are sections */
+
+  /* The architecture knows how an FDPIC object announces itself.  Ask it
+   * once.
+   */
+
+  loadinfo->fdpic = ELF_IS_FDPIC(&loadinfo->ehdr);
+
+  /* A module is a shared object.  An FDPIC object that is anything else
+   * would be placed through the wrong path.
+   */
+
+  if (loadinfo->fdpic && loadinfo->ehdr.e_type != ET_DYN)
+    {
+      berr("ERROR: FDPIC object is not a shared object: e_type=%u\n",
+           loadinfo->ehdr.e_type);
+      return -ENOEXEC;
+    }
 
   if (loadinfo->ehdr.e_shnum < 1)
     {
@@ -99,6 +118,21 @@ int libelf_loadhdrs(FAR struct mod_loadinfo_s *loadinfo)
   if (ret < 0)
     {
       berr("ERROR: Failed to read section header table: %d\n", ret);
+    }
+  else
+    {
+      /* sh_addralign 0 and 1 both mean no alignment (ELF specification).
+       * Use 1 for 0, so that ALIGN_UP() can take the value when the
+       * sections are sized and loaded.
+       */
+
+      for (i = 0; i < loadinfo->ehdr.e_shnum; i++)
+        {
+          if (loadinfo->shdr[i].sh_addralign == 0)
+            {
+              loadinfo->shdr[i].sh_addralign = 1;
+            }
+        }
     }
 
   if (loadinfo->ehdr.e_phnum > 0)

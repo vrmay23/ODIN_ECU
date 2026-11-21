@@ -26,12 +26,13 @@
 
 #include <nuttx/config.h>
 
+#include <sys/param.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <fixedmath.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <arch/types.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
@@ -55,10 +56,6 @@
 #define BH1721FVC_POWERDOWN             0x00
 #define BH1721FVC_POWERON               0x01
 #define BH1721FVC_AUTORESOLUTION        0x10
-
-#ifndef itemsof
-#  define itemsof(array) (sizeof(array)/sizeof(array[0]))
-#endif
 
 /****************************************************************************
  * Private Types
@@ -172,7 +169,7 @@ static int bh1721fvc_seqinit(struct bh1721fvc_dev_s *priv)
 
   seq_setinstruction(priv->seq,
                      g_bh1721fvcinst,
-                     itemsof(g_bh1721fvcinst));
+                     nitems(g_bh1721fvcinst));
   seq_setsample(priv->seq,
                 BH1721FVC_BYTESPERSAMPLE,
                 0,
@@ -376,7 +373,7 @@ int bh1721fvc_register(const char *devpath, int minor,
   /* Register the character driver */
 
   snprintf(path, sizeof(path), "%s%d", devpath, minor);
-  ret = register_driver(path, &g_bh1721fvcfops, 0666, priv);
+  ret = register_driver(path, &g_bh1721fvcfops, 0660, priv);
   if (ret < 0)
     {
       snerr("Failed to register driver: %d\n", ret);

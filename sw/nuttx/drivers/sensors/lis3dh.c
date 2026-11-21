@@ -34,6 +34,19 @@
  *
  ****************************************************************************/
 
+/* WARNING for developers:
+ *
+ * This driver uses the legacy style of writing sensor drivers for NuttX. The
+ * project has since decided to adopt a new sensor framework in order to
+ * have a consistent API and feature-set.
+ *
+ * Sensors which use the uORB framework are typically suffixed "_uorb". You
+ * can also visit the documentation about the new sensor framework to learn
+ * more.
+ */
+
+#warning "This is a deprecated legacy sensor driver."
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
@@ -42,7 +55,7 @@
 
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <string.h>
 
 #include <nuttx/arch.h>
@@ -254,6 +267,7 @@ static void lis3dh_reset(FAR struct lis3dh_dev_s *dev)
 static int lis3dh_ident(FAR struct lis3dh_dev_s *dev)
 {
   uint8_t reg;
+
   lis3dh_read_register(dev, LIS3DH_WHO_AM_I, &reg);
 
   if (reg == LIS3DH_DEVICE_ID)
@@ -666,6 +680,7 @@ static int lis3dh_irq_enable(FAR struct lis3dh_dev_s *dev, bool enable)
 static int lis3dh_fifo_enable(FAR struct lis3dh_dev_s *dev)
 {
   uint8_t reg;
+
   lis3dh_write_register(dev, LIS3DH_FIFO_CTRL_REG,
                         LIS3DH_FIFO_CTRL_REG_MODE_STREAM | 28);
 
@@ -977,7 +992,7 @@ int lis3dh_register(FAR const char *devpath, FAR struct spi_dev_s *spi,
 
   /* Register the character driver */
 
-  ret = register_driver(devpath, &g_lis3dh_fops, 0666, priv);
+  ret = register_driver(devpath, &g_lis3dh_fops, 0600, priv);
   if (ret < 0)
     {
       snerr("ERROR: Failed to register driver: %d\n", ret);

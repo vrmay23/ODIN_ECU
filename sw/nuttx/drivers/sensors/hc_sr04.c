@@ -20,6 +20,19 @@
  *
  ****************************************************************************/
 
+/* WARNING for developers:
+ *
+ * This driver uses the legacy style of writing sensor drivers for NuttX. The
+ * project has since decided to adopt a new sensor framework in order to
+ * have a consistent API and feature-set.
+ *
+ * Sensors which use the uORB framework are typically suffixed "_uorb". You
+ * can also visit the documentation about the new sensor framework to learn
+ * more.
+ */
+
+#warning "This is a deprecated legacy sensor driver."
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
@@ -27,16 +40,18 @@
 #include <nuttx/config.h>
 #include <sys/types.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <stdio.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <errno.h>
 
 #include <nuttx/arch.h>
+#include <nuttx/fs/fs.h>
 #include <nuttx/irq.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/mutex.h>
+#include <nuttx/poll.h>
 #include <nuttx/signal.h>
 #include <nuttx/random.h>
 #include <nuttx/sensors/hc_sr04.h>
@@ -62,7 +77,7 @@ static ssize_t hcsr04_read(FAR struct file *filep, FAR char *buffer,
 static ssize_t hcsr04_write(FAR struct file *filep, FAR const char *buffer,
                             size_t buflen);
 static int hcsr04_ioctl(FAR struct file *filep, int cmd, unsigned long arg);
-static int hcsr04_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int hcsr04_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                        bool setup);
 
 /****************************************************************************
@@ -77,7 +92,7 @@ struct hcsr04_dev_s
   int time_start_pulse;
   int time_finish_pulse;
   volatile bool rising;
-  FAR struct pollfd *fds[CONFIG_HCSR04_NPOLLWAITERS];
+  FAR struct pollfd_s *fds[CONFIG_HCSR04_NPOLLWAITERS];
 };
 
 /****************************************************************************
@@ -223,6 +238,7 @@ static ssize_t hcsr04_write(FAR struct file *filep, FAR const char *buffer,
                             size_t buflen)
 {
   ssize_t length = 0;
+
   return length;
 }
 
@@ -242,22 +258,22 @@ static int hcsr04_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
 
   switch (cmd)
     {
-    case SNIOC_START_CONVERSION:
-      ret = hcsr04_start_measuring(priv);
-      break;
+      case SNIOC_START_CONVERSION:
+        ret = hcsr04_start_measuring(priv);
+        break;
 
-    case SNIOC_READ_RAW_DATA:
-      break;
+      case SNIOC_READ_RAW_DATA:
+        break;
 
 #ifdef CONFIG_HCSR04_DEBUG
-    case SNIOC_DUMP_REGS:
-      ret = hcsr04_dump_registers(priv);
-      break;
+      case SNIOC_DUMP_REGS:
+        ret = hcsr04_dump_registers(priv);
+        break;
 #endif
 
-    default:
-      ret = -ENOTTY;
-      break;
+      default:
+        ret = -ENOTTY;
+        break;
     }
 
   nxmutex_unlock(&priv->devlock);
@@ -273,7 +289,7 @@ static bool hcsr04_sample(FAR struct hcsr04_dev_s *priv)
   return (done == 0);
 }
 
-static int hcsr04_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int hcsr04_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                        bool setup)
 {
   FAR struct inode *inode;
@@ -343,7 +359,8 @@ static int hcsr04_poll(FAR struct file *filep, FAR struct pollfd *fds,
     {
       /* This is a request to tear down the poll. */
 
-      FAR struct pollfd **slot = (FAR struct pollfd **)fds->priv;
+      FAR struct pollfd_s **slot = (FAR struct pollfd_s **)fds->priv;
+
       DEBUGASSERT(slot != NULL);
 
       /* Remove all memory of the poll setup */
@@ -420,7 +437,7 @@ int hcsr04_register(FAR const char *devpath,
   nxmutex_init(&priv->devlock);
   nxsem_init(&priv->conv_donesem, 0, 0);
 
-  ret = register_driver(devpath, &g_hcsr04ops, 0666, priv);
+  ret = register_driver(devpath, &g_hcsr04ops, 0600, priv);
   if (ret < 0)
     {
       nxmutex_destroy(&priv->devlock);

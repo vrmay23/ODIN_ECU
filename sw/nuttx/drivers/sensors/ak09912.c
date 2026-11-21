@@ -20,6 +20,19 @@
  *
  ****************************************************************************/
 
+/* WARNING for developers:
+ *
+ * This driver uses the legacy style of writing sensor drivers for NuttX. The
+ * project has since decided to adopt a new sensor framework in order to
+ * have a consistent API and feature-set.
+ *
+ * Sensors which use the uORB framework are typically suffixed "_uorb". You
+ * can also visit the documentation about the new sensor framework to learn
+ * more.
+ */
+
+#warning "This is a deprecated legacy sensor driver."
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
@@ -30,7 +43,7 @@
 #include <stdlib.h>
 #include <fixedmath.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <arch/types.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
@@ -322,6 +335,7 @@ static int ak09912_set_power_mode(FAR struct ak09912_dev_s *priv,
                                   uint32_t mode)
 {
   int ret = 0;
+
   ret = ak09912_putreg8(priv, POWER_MODE_ADDR, (uint8_t)mode);
   ak09912_delay_msek(1);
   return ret;
@@ -385,6 +399,7 @@ static void ak09912_wd_timeout(wdparm_t arg)
 {
   struct ak09912_dev_s *priv = (struct ak09912_dev_s *)arg;
   irqstate_t flags = enter_critical_section();
+
   nxsem_post(&priv->wait);
   leave_critical_section(flags);
 }
@@ -578,12 +593,14 @@ static ssize_t ak09912_read(FAR struct file *filep, FAR char *buffer,
   if (priv->compensated)
     {
       irqstate_t flags = enter_critical_section();
+
       ret = ak09912_read_mag_data(priv, mag_data);
       leave_critical_section(flags);
     }
   else
     {
       irqstate_t flags = enter_critical_section();
+
       ret = ak09912_read_mag_uncomp_data(priv, mag_data);
       leave_critical_section(flags);
     }
@@ -701,7 +718,7 @@ int ak09912_register(FAR const char *devpath, FAR struct i2c_master_s *i2c)
   /* Register the character driver */
 
   snprintf(path, sizeof(path), "%s%d", devpath, 0);
-  ret = register_driver(path, &g_ak09912fops, 0666, priv);
+  ret = register_driver(path, &g_ak09912fops, 0640, priv);
   if (ret < 0)
     {
       snerr("Failed to register driver: %d\n", ret);

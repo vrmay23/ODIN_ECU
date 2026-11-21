@@ -102,9 +102,7 @@ union epoll_data
   FAR void    *ptr;
   int          fd;
   uint32_t     u32;
-#ifdef CONFIG_HAVE_LONG_LONG
   uint64_t     u64;
-#endif
 };
 
 typedef union epoll_data epoll_data_t;
@@ -119,13 +117,9 @@ struct epoll_event
  * Public Data
  ****************************************************************************/
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -142,7 +136,6 @@ int epoll_pwait(int epfd, FAR struct epoll_event *evs,
 
 void epoll_close(int epfd);
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

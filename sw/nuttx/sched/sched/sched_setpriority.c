@@ -36,6 +36,7 @@
 
 #include "irq/irq.h"
 #include "sched/sched.h"
+#include "semaphore/semaphore.h"
 
 /****************************************************************************
  * Private Functions
@@ -76,16 +77,42 @@ static inline void nxsched_running_setpriority(FAR struct tcb_s *tcb,
   nxttcb = tcb->flink;
 #endif
 
-  /* A context switch will occur if the new priority of the running
-   * task becomes less than OR EQUAL TO the next highest priority
-   * ready to run task.
+  /* A context switch will occur:
+   * CASE 1. The new priority of the running task becomes less than or
+   * equal to the next highest priority ready to run task.
+   * CASE 2. In SMP, the affinity of tcb has changed and no longer includes
+   * the current cpu, also when no other task is ready to run.
    */
 
+#ifdef CONFIG_SMP
+  if ((tcb->affinity & (1 << tcb->cpu)) == 0 ||
+      (nxttcb && sched_priority <= nxttcb->sched_priority))
+#else
   if (nxttcb && sched_priority <= nxttcb->sched_priority)
+#endif
     {
 #ifdef CONFIG_SMP
       tcb->sched_priority = (uint8_t)sched_priority;
-      if (nxsched_deliver_task(this_cpu(), tcb->cpu, SWITCH_EQUAL))
+
+      /* If the task no longer is eligible to run on this CPU, then
+       * we need to perform the context switch unconditionally.
+       */
+
+      if ((tcb == this_task()) && (tcb->affinity & (1 << tcb->cpu)) == 0)
+        {
+          bool switch_needed;
+
+          switch_needed = nxsched_remove_readytorun(tcb);
+          DEBUGASSERT(switch_needed == true);
+
+          switch_needed = nxsched_add_readytorun(tcb);
+          DEBUGASSERT(switch_needed == false);
+
+          DEBUGASSERT(tcb != this_task());
+          up_switch_context(this_task(), tcb);
+          UNUSED(switch_needed);
+        }
+      else if (nxsched_deliver_task(this_cpu(), tcb->cpu, SWITCH_EQUAL))
         {
           up_switch_context(this_task(), tcb);
         }
@@ -101,6 +128,7 @@ static inline void nxsched_running_setpriority(FAR struct tcb_s *tcb,
           do
             {
               bool check = nxsched_remove_readytorun(nxttcb);
+
               DEBUGASSERT(check == false);
               UNUSED(check);
 
@@ -200,6 +228,18 @@ static inline void nxsched_blocked_setpriority(FAR struct tcb_s *tcb,
   tasklist = TLIST_BLOCKED(tcb);
   if (TLIST_ISPRIORITIZED(task_state))
     {
+      FAR struct addrenv_s *oldenv = NULL;
+      bool selected = false;
+
+      /* The wait list of a semaphore can be in the address environment of
+       * the waiter only.
+       */
+
+      if (task_state == TSTATE_WAIT_SEM)
+        {
+          selected = nxsem_waiter_select(tcb, &oldenv);
+        }
+
       /* Remove the TCB from the prioritized task list */
 
       dq_rem((FAR dq_entry_t *)tcb, tasklist);
@@ -211,6 +251,11 @@ static inline void nxsched_blocked_setpriority(FAR struct tcb_s *tcb,
       /* Put it back into the prioritized list at the correct position. */
 
       nxsched_add_prioritized(tcb, tasklist);
+
+      if (selected)
+        {
+          nxsem_waiter_restore(this_task(), oldenv);
+        }
     }
 
   /* CASE 3b. The task resides in a non-prioritized list. */
@@ -255,52 +300,56 @@ static inline void nxsched_blocked_setpriority(FAR struct tcb_s *tcb,
 int nxsched_set_priority(FAR struct tcb_s *tcb, int sched_priority)
 {
   irqstate_t flags;
+  int ret = OK;
 
   /* Verify that the requested priority is in the valid range */
 
   if (sched_priority < SCHED_PRIORITY_MIN ||
       sched_priority > SCHED_PRIORITY_MAX)
     {
-      return -EINVAL;
+      ret = -EINVAL;
     }
-
-  /* We need to assure that there there is no interrupt activity while
-   * performing the following.
-   */
-
-  flags = enter_critical_section();
-
-  /* There are three major cases (and two sub-cases) that must be
-   * considered:
-   */
-
-  switch (tcb->task_state)
+  else
     {
-      /* CASE 1. The task is running and a context switch may be caused by
-       * the re-prioritization
+      /* We need to assure that there there is no interrupt activity while
+       * performing the following.
        */
 
-      case TSTATE_TASK_RUNNING:
-        nxsched_running_setpriority(tcb, sched_priority);
-        break;
+      flags = enter_critical_section();
 
-      /* CASE 2. The task is ready-to-run (but not running) and a context
-       * switch may be caused by the re-prioritization
+      /* There are three major cases (and two sub-cases) that must be
+       * considered:
        */
 
-      case TSTATE_TASK_READYTORUN:
-        nxsched_readytorun_setpriority(tcb, sched_priority);
-        break;
+      switch (tcb->task_state)
+        {
+          /* CASE 1. The task is running and a context switch may be caused
+           * by the re-prioritization
+           */
 
-      /* CASE 3. The task is not in the ready to run list.  Changing its
-       * Priority cannot effect the currently executing task.
-       */
+          case TSTATE_TASK_RUNNING:
+            nxsched_running_setpriority(tcb, sched_priority);
+            break;
 
-      default:
-        nxsched_blocked_setpriority(tcb, sched_priority);
-        break;
+          /* CASE 2. The task is ready-to-run (but not running) and a context
+           * switch may be caused by the re-prioritization
+           */
+
+          case TSTATE_TASK_READYTORUN:
+            nxsched_readytorun_setpriority(tcb, sched_priority);
+            break;
+
+          /* CASE 3. The task is not in the ready to run list.  Changing its
+           * Priority cannot effect the currently executing task.
+           */
+
+          default:
+            nxsched_blocked_setpriority(tcb, sched_priority);
+            break;
+        }
+
+      leave_critical_section(flags);
     }
 
-  leave_critical_section(flags);
-  return OK;
+  return ret;
 }

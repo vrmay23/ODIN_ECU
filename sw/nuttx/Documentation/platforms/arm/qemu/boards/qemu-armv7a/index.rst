@@ -1,6 +1,8 @@
-===========
-qemu-armv7a
-===========
+============
+QEMU ARMv7-A
+============
+
+.. tags:: arch:arm, chip:qemu
 
 This board configuration will use QEMU to emulate generic ARM v7-A series
 hardware platform and provides support for these devices:

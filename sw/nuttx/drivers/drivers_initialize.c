@@ -26,15 +26,18 @@
 
 #include <nuttx/clk/clk_provider.h>
 #include <nuttx/crypto/crypto.h>
+#include <nuttx/devfreq.h>
 #include <nuttx/drivers/drivers.h>
 #include <nuttx/drivers/rpmsgdev.h>
 #include <nuttx/drivers/rpmsgblk.h>
+#include <nuttx/dma-heap.h>
 #include <nuttx/fs/loop.h>
 #include <nuttx/fs/smart.h>
 #include <nuttx/fs/loopmtd.h>
 #include <nuttx/input/uinput.h>
 #include <nuttx/mtd/mtd.h>
 #include <nuttx/net/loopback.h>
+#include <nuttx/net/rpmsgdrv.h>
 #include <nuttx/net/tun.h>
 #include <nuttx/net/telnet.h>
 #include <nuttx/note/note_driver.h>
@@ -42,8 +45,10 @@
 #include <nuttx/power/pm.h>
 #include <nuttx/power/regulator.h>
 #include <nuttx/reset/reset-controller.h>
-#include <nuttx/segger/rtt.h>
+#include <nuttx/rpmsg/rpmsg.h>
+#include <nuttx/rtt.h>
 #include <nuttx/sensors/sensor.h>
+#include <nuttx/serial/netdev_console.h>
 #include <nuttx/serial/pty.h>
 #include <nuttx/serial/uart_hostfs.h>
 #include <nuttx/serial/uart_ram.h>
@@ -70,7 +75,8 @@
 
 #if (defined(CONFIG_LWL_CONSOLE) + defined(CONFIG_SERIAL_CONSOLE) + \
      defined(CONFIG_CDCACM_CONSOLE) + defined(CONFIG_PL2303_CONSOLE) + \
-     defined(CONFIG_SERIAL_RTT_CONSOLE) + defined(CONFIG_RPMSG_UART_CONSOLE)) > 1
+     defined(CONFIG_SERIAL_RTT_CONSOLE) + defined(CONFIG_RPMSG_UART_CONSOLE) + \
+     defined(CONFIG_RPMSG_UART_RAW_CONSOLE) ) > 1
 #  error More than one console driver selected. Check your configuration !
 #endif
 
@@ -123,6 +129,10 @@ void drivers_initialize(void)
   serial_rtt_initialize();
 #endif
 
+#if defined(CONFIG_DEVFREQ_PROCFS)
+  devfreq_procfs_initialize();
+#endif
+
 #if defined(CONFIG_DEV_NULL)
   devnull_register();   /* Standard /dev/null */
 #endif
@@ -155,6 +165,10 @@ void drivers_initialize(void)
   note_initialize();    /* Non-standard /dev/note */
 #endif
 
+#if defined(CONFIG_RPMSG)
+  rpmsg_initialize();
+#endif
+
 #if defined(CONFIG_CLK_RPMSG)
   clk_rpmsg_server_initialize();
 #endif
@@ -173,6 +187,10 @@ void drivers_initialize(void)
   rpmsg_serialinit();
 #endif
 
+#ifdef CONFIG_RPMSG_UART_RAW
+  rpmsg_serialrawinit();
+#endif
+
 #ifdef CONFIG_RAM_UART
   ram_serialinit();
 #endif
@@ -185,6 +203,8 @@ void drivers_initialize(void)
   lwlconsole_init();
 #elif defined(CONFIG_CONSOLE_SYSLOG)
   syslog_console_init();
+#elif defined(CONFIG_CONSOLE_NETDEV)
+  netdev_console_init();
 #endif
 
 #ifdef CONFIG_UART_HOSTFS
@@ -217,6 +237,10 @@ void drivers_initialize(void)
 
 #ifdef CONFIG_UINPUT_KEYBOARD
   uinput_keyboard_initialize();
+#endif
+
+#ifdef CONFIG_UINPUT_MOUSE
+  uinput_mouse_initialize();
 #endif
 
 #ifdef CONFIG_NET_LOOPBACK
@@ -267,6 +291,12 @@ void drivers_initialize(void)
   usrsock_rpmsg_server_initialize();
 #endif
 
+#ifdef CONFIG_NET_RPMSG_DRV_SERVER
+  /* Initialize the net rpmsg default server */
+
+  net_rpmsg_drv_server_init();
+#endif
+
 #ifdef CONFIG_SMART_DEV_LOOP
   smart_loop_register_driver();
 #endif
@@ -305,6 +335,10 @@ void drivers_initialize(void)
 
 #ifdef CONFIG_FAKE_CAPTURE
   fake_capture_initialize(2);
+#endif
+
+#ifdef CONFIG_DMABUF_HEAPS
+  dmabuf_system_heap_create();
 #endif
 
   drivers_trace_end();

@@ -27,7 +27,7 @@
 #include <nuttx/config.h>
 
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 
 #include <nuttx/arch.h>
@@ -318,6 +318,12 @@ static const struct netdev_ops_s g_e1000_ops =
  * Private Functions
  *****************************************************************************/
 
+/* The device requires 32-bit register accesses, but volatile does not pin
+ * the access width: GCC 16 narrows a 32-bit load feeding a single bit test
+ * into a byte load.  Launder the value through a register with an empty
+ * asm, on loads and stores both, to force the full-width access.
+ */
+
 /*****************************************************************************
  * Name: e1000_getreg_mem
  *****************************************************************************/
@@ -325,8 +331,11 @@ static const struct netdev_ops_s g_e1000_ops =
 static uint32_t e1000_getreg_mem(FAR struct e1000_driver_s *priv,
                                  unsigned int offset)
 {
-  uintptr_t addr = priv->base + offset;
-  return *((FAR volatile uint32_t *)addr);
+  uintptr_t addr   = priv->base + offset;
+  uint32_t  regval = *((FAR volatile uint32_t *)addr);
+
+  __asm__ __volatile__("" : "+r"(regval));
+  return regval;
 }
 
 /*****************************************************************************
@@ -338,6 +347,8 @@ static void e1000_putreg_mem(FAR struct e1000_driver_s *priv,
                              uint32_t value)
 {
   uintptr_t addr = priv->base + offset;
+
+  __asm__ __volatile__("" : "+r"(value));
   *((FAR volatile uint32_t *)addr) = value;
 }
 
@@ -676,8 +687,38 @@ static FAR netpkt_t *e1000_receive(FAR struct netdev_lowerhalf_s *dev)
   priv->rx_pkt[desc] = netpkt_alloc(dev, NETPKT_RX);
   if (priv->rx_pkt[desc] == NULL)
     {
-      nerr("alloc pkt_new failed\n");
-      PANIC();
+      int i;
+
+      /* No free packet (e.g. the IOBs are held by the stack): drop this
+       * frame and the other received frames in the ring and give the
+       * descriptors their packets back, so that the ring keeps receiving
+       * and the next interrupt starts a new RX poll.  Stop after one pass
+       * over the ring, so that the stack can run and free packets.
+       */
+
+      priv->rx_pkt[desc] = pkt;
+
+      for (i = 0; i < E1000_RX_DESC; i++)
+        {
+          NETDEV_RXDROPPED(&priv->dev.netdev);
+
+          rx->len    = 0;
+          rx->status = 0;
+
+          e1000_putreg_mem(priv, E1000_RDT, desc);
+
+          desc = priv->rx_now;
+          rx   = &priv->rx[desc];
+          if (!(rx->status & E1000_RDESC_STATUS_DD) ||
+              i == E1000_RX_DESC - 1)
+            {
+              break;
+            }
+
+          priv->rx_now = (priv->rx_now + 1) % E1000_RX_DESC;
+        }
+
+      return NULL;
     }
 
   /* Set packet length */
@@ -1319,6 +1360,17 @@ static void e1000_enable(FAR struct e1000_driver_s *priv)
 
   e1000_rxclean(priv);
 
+#ifdef CONFIG_PCI_MSIX
+  /* Configure MSI-X.  Done on every enable, not once at probe, because
+   * the reset in e1000_disable() clears IVAR.
+   */
+
+  if (priv->type->flags & E1000_HAS_MSIX)
+    {
+      e1000_putreg_mem(priv, E1000_IVAR, E1000_MSIX_IVAR);
+    }
+#endif
+
   /* Enable interrupts */
 
   e1000_putreg_mem(priv, E1000_IMS, priv->irqs);
@@ -1340,6 +1392,9 @@ static void e1000_enable(FAR struct e1000_driver_s *priv)
   regval = E1000_RCTL_EN | E1000_RCTL_MPE |
            (E1000_RCTL_BSIZE << E1000_RCTL_BSIZE_SHIFT) |
            (E1000_RCTL_MO_4736 << E1000_RCTL_MO_SHIFT);
+#ifdef CONFIG_NET_BROADCAST
+  regval |= E1000_RCTL_BAM;
+#endif
 #ifdef CONFIG_NET_PROMISCUOUS
   regval |= E1000_RCTL_UPE | E1000_RCTL_MPE;
 #endif
@@ -1403,11 +1458,10 @@ static int e1000_initialize(FAR struct e1000_driver_s *priv)
   irq_attach(priv->irq, e1000_interrupt, priv);
 
 #ifdef CONFIG_PCI_MSIX
-  /* Configure MSI-X */
+  /* Select the MSI-X interrupt causes, IVAR is set in e1000_enable() */
 
   if (priv->type->flags & E1000_HAS_MSIX)
     {
-      e1000_putreg_mem(priv, E1000_IVAR, E1000_MSIX_IVAR);
       priv->irqs = E1000_MSIX_INTERRUPTS;
     }
   else

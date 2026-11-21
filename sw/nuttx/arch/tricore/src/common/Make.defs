@@ -23,6 +23,7 @@
 HEAD_CSRC += tricore_doirq.c
 
 CMN_CSRCS += tricore_allocateheap.c
+CMN_CSRCS += tricore_cache.c
 CMN_CSRCS += tricore_checkstack.c
 CMN_CSRCS += tricore_createstack.c
 CMN_CSRCS += tricore_csa.c
@@ -34,22 +35,74 @@ CMN_CSRCS += tricore_initialstate.c
 CMN_CSRCS += tricore_irq.c
 CMN_CSRCS += tricore_main.c
 CMN_CSRCS += tricore_nputs.c
+CMN_CSRCS += tricore_perf.c
 CMN_CSRCS += tricore_registerdump.c
 CMN_CSRCS += tricore_releasestack.c
 CMN_CSRCS += tricore_saveusercontext.c
-CMN_CSRCS += tricore_schedulesigaction.c
-CMN_CSRCS += tricore_sigdeliver.c
 CMN_CSRCS += tricore_stackframe.c
 CMN_CSRCS += tricore_svcall.c
-CMN_CSRCS += tricore_switchcontext.c
 CMN_CSRCS += tricore_tcbinfo.c
 CMN_CSRCS += tricore_trapcall.c
 CMN_CSRCS += tricore_systimer.c
 CMN_CSRCS += tricore_usestack.c
 
-ifeq ($(CONFIG_SPINLOCK),y)
-  CMN_CSRCS += tricore_testset.c
+ifeq ($(CONFIG_TRICORE_TOOLCHAIN_TASKING),y)
+  TRICORE_SUBDIR = tasking
+else
+  TRICORE_SUBDIR = gnu
 endif
 
-CFLAGS += -DIFX_CFG_EXTEND_TRAP_HOOKS
+HEAD_ASRC += tricore_vectors$(ASMEXT)
+VPATH += common$(DELIM)$(TRICORE_SUBDIR)
+
+ifeq ($(CONFIG_SCHED_BACKTRACE),y)
+  CMN_CSRCS += tricore_backtrace.c
+endif
+
+ifeq ($(CONFIG_ENABLE_ALL_SIGNALS),y)
+CMN_CSRCS += tricore_schedulesigaction.c tricore_sigdeliver.c
+endif
+
+ifeq ($(CONFIG_ARCH_USE_MPU),y)
+  CMN_CSRCS += tricore_mpu.c
+endif
+
+ifeq ($(CONFIG_ARCH_HAVE_FPU),y)
+  CMN_CSRCS += tricore_fpu.c
+endif
+
+ifeq ($(CONFIG_ARCH_HAVE_DEBUG),y)
+  CMN_CSRCS += tricore_hwdebug.c
+endif
+
 CFLAGS += -DIFX_USE_SW_MANAGED_INT
+
+# TASKING toolchain: build a fake libc_fpu.a to override the toolchain's
+# default C library and provide stubs for the symbols the linker still
+# references (see tricore_libc.c for details).
+
+ifeq ($(CONFIG_TRICORE_TOOLCHAIN_TASKING),y)
+
+tricore_libc$(OBJEXT): tricore_libc.c
+	$(call COMPILE, $<, $@)
+
+# iLLD calls _c_init, the TASKING copy table init, so take cinit.o from
+# the toolchain C library.  The rest of that library clashes with NuttX.
+
+ifeq ($(CONFIG_ARCH_TC1V8),y)
+TASKING_LIBDIR = tc18$(DELIM)dpfpu
+else
+TASKING_LIBDIR = tc162
+endif
+
+TASKING_LIBC = $(C_COMPILER_DIR)..$(DELIM)lib$(DELIM)$(TASKING_LIBDIR)$(DELIM)libc_fpu$(LIBEXT)
+
+cinit$(OBJEXT): $(TASKING_LIBC)
+	$(Q) artc -x $< cinit$(OBJEXT)
+
+libc_fpu$(LIBEXT): tricore_libc$(OBJEXT) cinit$(OBJEXT)
+	$(call ARCHIVE, $@, $^)
+
+EXTRA_LIBS += libc_fpu$(LIBEXT)
+
+endif

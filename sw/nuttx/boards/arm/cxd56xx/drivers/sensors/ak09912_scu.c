@@ -26,12 +26,13 @@
 
 #include <nuttx/config.h>
 
+#include <sys/param.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <fixedmath.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <arch/types.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
@@ -125,10 +126,6 @@
 
 #define AK09912_BYTESPERSAMPLE  6
 #define AK09912_ELEMENTSIZE     2
-
-#ifndef itemsof
-#  define itemsof(array) (sizeof(array)/sizeof(array[0]))
-#endif
 
 /****************************************************************************
  * Private Types
@@ -314,7 +311,7 @@ static int ak09912_seqinit(struct ak09912_dev_s *priv)
 
   /* Set instruction and sample data information to sequencer */
 
-  seq_setinstruction(priv->seq, g_ak09912inst, itemsof(g_ak09912inst));
+  seq_setinstruction(priv->seq, g_ak09912inst, nitems(g_ak09912inst));
   seq_setsample(priv->seq, AK09912_BYTESPERSAMPLE, 0,
                 AK09912_ELEMENTSIZE, false);
 
@@ -556,7 +553,7 @@ int ak09912_scu_register(const char *devpath, int minor,
   /* Register the character driver */
 
   snprintf(path, sizeof(path), "%s%d", devpath, minor);
-  ret = register_driver(path, &g_ak09912fops, 0666, priv);
+  ret = register_driver(path, &g_ak09912fops, 0640, priv);
   if (ret < 0)
     {
       snerr("Failed to register driver: %d\n", ret);

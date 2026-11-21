@@ -33,11 +33,12 @@
 #include <fcntl.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
-#include <nuttx/irq.h>
+#include <nuttx/spinlock.h>
 #include <nuttx/lib/lib.h>
 #include <nuttx/signal.h>
+#include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
 #include <nuttx/mutex.h>
 #include <nuttx/timers/timer.h>
@@ -55,13 +56,16 @@ struct timer_upperhalf_s
 {
   mutex_t lock;            /* Supports mutual exclusion */
   uint8_t crefs;           /* The number of times the device has been opened */
+  spinlock_t spinlock;     /* Spinlock */
   FAR char *path;          /* Registration path */
-  FAR struct pollfd *fds;
+  FAR struct pollfd_s *fds;
 
   /* The contained signal info */
 
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
   struct timer_notify_s notify;
   struct sigwork_s work;
+#endif
 
   /* The contained lower-half driver */
 
@@ -82,7 +86,7 @@ static ssize_t timer_write(FAR struct file *filep, FAR const char *buffer,
 static int     timer_ioctl(FAR struct file *filep, int cmd,
                            unsigned long arg);
 static int     timer_poll(FAR struct file *filep,
-                          FAR struct pollfd *fds, bool setup);
+                          FAR struct pollfd_s *fds, bool setup);
 
 /****************************************************************************
  * Private Data
@@ -115,6 +119,7 @@ static const struct file_operations g_timerops =
  *
  ****************************************************************************/
 
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
 static bool timer_notifier(FAR uint32_t *next_interval_us, FAR void *arg)
 {
   FAR struct timer_upperhalf_s *upper = (FAR struct timer_upperhalf_s *)arg;
@@ -124,12 +129,20 @@ static bool timer_notifier(FAR uint32_t *next_interval_us, FAR void *arg)
 
   /* Signal the waiter.. if there is one */
 
-  poll_notify(&upper->fds, 1, POLLIN);
+  if (upper->fds != NULL)
+    {
+      poll_notify(&upper->fds, 1, POLLIN);
+    }
 
-  nxsig_notification(notify->pid, &notify->event, SI_QUEUE, &upper->work);
+  if (notify->event.sigev_notify != SIGEV_NONE)
+    {
+      nxsig_notification(notify->pid, &notify->event, SI_QUEUE,
+                         &upper->work);
+    }
 
   return notify->periodic;
 }
+#endif
 
 /****************************************************************************
  * Name: timer_open
@@ -275,171 +288,173 @@ static int timer_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
 
   switch (cmd)
     {
-    /* cmd:         TCIOC_START
-     * Description: Start the timer
-     * Argument:    Ignored
-     */
+      /* cmd:         TCIOC_START
+       * Description: Start the timer
+       * Argument:    Ignored
+       */
 
-    case TCIOC_START:
-      {
-        /* Start the timer, resetting the time to the current timeout */
+      case TCIOC_START:
+        {
+          /* Start the timer, resetting the time to the current timeout */
 
-        ret = TIMER_START(lower);
-      }
-      break;
+          ret = TIMER_START(lower);
+        }
+        break;
 
-    /* cmd:         TCIOC_STOP
-     * Description: Stop the timer
-     * Argument:    Ignored
-     */
+      /* cmd:         TCIOC_STOP
+       * Description: Stop the timer
+       * Argument:    Ignored
+       */
 
-    case TCIOC_STOP:
-      {
-        /* Stop the timer */
+      case TCIOC_STOP:
+        {
+          /* Stop the timer */
 
-        ret = TIMER_STOP(lower);
-        nxsig_cancel_notification(&upper->work);
-      }
-      break;
+          ret = TIMER_STOP(lower);
+          nxsig_cancel_notification(&upper->work);
+        }
+        break;
 
-    /* cmd:         TCIOC_GETSTATUS
-     * Description: Get the status of the timer.
-     * Argument:    A writeable pointer to struct timer_status_s.
-     */
+      /* cmd:         TCIOC_GETSTATUS
+       * Description: Get the status of the timer.
+       * Argument:    A writeable pointer to struct timer_status_s.
+       */
 
-    case TCIOC_GETSTATUS:
-      {
-        FAR struct timer_status_s *status;
+      case TCIOC_GETSTATUS:
+        {
+          FAR struct timer_status_s *status;
 
-        /* Get the current timer status */
+          /* Get the current timer status */
 
-        status = (FAR struct timer_status_s *)((uintptr_t)arg);
-        if (status)
-          {
-            ret = TIMER_GETSTATUS(lower, status);
-          }
-        else
-          {
-            ret = -EINVAL;
-          }
-      }
-      break;
+          status = (FAR struct timer_status_s *)((uintptr_t)arg);
+          if (status)
+            {
+              ret = TIMER_GETSTATUS(lower, status);
+            }
+          else
+            {
+              ret = -EINVAL;
+            }
+        }
+        break;
 
-    case TCIOC_TICK_GETSTATUS:
-      {
-        FAR struct timer_status_s *status;
+      case TCIOC_TICK_GETSTATUS:
+        {
+          FAR struct timer_status_s *status;
 
-        /* Get the current timer status */
+          /* Get the current timer status */
 
-        status = (FAR struct timer_status_s *)((uintptr_t)arg);
-        if (status)
-          {
-            ret = TIMER_TICK_GETSTATUS(lower, status);
-          }
-        else
-          {
-            ret = -EINVAL;
-          }
-      }
-      break;
+          status = (FAR struct timer_status_s *)((uintptr_t)arg);
+          if (status)
+            {
+              ret = TIMER_TICK_GETSTATUS(lower, status);
+            }
+          else
+            {
+              ret = -EINVAL;
+            }
+        }
+        break;
 
-    /* cmd:         TCIOC_SETTIMEOUT
-     * Description: Reset the timeout to this value
-     * Argument:    A 32-bit timeout value in microseconds.
-     *
-     * TODO: pass pointer to uint64 ns? Need to determine if these timers
-     * are 16 or 32 bit...
-     */
+      /* cmd:         TCIOC_SETTIMEOUT
+       * Description: Reset the timeout to this value
+       * Argument:    A 32-bit timeout value in microseconds.
+       *
+       * TODO: pass pointer to uint64 ns? Need to determine if these timers
+       * are 16 or 32 bit...
+       */
 
-    case TCIOC_SETTIMEOUT:
-      {
-        /* Set a new timeout value (and reset the timer) */
+      case TCIOC_SETTIMEOUT:
+        {
+          /* Set a new timeout value (and reset the timer) */
 
-        ret = TIMER_SETTIMEOUT(lower, (uint32_t)arg);
-      }
-      break;
+          ret = TIMER_SETTIMEOUT(lower, (uint32_t)arg);
+        }
+        break;
 
-    /* cmd:         TCIOC_TICK_SETTIMEOUT
-     * Description: Reset the timeout to this value
-     * Argument:    A 32-bit timeout value in ticks.
-     *
-     * TODO: pass pointer to uint64 ns? Need to determine if these timers
-     * are 16 or 32 bit...
-     */
+      /* cmd:         TCIOC_TICK_SETTIMEOUT
+       * Description: Reset the timeout to this value
+       * Argument:    A 32-bit timeout value in ticks.
+       *
+       * TODO: pass pointer to uint64 ns? Need to determine if these timers
+       * are 16 or 32 bit...
+       */
 
-    case TCIOC_TICK_SETTIMEOUT:
-      {
-        /* Set a new timeout value (and reset the timer) */
+      case TCIOC_TICK_SETTIMEOUT:
+        {
+          /* Set a new timeout value (and reset the timer) */
 
-        ret = TIMER_TICK_SETTIMEOUT(lower, (uint32_t)arg);
-      }
-      break;
+          ret = TIMER_TICK_SETTIMEOUT(lower, (uint32_t)arg);
+        }
+        break;
 
-    /* cmd:         TCIOC_NOTIFICATION
-     * Description: Notify application via a signal when the timer expires.
-     * Argument:    signal information
-     */
+      /* cmd:         TCIOC_NOTIFICATION
+       * Description: Notify application via a signal when the timer expires.
+       * Argument:    signal information
+       */
 
-    case TCIOC_NOTIFICATION:
-      {
-        FAR struct timer_notify_s *notify =
-          (FAR struct timer_notify_s *)((uintptr_t)arg);
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
+      case TCIOC_NOTIFICATION:
+        {
+          FAR struct timer_notify_s *notify =
+            (FAR struct timer_notify_s *)((uintptr_t)arg);
 
-        if (notify != NULL)
-          {
-            memcpy(&upper->notify, notify, sizeof(*notify));
-            ret = timer_setcallback((FAR void *)upper, timer_notifier,
-                                    (FAR void *)upper);
-          }
-        else
-          {
-            ret = -EINVAL;
-          }
-      }
-      break;
+          if (notify != NULL)
+            {
+              memcpy(&upper->notify, notify, sizeof(*notify));
+              ret = timer_setcallback((FAR void *)upper, timer_notifier,
+                                      (FAR void *)upper);
+            }
+          else
+            {
+              ret = -EINVAL;
+            }
+        }
+        break;
+#endif
 
-    /* cmd:         TCIOC_MAXTIMEOUT
-     * Description: Get the maximum supported timeout value
-     * Argument:    A 32-bit timeout value in microseconds.
-     */
+      /* cmd:         TCIOC_MAXTIMEOUT
+       * Description: Get the maximum supported timeout value
+       * Argument:    A 32-bit timeout value in microseconds.
+       */
 
-    case TCIOC_MAXTIMEOUT:
-      {
-        /*  Get the maximum supported timeout value */
+      case TCIOC_MAXTIMEOUT:
+        {
+          /*  Get the maximum supported timeout value */
 
-        ret = TIMER_MAXTIMEOUT(lower, (FAR uint32_t *)arg);
-      }
-      break;
+          ret = TIMER_MAXTIMEOUT(lower, (FAR uint32_t *)arg);
+        }
+        break;
 
-    /* cmd:         TCIOC_TICK_MAXTIMEOUT
-     * Description: Get the maximum supported timeout value
-     * Argument:    A 32-bit timeout value in ticks.
-     */
+      /* cmd:         TCIOC_TICK_MAXTIMEOUT
+       * Description: Get the maximum supported timeout value
+       * Argument:    A 32-bit timeout value in ticks.
+       */
 
-    case TCIOC_TICK_MAXTIMEOUT:
-      {
-        /*  Get the maximum supported timeout value */
+      case TCIOC_TICK_MAXTIMEOUT:
+        {
+          /*  Get the maximum supported timeout value */
 
-        ret = TIMER_TICK_MAXTIMEOUT(lower, (FAR uint32_t *)arg);
-      }
-      break;
+          ret = TIMER_TICK_MAXTIMEOUT(lower, (FAR uint32_t *)arg);
+        }
+        break;
 
-    /* Any unrecognized IOCTL commands might be platform-specific ioctl
-     * commands
-     */
+      /* Any unrecognized IOCTL commands might be platform-specific ioctl
+       * commands
+       */
 
-    default:
-      {
-        tmrinfo("Forwarding unrecognized cmd: %d arg: %ld\n", cmd, arg);
+      default:
+        {
+          tmrinfo("Forwarding unrecognized cmd: %d arg: %ld\n", cmd, arg);
 
-        /* An ioctl commands that are not recognized by the "upper-half"
-         * driver are forwarded to the lower half driver through this
-         * method.
-         */
+          /* An ioctl commands that are not recognized by the "upper-half"
+           * driver are forwarded to the lower half driver through this
+           * method.
+           */
 
-        ret = TIMER_IOCTL(lower, cmd, arg);
-      }
-      break;
+          ret = TIMER_IOCTL(lower, cmd, arg);
+        }
+        break;
     }
 
   nxmutex_unlock(&upper->lock);
@@ -451,7 +466,7 @@ static int timer_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
  ****************************************************************************/
 
 static int timer_poll(FAR struct file *filep,
-                      FAR struct pollfd *fds, bool setup)
+                      FAR struct pollfd_s *fds, bool setup)
 {
   FAR struct inode             *inode = filep->f_inode;
   FAR struct timer_upperhalf_s *upper = inode->i_private;
@@ -460,7 +475,7 @@ static int timer_poll(FAR struct file *filep,
 
   DEBUGASSERT(upper != NULL && fds != NULL);
 
-  flags = enter_critical_section();
+  flags = spin_lock_irqsave(&upper->spinlock);
 
   if (setup)
     {
@@ -478,7 +493,7 @@ static int timer_poll(FAR struct file *filep,
     }
 
 errout:
-  leave_critical_section(flags);
+  spin_unlock_irqrestore(&upper->spinlock, flags);
 
   return ret;
 }
@@ -538,6 +553,7 @@ FAR void *timer_register(FAR const char *path,
 
   upper->lower = lower;
   nxmutex_init(&upper->lock);
+  spin_lock_init(&upper->spinlock);
 
   /* Copy the registration path */
 
@@ -550,7 +566,7 @@ FAR void *timer_register(FAR const char *path,
 
   /* Register the timer device */
 
-  ret = register_driver(path, &g_timerops, 0666, upper);
+  ret = register_driver(path, &g_timerops, 0600, upper);
   if (ret < 0)
     {
       tmrerr("ERROR: register_driver failed: %d\n", ret);

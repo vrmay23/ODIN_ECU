@@ -31,7 +31,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <assert.h>
 
 #include <nuttx/semaphore.h>
@@ -43,6 +43,7 @@
 #include "devif/devif.h"
 #include "arp/arp.h"
 #include "icmpv6/icmpv6.h"
+#include "inet/inet.h"
 #include "socket/socket.h"
 #include "utils/utils.h"
 #include "udp/udp.h"
@@ -202,6 +203,7 @@ static uint32_t sendto_eventhandler(FAR struct net_driver_s *dev,
             {
               int ret = devif_send(dev, pstate->st_buffer, pstate->st_buflen,
                                    udpip_hdrsize(pstate->st_conn));
+
               if (ret <= 0)
                 {
                   pstate->st_sndlen = ret;
@@ -216,9 +218,9 @@ static uint32_t sendto_eventhandler(FAR struct net_driver_s *dev,
                   goto end_wait;
                 }
 
-                iob_update_pktlen(dev->d_iob, udpip_hdrsize(pstate->st_conn),
-                                  false);
-                dev->d_sndlen = 0;
+              iob_update_pktlen(dev->d_iob, udpip_hdrsize(pstate->st_conn),
+                                false);
+              dev->d_sndlen = 0;
             }
 
           dev->d_len = dev->d_iob->io_pktlen;
@@ -311,6 +313,8 @@ ssize_t psock_udp_sendto(FAR struct socket *psock, FAR const void *buf,
        * already connected.
        */
 
+      nwarn("WARNING: Socket already connected, destination"
+            " address ignored\n");
       return -EISCONN;
     }
 
@@ -324,12 +328,14 @@ ssize_t psock_udp_sendto(FAR struct socket *psock, FAR const void *buf,
        * address is set.
        */
 
+      nwarn("WARNING: Destination address required for"
+            " unconnected socket\n");
       return -EDESTADDRREQ;
     }
 
 #if defined(CONFIG_NET_ARP_SEND) || defined(CONFIG_NET_ICMPv6_NEIGHBOR)
 #ifdef CONFIG_NET_ARP_SEND
-  /* Assure the the IPv4 destination address maps to a valid MAC address in
+  /* Assure the IPv4 destination address maps to a valid MAC address in
    * the ARP table.
    */
 
@@ -359,14 +365,19 @@ ssize_t psock_udp_sendto(FAR struct socket *psock, FAR const void *buf,
           destipaddr = into->sin_addr.s_addr;
         }
 
-      /* Make sure that the IP address mapping is in the ARP table */
+      /* Make sure that the IP address mapping is in the ARP table.
+       * 0.0.0.0 goes to the loopback device, which needs none.
+       */
 
-      ret = arp_send(destipaddr);
+      if (!net_ipv4addr_cmp(destipaddr, INADDR_ANY))
+        {
+          ret = arp_send(destipaddr);
+        }
     }
 #endif /* CONFIG_NET_ARP_SEND */
 
 #ifdef CONFIG_NET_ICMPv6_NEIGHBOR
-  /* Assure the the IPv6 destination address maps to a valid MAC address in
+  /* Assure the IPv6 destination address maps to a valid MAC address in
    * the neighbor table.
    */
 
@@ -396,9 +407,14 @@ ssize_t psock_udp_sendto(FAR struct socket *psock, FAR const void *buf,
           destipaddr = into->sin6_addr.s6_addr16;
         }
 
-      /* Make sure that the IP address mapping is in the Neighbor Table */
+      /* Make sure that the IP address mapping is in the Neighbor Table.
+       * :: goes to the loopback device, which needs none.
+       */
 
-      ret = icmpv6_neighbor(NULL, destipaddr);
+      if (!net_ipv6addr_cmp(destipaddr, g_ipv6_unspecaddr))
+        {
+          ret = icmpv6_neighbor(NULL, destipaddr);
+        }
     }
 #endif /* CONFIG_NET_ICMPv6_NEIGHBOR */
 

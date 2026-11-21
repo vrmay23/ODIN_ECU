@@ -29,13 +29,14 @@
 #include <nuttx/kmalloc.h>
 #include <nuttx/net/net.h>
 #include <nuttx/fs/fs.h>
+#include <nuttx/fs/uio.h>
 #include <nuttx/mm/mm.h>
 
 #include <sys/socket.h>
 #include <assert.h>
 #include <fcntl.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include "inode/inode.h"
 #include "fs_heap.h"
@@ -52,7 +53,7 @@ static ssize_t sock_file_write(FAR struct file *filep,
                                FAR const char *buffer, size_t buflen);
 static int sock_file_ioctl(FAR struct file *filep, int cmd,
                            unsigned long arg);
-static int sock_file_poll(FAR struct file *filep, struct pollfd *fds,
+static int sock_file_poll(FAR struct file *filep, struct pollfd_s *fds,
                           bool setup);
 static int sock_file_truncate(FAR struct file *filep, off_t length);
 
@@ -129,7 +130,11 @@ static ssize_t sock_file_read(FAR struct file *filep, FAR char *buffer,
 static ssize_t sock_file_write(FAR struct file *filep,
                                FAR const char *buffer, size_t buflen)
 {
-  return psock_send(filep->f_priv, buffer, buflen, 0);
+  ssize_t ret;
+
+  ret = psock_send(filep->f_priv, buffer, buflen, 0);
+  psock_sigpipe(filep->f_priv, ret, 0);
+  return ret;
 }
 
 static int sock_file_ioctl(FAR struct file *filep, int cmd,
@@ -138,7 +143,7 @@ static int sock_file_ioctl(FAR struct file *filep, int cmd,
   return psock_ioctl(filep->f_priv, cmd, arg);
 }
 
-static int sock_file_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int sock_file_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                           bool setup)
 {
   return psock_poll(filep->f_priv, fds, setup);

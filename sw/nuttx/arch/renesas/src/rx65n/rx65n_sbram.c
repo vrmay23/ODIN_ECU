@@ -34,6 +34,7 @@
 #include <sys/types.h>
 
 #include <stdio.h>
+#include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
 #include <poll.h>
@@ -111,7 +112,7 @@ static ssize_t rx65n_sbram_read(struct file *filep, char *buffer,
 static ssize_t rx65n_sbram_write(struct file *filep, const char *buffer,
                                  size_t len);
 static int rx65n_sbram_ioctl(struct file *filep, int cmd, unsigned long arg);
-static int     rx65n_sbram_poll(struct file *filep, struct pollfd *fds,
+static int     rx65n_sbram_poll(struct file *filep, struct pollfd_s *fds,
                                 bool setup);
 #ifndef CONFIG_DISABLE_PSEUDOFS_OPERATIONS
 static int     rx65n_sbram_unlink(struct inode *inode);
@@ -170,7 +171,8 @@ static void rx65n_sbram_dump(struct sbramfh_s *bbf, char *op)
   _info("  fileno:%d\n", (int) bbf->fileno);
   _info("  dirty:%d\n", (int) bbf->dirty);
   _info("  length:%d\n", (int) bbf->len);
-  _info("  time:%ld:%ld\n", bbf->lastwrite.tv_sec, bbf->lastwrite.tv_nsec);
+  _info("  time:%jd:%ld\n", (intmax_t)bbf->lastwrite.tv_sec,
+        bbf->lastwrite.tv_nsec);
   _info("  data: 0x%2x 0x%2x 0x%2x 0x%2x 0x%2x\n",
   bbf->data[0], bbf->data[1], bbf->data[2], bbf->data[3], bbf->data[4]);
 }
@@ -310,24 +312,24 @@ static off_t rx65n_sbram_seek(struct file *filep, off_t offset,
 
   switch (whence)
     {
-    case SEEK_CUR:
-      newpos = filep->f_pos + offset;
-      break;
+      case SEEK_CUR:
+        newpos = filep->f_pos + offset;
+        break;
 
-    case SEEK_SET:
-      newpos = offset;
-      break;
+      case SEEK_SET:
+        newpos = offset;
+        break;
 
-    case SEEK_END:
-      newpos = bbr->bbf->len + offset;
-      break;
+      case SEEK_END:
+        newpos = bbr->bbf->len + offset;
+        break;
 
-    default:
+      default:
 
-      /* Return EINVAL if the whence argument is invalid */
+        /* Return EINVAL if the whence argument is invalid */
 
-      nxmutex_unlock(&bbr->lock);
-      return -EINVAL;
+        nxmutex_unlock(&bbr->lock);
+        return -EINVAL;
     }
 
   /* Opengroup.org:
@@ -444,7 +446,7 @@ static ssize_t rx65n_sbram_write(struct file *filep, const char *buffer,
  * Name: rx65n_sbram_poll
  ****************************************************************************/
 
-static int rx65n_sbram_poll(struct file *filep, struct pollfd *fds,
+static int rx65n_sbram_poll(struct file *filep, struct pollfd_s *fds,
                             bool setup)
 {
   if (setup)
@@ -660,7 +662,7 @@ int rx65n_sbraminitialize(char *devpath, int *sizes)
   for (i = 0; i < fcnt && ret >= OK; i++)
     {
       snprintf(devname, sizeof(devname), "%s%d", devpath, i);
-      ret = register_driver(devname, &g_rx65n_sbram_fops, 0666, &g_sbram[i]);
+      ret = register_driver(devname, &g_rx65n_sbram_fops, 0660, &g_sbram[i]);
     }
 
   /* Disallow Access */

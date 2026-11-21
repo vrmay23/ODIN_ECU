@@ -73,7 +73,8 @@ enum nx_initstate_e
   OSINIT_OSREADY   = 5,  /* The OS is fully initialized and multi-tasking is
                           * active. */
   OSINIT_IDLELOOP  = 6,  /* The OS enter idle loop. */
-  OSINIT_PANIC     = 7   /* Fatal error happened. */
+  OSINIT_RESET     = 7,  /* The OS is in resetting process. */
+  OSINIT_PANIC     = 8   /* Fatal error happened. */
 };
 
 /****************************************************************************
@@ -81,11 +82,8 @@ enum nx_initstate_e
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /* This is the current initialization state.  The level of initialization
@@ -93,7 +91,7 @@ extern "C"
  * hardware resources may not yet be available to the OS-internal logic.
  */
 
-EXTERN volatile uint8_t g_nx_initstate;  /* See enum nx_initstate_e */
+extern volatile enum nx_initstate_e g_nx_initstate;  /* See enum nx_initstate_e */
 
 /****************************************************************************
  * Public Function Prototypes
@@ -105,7 +103,6 @@ EXTERN volatile uint8_t g_nx_initstate;  /* See enum nx_initstate_e */
 
 void nx_start(void);
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

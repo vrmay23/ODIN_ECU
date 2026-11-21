@@ -26,10 +26,11 @@
 
 #include <nuttx/config.h>
 
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <stdio.h>
 
 #include <nuttx/kmalloc.h>
+#include <nuttx/mutex.h>
 
 #include "mipi_dsi.h"
 
@@ -133,6 +134,7 @@ static int dsi_dev_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case MIPIDSI_GETDEVLANES:
         {
           FAR uint16_t *planes = (FAR uint16_t *)((uintptr_t)arg);
+
           DEBUGASSERT(planes != NULL);
 
           *planes = priv->dsi_dev->lanes;
@@ -141,6 +143,7 @@ static int dsi_dev_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case MIPIDSI_GETDEVFMT:
         {
           FAR uint32_t *fmt = (FAR uint32_t *)((uintptr_t)arg);
+
           DEBUGASSERT(fmt != NULL);
 
           *fmt = priv->dsi_dev->format;
@@ -149,6 +152,7 @@ static int dsi_dev_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case MIPIDSI_GETDEVMODE:
         {
           FAR uint32_t *mode = (FAR uint32_t *)((uintptr_t)arg);
+
           DEBUGASSERT(mode != NULL);
 
           *mode = priv->dsi_dev->mode_flags;
@@ -157,6 +161,7 @@ static int dsi_dev_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case MIPIDSI_GETDEVHSRATE:
         {
           FAR uint32_t *hsrate = (FAR uint32_t *)((uintptr_t)arg);
+
           DEBUGASSERT(hsrate != NULL);
 
           *hsrate = priv->dsi_dev->hs_rate;
@@ -165,6 +170,7 @@ static int dsi_dev_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case MIPIDSI_GETDEVLPRATE:
         {
           FAR uint32_t *lprate = (FAR uint32_t *)((uintptr_t)arg);
+
           DEBUGASSERT(lprate != NULL);
 
           *lprate = priv->dsi_dev->lp_rate;
@@ -196,7 +202,7 @@ static int dsi_dev_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
  *   device - An instance of the struct mipi_dsi_device
  *
  * Returned Value:
- *   OK if the driver was successfully register; A negated errno value is
+ *   OK if the driver was successfully registered; A negated errno value is
  *   returned on any failure.
  *
  ****************************************************************************/
@@ -224,7 +230,7 @@ int mipi_dsi_device_driver_register(FAR struct mipi_dsi_device *device)
   snprintf(devpath, sizeof(devpath), MIPI_DSI_DEVNAME_FMT, host->bus,
            device->channel, device->name);
 
-  ret = register_driver(devpath, &g_dsi_dev_fops, 0666, priv);
+  ret = register_driver(devpath, &g_dsi_dev_fops, 0600, priv);
   if (ret < 0)
     {
       nxmutex_destroy(&priv->lock);

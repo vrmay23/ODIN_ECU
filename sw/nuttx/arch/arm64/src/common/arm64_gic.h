@@ -248,10 +248,6 @@
 #define GICD_ICFGR_MASK             BIT_MASK(2)
 #define GICD_ICFGR_TYPE             BIT(1)
 
-/* BIT(0) reserved for IRQ_ZERO_LATENCY */
-#define IRQ_TYPE_LEVEL              BIT(1)
-#define IRQ_TYPE_EDGE               BIT(2)
-
 #define GIC_SPI_INT_BASE            32
 #define GIC_SPI_MAX_INTID           1019
 #define GIC_IS_SPI(intid)   (((intid) >= GIC_SPI_INT_BASE) && \
@@ -260,10 +256,6 @@
 /* GITCD_IROUTER */
 #define GIC_DIST_IROUTER            0x6000
 #define IROUTER(base, n)    (base + GIC_DIST_IROUTER + (n) * 8)
-
-/* BIT(0) reserved for IRQ_ZERO_LATENCY */
-#define IRQ_TYPE_LEVEL              BIT(1)
-#define IRQ_TYPE_EDGE               BIT(2)
 
 #define IRQ_DEFAULT_PRIORITY        0xa0
 
@@ -284,6 +276,16 @@
 #define GIC_IRQ_SGI14               14
 #define GIC_IRQ_SGI15               15
 
+/* Private Peripheral Interrupts (PPI) */
+
+#define GIC_IRQ_VM                  25 /* Virtual Maintenance (VM) PPI(6) */
+#define GIC_IRQ_HTM                 26 /* Hypervisor Timer (HTM) PPI(5) */
+#define GIC_IRQ_VTM                 27 /* Virtual Timer (VTM) PPI(4) */
+#define GIC_IRQ_FIQ                 28 /* Fast Interrupt (nFIQ) PPI(0) */
+#define GIC_IRQ_STM                 29 /* Secure Phys. Timer (STM) PPI(1) */
+#define GIC_IRQ_PTM                 30 /* Non-secure Timer (PTM) PPI(2) */
+#define GIC_IRQ_IRQ                 31 /* Interrupt Request (nIRQ) PPI(3) */
+
 #ifdef CONFIG_ARCH_TRUSTZONE_SECURE
 #  define GIC_SMP_SCHED             GIC_IRQ_SGI9
 #  define GIC_SMP_CPUSTART          GIC_IRQ_SGI10
@@ -300,9 +302,6 @@
 
 bool arm64_gic_irq_is_enabled(unsigned int intid);
 int  arm64_gic_initialize(void);
-void arm64_gic_irq_set_priority(unsigned int intid, unsigned int prio,
-                                uint32_t flags);
-int arm64_gic_irq_trigger(unsigned int intid, uint32_t flags);
 
 /****************************************************************************
  * Name: arm64_decodeirq
@@ -323,7 +322,6 @@ uint64_t * arm64_decodeirq(uint64_t *regs);
 
 void arm64_gic_raise_sgi(unsigned int sgi_id, uint16_t target_list);
 
-int arm64_gicv_irq_trigger(int irq, bool edge);
 #ifdef CONFIG_ARM64_GICV2M
 int arm64_gic_v2m_initialize(void);
 #endif

@@ -27,7 +27,7 @@
 #include <nuttx/config.h>
 
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 #include <string.h>
 #include <stdlib.h>
@@ -150,7 +150,7 @@ static int nxscope_chinfo_send(FAR struct nxscope_s *s, uint8_t ch)
   namelen = strnlen(s->chinfo[ch].name, CHAN_NAMELEN_MAX);
   memcpy(&data[tmp], s->chinfo[ch].name, namelen);
 
-  /* Treminate name wit a null-character */
+  /* Terminate name with a null character */
 
   txlen = tmp  + namelen + 1;
   data[txlen - 1] = '\0';
@@ -472,9 +472,11 @@ static void nxscope_stream_reset(FAR struct nxscope_s *s)
 
   s->stream_i = s->proto_stream->hdrlen + 1;
 
-  /* Reset flags */
+  /* Reset flags, keep an overflow from a frame that waited for retry */
 
-  s->streambuf[s->proto_stream->hdrlen] = 0;
+  s->streambuf[s->proto_stream->hdrlen] =
+    s->stream_ovf ? NXSCOPE_STREAM_FLAGS_OVERFLOW : 0;
+  s->stream_ovf = false;
 }
 
 /****************************************************************************

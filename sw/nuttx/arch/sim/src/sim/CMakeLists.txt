@@ -34,6 +34,7 @@ if(CONFIG_COVERAGE_TOOLCHAIN)
 endif()
 
 list(APPEND HOST_DEFINITIONS -D__SIM__)
+list(APPEND HOST_DEFINITIONS -D_FILE_OFFSET_BITS=64 -D_TIME_BITS=64)
 
 # common guest sources
 
@@ -50,17 +51,19 @@ list(
   sim_releasestack.c
   sim_stackframe.c
   sim_exit.c
-  sim_schedulesigaction.c
   sim_switchcontext.c
-  sim_heap.c
+  sim_ummheap.c
   sim_uart.c
   sim_copyfullstate.c
-  sim_sigdeliver.c
   sim_registerdump.c
   sim_saveusercontext.c
   sim_tcbinfo.c
   sim_sectionheap.c
   sim_checkhostfstypes.c)
+
+if(CONFIG_ENABLE_ALL_SIGNALS)
+  list(APPEND SRCS sim_schedulesigaction.c sim_sigdeliver.c)
+endif()
 
 if(CONFIG_HOST_X86_64)
   if(CONFIG_SIM_M32)
@@ -80,7 +83,7 @@ if(CONFIG_SCHED_BACKTRACE)
   list(APPEND SRCS sim_backtrace.c)
 endif()
 
-if(CONFIG_ARCH_HAVE_FORK)
+if(CONFIG_ARCH_HAVE_VFORK OR CONFIG_ARCH_HAVE_FORK)
   list(APPEND SRCS sim_fork.c)
 endif()
 
@@ -119,10 +122,6 @@ if(CONFIG_LIBM_TOOLCHAIN)
   list(APPEND STDLIBS m)
 endif()
 
-if(CONFIG_RPMSG_VIRTIO_LITE)
-  list(APPEND SRCS sim_rpmsg_virtio.c)
-endif()
-
 if(CONFIG_RPMSG_PORT_UART)
   list(APPEND SRCS sim_rpmsg_port_uart.c)
 endif()
@@ -135,7 +134,9 @@ if(CONFIG_SIM_SOUND_ALSA)
   list(APPEND SRCS posix/sim_alsa.c)
   list(APPEND SRCS sim_offload.c)
   list(APPEND STDLIBS asound)
-  list(APPEND STDLIBS mad)
+  target_include_directories(
+    arch PRIVATE ${NUTTX_APPS_DIR}/audioutils/lame/lame/include
+                 ${NUTTX_APPS_DIR}/audioutils/libmad/libmad)
 endif()
 
 # host sources ###############################################################
@@ -149,13 +150,18 @@ list(
   sim_hosttime.c
   sim_hostuart.c)
 
-# Note: sim_macho_init.c is picky about the place in the object list for
-# linking. Namely, its constructor should be the first one in the executable.
-# For now, we are just assuming no other files in HOSTSRCS provide constructors.
-if(CONFIG_HOST_MACOS)
-  if(CONFIG_HAVE_CXXINITIALIZE)
-    list(APPEND HOSTSRCS sim_macho_init.c)
-  endif()
+if(CONFIG_HOST_MACOS AND CONFIG_HAVE_CXXINITIALIZE)
+  # Keep classic __mod_init_func format so post-link lief patching works
+  target_link_options(nuttx PRIVATE -Wl,-ld_classic,-no_fixup_chains)
+  add_custom_target(
+    sim_patch_macho_initsection ALL
+    COMMAND
+      ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/../patch_macho_initsection.py
+      $<TARGET_FILE:nuttx>
+    DEPENDS nuttx
+    COMMENT "Patching Mach-O init section type flags")
+  add_dependencies(nuttx_post sim_patch_macho_initsection)
 endif()
 
 if(CONFIG_SIM_CAMERA_V4L2)
@@ -174,10 +180,6 @@ if(CONFIG_SIM_VIDEO_ENCODER)
   list(APPEND SRCS sim_x264encoder.c)
 endif()
 
-if(CONFIG_SPINLOCK)
-  list(APPEND HOSTSRCS sim_testset.c)
-endif()
-
 if(CONFIG_SMP)
   list(APPEND SRCS sim_smpsignal.c sim_cpuidlestack.c)
 endif()
@@ -189,10 +191,20 @@ endif()
 if(CONFIG_SIM_X11FB)
   list(APPEND HOSTSRCS sim_x11framebuffer.c)
   if(APPLE)
-    find_package(X11 REQUIRED)
+    find_package(X11)
+
     if(X11_FOUND)
       target_include_directories(nuttx PRIVATE ${X11_INCLUDE_DIR})
       target_link_libraries(nuttx PRIVATE ${X11_LIBRARIES})
+    else()
+      foreach(x11_prefix /opt/X11 /usr/X11)
+        if(EXISTS ${x11_prefix}/include/X11/Xlib.h)
+          target_include_directories(nuttx PRIVATE ${x11_prefix}/include)
+          target_link_directories(nuttx PRIVATE ${x11_prefix}/lib)
+          target_link_libraries(nuttx PRIVATE X11 Xext)
+          break()
+        endif()
+      endforeach()
     endif()
   else()
     list(APPEND STDLIBS X11 Xext)
@@ -200,6 +212,9 @@ if(CONFIG_SIM_X11FB)
 
   if(CONFIG_SIM_TOUCHSCREEN)
     list(APPEND SRCS sim_touchscreen.c)
+    list(APPEND HOSTSRCS sim_x11eventloop.c)
+  elseif(CONFIG_SIM_MOUSE)
+    list(APPEND SRCS sim_mouse.c)
     list(APPEND HOSTSRCS sim_x11eventloop.c)
   elseif(CONFIG_SIM_AJOYSTICK)
     list(APPEND SRCS sim_ajoystick.c)
@@ -211,6 +226,11 @@ if(CONFIG_SIM_X11FB)
   if(CONFIG_SIM_KEYBOARD)
     list(APPEND SRCS sim_keyboard.c)
   endif()
+endif()
+
+if(NOT ${CONFIG_SIM_WIFIDEV_NUMBER} EQUAL 0)
+  add_compile_options(-DTOPDIR=$(TOPDIR))
+  list(APPEND SRCS sim_wifihost.c)
 endif()
 
 if(CONFIG_SIM_NETDEV_TAP)
@@ -284,9 +304,11 @@ endif()
 list(APPEND HOSTSRCS sim_hostfs.c)
 list(APPEND HOST_DEFINITIONS CONFIG_NAME_MAX=${CONFIG_NAME_MAX})
 
+list(APPEND HOSTSRCS sim_errno.c)
+
 configure_file(${NUTTX_DIR}/include/nuttx/fs/hostfs.h
                ${CMAKE_CURRENT_BINARY_DIR}/hostfs.h COPYONLY)
-configure_file(${CMAKE_BINARY_DIR}/include/nuttx/config.h
+configure_file(${NUTTX_BINARY_DIR}/include/nuttx/config.h
                ${CMAKE_CURRENT_BINARY_DIR}/config.h COPYONLY)
 target_include_directories(nuttx PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 

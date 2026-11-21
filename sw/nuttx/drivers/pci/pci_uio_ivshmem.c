@@ -26,7 +26,7 @@
 
 #include <nuttx/config.h>
 
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -34,6 +34,7 @@
 #include <stdlib.h>
 
 #include <nuttx/fs/fs.h>
+#include <nuttx/kmalloc.h>
 #include <nuttx/mm/map.h>
 #include <nuttx/pci/pci_ivshmem.h>
 #include <nuttx/semaphore.h>
@@ -69,7 +70,7 @@ struct uio_ivshmem_read_s
 struct uio_ivshmem_poll_s
 {
   struct uio_ivshmem_notify_s  notify;
-  FAR struct pollfd           *fds;
+  FAR struct pollfd_s         *fds;
   FAR void                   **ppriv;
 };
 
@@ -100,7 +101,7 @@ static int uio_ivshmem_unmap(FAR struct task_group_s *group,
                              FAR void *start, size_t length);
 static int uio_ivshmem_mmap(FAR struct file *filep,
                             FAR struct mm_map_entry_s *map);
-static int uio_ivshmem_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int uio_ivshmem_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                             bool setup);
 
 static int uio_ivshmem_probe(FAR struct ivshmem_device_s *dev);
@@ -379,7 +380,7 @@ void uio_ivshmem_notify_poll(FAR struct uio_ivshmem_notify_s *notify,
  * Name: uio_ivshmem_poll
  ****************************************************************************/
 
-static int uio_ivshmem_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int uio_ivshmem_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                             bool setup)
 {
   FAR struct uio_ivshmem_poll_s *poll;
@@ -483,7 +484,7 @@ static int uio_ivshmem_probe(FAR struct ivshmem_device_s *dev)
   ivshmem_control_irq(dev, true);
 
   snprintf(udev->name, sizeof(udev->name), "/dev/uio%d", udev->drv.id);
-  ret = register_driver(udev->name, &g_uio_ivshmem_fops, 0666, udev);
+  ret = register_driver(udev->name, &g_uio_ivshmem_fops, 0600, udev);
   if (ret < 0)
     {
       pcierr("ERROR: Ivshmem register_driver failed, ret=%d\n", ret);

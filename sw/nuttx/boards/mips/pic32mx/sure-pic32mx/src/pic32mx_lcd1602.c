@@ -68,7 +68,7 @@
 #include <poll.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/ascii.h>
@@ -157,7 +157,7 @@ static void lcd_action(enum slcdcode_e code, uint8_t count);
 static ssize_t lcd_read(struct file *, char *, size_t);
 static ssize_t lcd_write(struct file *, const char *, size_t);
 static int lcd_ioctl(struct file *filep, int cmd, unsigned long arg);
-static int lcd_poll(struct file *filep, struct pollfd *fds,
+static int lcd_poll(struct file *filep, struct pollfd_s *fds,
                     bool setup);
 
 /****************************************************************************
@@ -537,22 +537,22 @@ static void lcd_action(enum slcdcode_e code, uint8_t count)
               break;
             }
 
-           /* Otherwise, BACKDEL is like moving the cursor back N characters
-            * then doing a forward deletion.
-            * Decrement the cursor position and fall through.
-            */
+          /* Otherwise, BACKDEL is like moving the cursor back N characters
+           * then doing a forward deletion.
+           * Decrement the cursor position and fall through.
+           */
 
-           tmp = (int)g_lcd1602.curcol - count;
-           if (tmp < 0)
-             {
-               tmp   = 0;
-               count = g_lcd1602.curcol;
-             }
+          tmp = (int)g_lcd1602.curcol - count;
+          if (tmp < 0)
+            {
+              tmp   = 0;
+              count = g_lcd1602.curcol;
+            }
 
-           /* Save the updated cursor positions */
+          /* Save the updated cursor positions */
 
-           g_lcd1602.curcol = tmp;
-         }
+          g_lcd1602.curcol = tmp;
+        }
 
       case SLCDCODE_FWDDEL:          /* DELete (forward delete) N characters moving text */
         if (count > 0)
@@ -576,6 +576,7 @@ static void lcd_action(enum slcdcode_e code, uint8_t count)
             for (i = g_lcd1602.curcol + nmove; i < LCD_NCOLUMNS - 1; i++)
               {
                 uint8_t ch = lcd_readch(g_lcd1602.currow, i);
+
                 lcd_writech(ch, g_lcd1602.currow, i - nmove);
               }
 
@@ -930,6 +931,7 @@ static int lcd_ioctl(struct file *filep, int cmd, unsigned long arg)
       case SLCDIOC_GETBRIGHTNESS:
         {
           int *brightness = (int *)((uintptr_t)arg);
+
           if (!brightness)
             {
               return -EINVAL;
@@ -972,7 +974,7 @@ static int lcd_ioctl(struct file *filep, int cmd, unsigned long arg)
  * Name: lcd_poll
  ****************************************************************************/
 
-static int lcd_poll(struct file *filep, struct pollfd *fds,
+static int lcd_poll(struct file *filep, struct pollfd_s *fds,
                     bool setup)
 {
   if (setup)
@@ -1076,7 +1078,7 @@ int up_lcd1602_initialize(void)
 
       /* Register the LCD device driver */
 
-      ret = register_driver("/dev/lcd1602", &g_lcdops, 0644, &g_lcd1602);
+      ret = register_driver("/dev/lcd1602", &g_lcdops, 0640, &g_lcd1602);
       g_lcd1602.initialized = true;
     }
 

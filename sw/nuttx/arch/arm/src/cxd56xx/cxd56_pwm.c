@@ -27,13 +27,14 @@
 #include <nuttx/config.h>
 #include <nuttx/timers/pwm.h>
 
+#include <sys/param.h>
 #include <sys/types.h>
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <errno.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include "chip.h"
 #include "arm_internal.h"
@@ -64,10 +65,6 @@
 
 #define PWM_PARAM_OFFPERIOD_SHIFT   (16)
 #define PWM_PHASE_PRESCALE_SHIFT    (16)
-
-#ifndef itemsof
-#  define itemsof(array) (sizeof(array)/sizeof(array[0]))
-#endif
 
 /****************************************************************************
  * Private Types
@@ -187,11 +184,11 @@ static int pwm_pin_config(uint32_t channel)
 
   if ((channel == CXD56_PWM_CH0) || (channel == CXD56_PWM_CH1))
     {
-      ret = cxd56_pin_configs(pingroupa, itemsof(pingroupa));
+      ret = cxd56_pin_configs(pingroupa, nitems(pingroupa));
     }
   else
     {
-      ret = cxd56_pin_configs(pingroupb, itemsof(pingroupb));
+      ret = cxd56_pin_configs(pingroupb, nitems(pingroupb));
     }
 
   return ret;
@@ -394,13 +391,13 @@ static int pwm_start(struct pwm_lowerhalf_s *dev,
   uint32_t phase;
   int ret;
 
-  if (info->duty <= 0)
+  if (info->channels[0].duty <= 0)
     {
       /* Output low level if duty cycle is almost 0% */
 
       PWM_REG(priv->ch)->EN = 0x0;
     }
-  else if (info->duty >= 65536)
+  else if (info->channels[0].duty >= 65536)
     {
       /* Output high level if duty cycle is almost 100% */
 
@@ -409,7 +406,8 @@ static int pwm_start(struct pwm_lowerhalf_s *dev,
     }
   else
     {
-      ret = convert_freq2period(info->frequency, info->duty, &param, &phase);
+      ret = convert_freq2period(info->frequency, info->channels[0].duty,
+                                &param, &phase);
       if (ret < 0)
         {
           return -EINVAL;

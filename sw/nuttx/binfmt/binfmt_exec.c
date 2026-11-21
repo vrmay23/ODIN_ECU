@@ -26,8 +26,10 @@
 
 #include <nuttx/config.h>
 
+#include <limits.h>
+#include <stdlib.h>
 #include <string.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 
 #include <nuttx/kmalloc.h>
@@ -41,6 +43,35 @@
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
+
+/****************************************************************************
+ * Name: exec_argsize
+ *
+ * Description:
+ *   Return the size of a list of strings: the bytes of the strings, with
+ *   their NUL terminators, and of the pointers to them.
+ *
+ ****************************************************************************/
+
+static size_t exec_argsize(FAR char * const *list1, FAR char * const *list2)
+{
+  FAR char * const *lists[2];
+  size_t size = 0;
+  int i;
+  int j;
+
+  lists[0] = list1;
+  lists[1] = list2;
+  for (i = 0; i < 2; i++)
+    {
+      for (j = 0; lists[i] != NULL && lists[i][j] != NULL; j++)
+        {
+          size += strlen(lists[i][j]) + 1 + sizeof(FAR char *);
+        }
+    }
+
+  return size;
+}
 
 /****************************************************************************
  * Name: exec_internal
@@ -81,12 +112,25 @@ static int exec_internal(FAR const char *filename,
                          FAR const posix_spawnattr_t *attr, bool spawn)
 {
   FAR struct binary_s *bin;
-  irqstate_t flags;
-  int pid;
-  int ret;
 #ifndef CONFIG_BINFMT_LOADABLE
   struct binary_s sbin;
+#endif
+  int pid;
+  int ret;
 
+  if (!nxsched_capable(PR_CAP_SPAWN))
+    {
+      return -EPERM;
+    }
+
+  /* The arguments and the environment may have at most ARG_MAX bytes */
+
+  if (exec_argsize(argv, envp != NULL ? envp : environ) > ARG_MAX)
+    {
+      return -E2BIG;
+    }
+
+#ifndef CONFIG_BINFMT_LOADABLE
   bin = &sbin;
   memset(bin, 0, sizeof(*bin));
 #else
@@ -133,14 +177,6 @@ static int exec_internal(FAR const char *filename,
 #endif
     }
 
-  /* Disable pre-emption so that the executed module does
-   * not return until we get a chance to connect the on_exit
-   * handler.
-   */
-
-  flags = enter_critical_section();
-  sched_lock();
-
   /* Then start the module */
 
   pid = exec_module(bin, filename, argv, envp, actions, attr, spawn);
@@ -152,27 +188,9 @@ static int exec_internal(FAR const char *filename,
       goto errout_with_lock;
     }
 
-#ifdef CONFIG_BINFMT_LOADABLE
-  /* Set up to unload the module (and free the binary_s structure)
-   * when the task exists.
-   */
-
-  ret = group_exitinfo(pid, bin);
-  if (ret < 0)
-    {
-      berr("ERROR: Failed to schedule unload '%s': %d\n", filename, ret);
-      goto errout_with_lock;
-    }
-
-#endif
-
-  sched_unlock();
-  leave_critical_section(flags);
   return pid;
 
 errout_with_lock:
-  sched_unlock();
-  leave_critical_section(flags);
   unload_module(bin);
 errout_with_bin:
 #ifdef CONFIG_BINFMT_LOADABLE

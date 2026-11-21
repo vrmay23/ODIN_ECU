@@ -41,7 +41,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 
 #include <nuttx/kmalloc.h>
@@ -90,6 +90,33 @@
  */
 
 #define MMCSD_SCR_DATADELAY     (100)      /* Wait up to 100MS to get SCR */
+#define MMCSD_SWITCH_DATADELAY  (100)      /* Wait up to 100MS for switch status */
+
+/* CMD6, SWITCH_FUNC.  The card answers with a sixty four byte status block
+ * describing what it did.  Bit 31 makes the command a switch rather than a
+ * query, the nibble per function group selects the function wanted, and
+ * the group's own value of fifteen leaves that group alone.  So: switch,
+ * everything unchanged except access mode, which becomes function one,
+ * high speed.
+ */
+
+#define MMCSD_SWITCH_BLOCKLEN   (64)
+#define MMCSD_SWITCH_HIGHSPEED  (0x80fffff1)
+
+/* The status block reports the function actually selected for each group,
+ * a nibble each, most significant byte first.  Access mode is group one,
+ * bits 379:376 of the block, which is the low nibble of byte sixteen.  A
+ * card that could not do what was asked reports fifteen there instead.
+ */
+
+#define MMCSD_SWITCH_STATUS_MODE     (16)
+#define MMCSD_SWITCH_MODE_HIGHSPEED  (1)
+
+/* CMD6 was introduced by version 1.10 of the physical layer specification.
+ * Earlier cards answer it as an illegal command, so they are not asked.
+ */
+
+#define MMCSD_SCR_SPEC_1_10          (1)
 #define MMCSD_BLOCK_RDATADELAY  (100)      /* Wait up to 100MS to get one data block */
 
 /* Wait timeout to write one data block */
@@ -160,11 +187,14 @@ static int     mmcsd_get_r1(FAR struct mmcsd_state_s *priv,
                             FAR uint32_t *r1);
 static int     mmcsd_verifystate(FAR struct mmcsd_state_s *priv,
                                  uint32_t status);
+#ifdef CONFIG_MMCSD_MMCSUPPORT
 static int     mmcsd_switch(FAR struct mmcsd_state_s *priv, uint32_t arg);
+#endif
 
 /* Transfer helpers *********************************************************/
 
 static bool    mmcsd_wrprotected(FAR struct mmcsd_state_s *priv);
+static size_t  mmcsd_blocklimit(FAR struct mmcsd_state_s *priv);
 static int     mmcsd_eventwait(FAR struct mmcsd_state_s *priv,
                                sdio_eventset_t failevents);
 static int     mmcsd_transferready(FAR struct mmcsd_state_s *priv);
@@ -249,6 +279,7 @@ static const struct block_operations g_bops =
 static FAR const char *g_partname[MMCSD_PART_COUNT] =
     {
       "",
+#ifdef CONFIG_MMCSD_MMCSUPPORT
       "boot0",
       "boot1",
       "rpmb",
@@ -256,6 +287,7 @@ static FAR const char *g_partname[MMCSD_PART_COUNT] =
       "gp2",
       "gp3",
       "gp4"
+#endif
     };
 
 /****************************************************************************
@@ -951,7 +983,7 @@ static void mmcsd_decode_csd(FAR struct mmcsd_state_s *priv, uint32_t csd[4])
   finfo("  FILE_FORMAT: %d ECC: %d (MMC) CRC: %d\n",
         decoded.fileformat, decoded.mmcecc, decoded.crc);
 
-  finfo("Capacity: %luKb, Block size: %db, nblocks: %d wrprotect: %d\n",
+  finfo("Capacity: %luKB, Block size: %dB, nblocks: %d wrprotect: %d\n",
         (unsigned long)MMCSD_CAPACITY(priv->part[0].nblocks,
                                       priv->blockshift),
         priv->blocksize, priv->part[0].nblocks, priv->wrprotect);
@@ -1020,9 +1052,9 @@ static void mmcsd_decode_cid(FAR struct mmcsd_state_s *priv, uint32_t cid[4])
   decoded.mdt    = (cid[3] >> 8) & 0xff;
   decoded.crc    = (cid[3] >> 1) & 0x7f;
 
-  finfo("mid: %02x cbx: %01x oid: %01x pnm: %s prv: %d psn: %08x mdt: %02x\
-         crc: %02x\n", decoded.mid, decoded.cbx, decoded.oid, decoded.pnm,
-         decoded.prv, (unsigned long)decoded.psn, decoded.mdt, decoded.crc);
+  finfo("mid: %02x cbx: %01x oid: %01x pnm: %s prv: %d psn: %08" PRIx32
+        " mdt: %02x crc: %02x\n", decoded.mid, decoded.cbx, decoded.oid,
+        decoded.pnm, decoded.prv, decoded.psn, decoded.mdt, decoded.crc);
 }
 #endif
 
@@ -1054,9 +1086,11 @@ static void mmcsd_decode_scr(FAR struct mmcsd_state_s *priv, uint32_t scr[2])
 #ifdef CONFIG_ENDIAN_BIG  /* Card transfers SCR in big-endian order */
   priv->buswidth     = (scr[0] >> 16) & 15;
   priv->cmd23support = (scr[0] >> 1)  & 1;
+  priv->sdversion    = (scr[0] >> 24) & 15;
 #else
   priv->buswidth     = (scr[0] >> 8)  & 15;
   priv->cmd23support = (scr[0] >> 25) & 1;
+  priv->sdversion    =  scr[0]        & 15;
 #endif
 
 #ifdef CONFIG_DEBUG_FS_INFO
@@ -1110,6 +1144,7 @@ static void mmcsd_decode_scr(FAR struct mmcsd_state_s *priv, uint32_t scr[2])
  *
  ****************************************************************************/
 
+#ifdef CONFIG_MMCSD_MMCSUPPORT
 static int mmcsd_switch(FAR struct mmcsd_state_s *priv, uint32_t arg)
 {
   /* After putting a slave into transfer state, master sends
@@ -1155,6 +1190,7 @@ static int mmcsd_switch(FAR struct mmcsd_state_s *priv, uint32_t arg)
   priv->wrbusy = true;
   return mmcsd_recv_r1(priv, MMCSD_CMD6);
 }
+#endif
 
 /****************************************************************************
  * Name: mmcsd_get_r1
@@ -1244,6 +1280,36 @@ static int mmcsd_verifystate(FAR struct mmcsd_state_s *priv, uint32_t state)
 /****************************************************************************
  * Transfer Helpers
  ****************************************************************************/
+
+/****************************************************************************
+ * Name: mmcsd_blocklimit
+ *
+ * Description:
+ *   Return the maximum number of blocks for one transfer.  Combine the
+ *   generic MMC/SD configuration limit with a limit advertised by the host
+ *   controller.
+ *
+ ****************************************************************************/
+
+static size_t mmcsd_blocklimit(FAR struct mmcsd_state_s *priv)
+{
+  size_t maxrequest = SDIO_MAXREQUEST(priv->dev);
+  size_t blocklimit = MMCSD_MULTIBLOCK_LIMIT;
+
+  DEBUGASSERT(priv->blocksize > 0);
+
+  if (maxrequest > 0)
+    {
+      size_t hostlimit = maxrequest / priv->blocksize;
+
+      if (blocklimit > hostlimit)
+        {
+          blocklimit = hostlimit;
+        }
+    }
+
+  return blocklimit;
+}
 
 /****************************************************************************
  * Name: mmcsd_wrprotected
@@ -1519,7 +1585,9 @@ static ssize_t mmcsd_readsingle(FAR struct mmcsd_part_s *part,
                                 FAR uint8_t *buffer, off_t startblock)
 {
   FAR struct mmcsd_state_s *priv = part->priv;
+#ifdef CONFIG_MMCSD_MMCSUPPORT
   uint32_t partnum = part - priv->part;
+#endif
   off_t offset;
   int ret;
 
@@ -1534,6 +1602,7 @@ static ssize_t mmcsd_readsingle(FAR struct mmcsd_part_s *part,
       return -EPERM;
     }
 
+#ifdef CONFIG_MMCSD_MMCSUPPORT
   if (priv->partnum != partnum)
     {
       ret = mmcsd_switch(priv, MMC_CMD6_MODE(MMC_CMD6_MODE_WRITE_BYTE) |
@@ -1547,6 +1616,7 @@ static ssize_t mmcsd_readsingle(FAR struct mmcsd_part_s *part,
 
       priv->partnum = partnum;
     }
+#endif
 
 #if defined(CONFIG_SDIO_DMA) && defined(CONFIG_ARCH_HAVE_SDIO_PREFLIGHT)
   /* If we think we are going to perform a DMA transfer, make sure that we
@@ -1623,7 +1693,13 @@ static ssize_t mmcsd_readsingle(FAR struct mmcsd_part_s *part,
   else
 #endif
     {
-      SDIO_RECVSETUP(priv->dev, buffer, priv->blocksize);
+      ret = SDIO_RECVSETUP(priv->dev, buffer, priv->blocksize);
+      if (ret != OK)
+        {
+          finfo("SDIO_RECVSETUP: error %d\n", ret);
+          SDIO_CANCEL(priv->dev);
+          return ret;
+        }
     }
 
   /* Send CMD17, READ_SINGLE_BLOCK: Read a block of the size selected
@@ -1670,12 +1746,20 @@ static ssize_t mmcsd_readmultiple(FAR struct mmcsd_part_s *part,
 {
   FAR struct mmcsd_state_s *priv = part->priv;
   size_t nbytes = nblocks << priv->blockshift;
+  size_t maxrequest = SDIO_MAXREQUEST(priv->dev);
+#ifdef CONFIG_MMCSD_MMCSUPPORT
   uint32_t partnum = part - priv->part;
+#endif
   off_t  offset;
   int ret;
 
   finfo("startblock=%jd nblocks=%zu\n", (intmax_t)startblock, nblocks);
   DEBUGASSERT(priv != NULL && buffer != NULL);
+
+  if (maxrequest > 0 && nbytes > maxrequest)
+    {
+      return -E2BIG;
+    }
 
   /* Check if the card is locked */
 
@@ -1685,6 +1769,7 @@ static ssize_t mmcsd_readmultiple(FAR struct mmcsd_part_s *part,
       return -EPERM;
     }
 
+#ifdef CONFIG_MMCSD_MMCSUPPORT
   if (priv->partnum != partnum)
     {
       ret = mmcsd_switch(priv, MMC_CMD6_MODE(MMC_CMD6_MODE_WRITE_BYTE) |
@@ -1698,6 +1783,7 @@ static ssize_t mmcsd_readmultiple(FAR struct mmcsd_part_s *part,
 
       priv->partnum = partnum;
     }
+#endif
 
 #if defined(CONFIG_SDIO_DMA) && defined(CONFIG_ARCH_HAVE_SDIO_PREFLIGHT)
   /* If we think we are going to perform a DMA transfer, make sure that we
@@ -1775,7 +1861,13 @@ static ssize_t mmcsd_readmultiple(FAR struct mmcsd_part_s *part,
   else
 #endif
     {
-      SDIO_RECVSETUP(priv->dev, buffer, nbytes);
+      ret = SDIO_RECVSETUP(priv->dev, buffer, nbytes);
+      if (ret != OK)
+        {
+          finfo("SDIO_RECVSETUP: error %d\n", ret);
+          SDIO_CANCEL(priv->dev);
+          return ret;
+        }
     }
 
 #ifdef CONFIG_MMCSD_MMCSUPPORT
@@ -1787,6 +1879,7 @@ static ssize_t mmcsd_readmultiple(FAR struct mmcsd_part_s *part,
       ret = mmcsd_setblockcount(priv, nblocks);
       if (ret != OK)
         {
+          SDIO_CANCEL(priv->dev);
           return ret;
         }
     }
@@ -1810,6 +1903,11 @@ static ssize_t mmcsd_readmultiple(FAR struct mmcsd_part_s *part,
   if (ret != OK)
     {
       ferr("ERROR: CMD18 transfer failed: %d\n", ret);
+      if (IS_SD(priv->type) && !priv->cmd23support)
+        {
+          mmcsd_stoptransmission(priv);
+        }
+
       return ret;
     }
 
@@ -1822,6 +1920,7 @@ static ssize_t mmcsd_readmultiple(FAR struct mmcsd_part_s *part,
       if (ret != OK)
         {
           ferr("ERROR: mmcsd_stoptransmission failed: %d\n", ret);
+          return ret;
         }
     }
 
@@ -1843,7 +1942,9 @@ static ssize_t mmcsd_writesingle(FAR struct mmcsd_part_s *part,
                                  FAR const uint8_t *buffer, off_t startblock)
 {
   FAR struct mmcsd_state_s *priv = part->priv;
+#ifdef CONFIG_MMCSD_MMCSUPPORT
   uint32_t partnum = part - priv->part;
+#endif
   off_t offset;
   int ret;
 
@@ -1860,6 +1961,7 @@ static ssize_t mmcsd_writesingle(FAR struct mmcsd_part_s *part,
       return -EPERM;
     }
 
+#ifdef CONFIG_MMCSD_MMCSUPPORT
   if (priv->partnum != partnum)
     {
       ret = mmcsd_switch(priv, MMC_CMD6_MODE(MMC_CMD6_MODE_WRITE_BYTE) |
@@ -1873,6 +1975,7 @@ static ssize_t mmcsd_writesingle(FAR struct mmcsd_part_s *part,
 
       priv->partnum = partnum;
     }
+#endif
 
 #if defined(CONFIG_SDIO_DMA) && defined(CONFIG_ARCH_HAVE_SDIO_PREFLIGHT)
   /* If we think we are going to perform a DMA transfer, make sure that we
@@ -1966,7 +2069,13 @@ static ssize_t mmcsd_writesingle(FAR struct mmcsd_part_s *part,
   else
 #endif
     {
-      SDIO_SENDSETUP(priv->dev, buffer, priv->blocksize);
+      ret = SDIO_SENDSETUP(priv->dev, buffer, priv->blocksize);
+      if (ret != OK)
+        {
+          finfo("SDIO_SENDSETUP: error %d\n", ret);
+          SDIO_CANCEL(priv->dev);
+          return ret;
+        }
     }
 
   /* If Controller needs DMA setup before write then only send CMD24 now. */
@@ -2029,13 +2138,21 @@ static ssize_t mmcsd_writemultiple(FAR struct mmcsd_part_s *part,
 {
   FAR struct mmcsd_state_s *priv = part->priv;
   size_t nbytes = nblocks << priv->blockshift;
+  size_t maxrequest = SDIO_MAXREQUEST(priv->dev);
+#ifdef CONFIG_MMCSD_MMCSUPPORT
   uint32_t partnum = part - priv->part;
+#endif
   off_t  offset;
   int ret;
   int evret = OK;
 
   finfo("startblock=%jd nblocks=%zu\n", (intmax_t)startblock, nblocks);
   DEBUGASSERT(priv != NULL && buffer != NULL);
+
+  if (maxrequest > 0 && nbytes > maxrequest)
+    {
+      return -E2BIG;
+    }
 
   /* Check if the card is locked or write protected (either via software or
    * via the mechanical write protect on the card)
@@ -2047,6 +2164,7 @@ static ssize_t mmcsd_writemultiple(FAR struct mmcsd_part_s *part,
       return -EPERM;
     }
 
+#ifdef CONFIG_MMCSD_MMCSUPPORT
   if (priv->partnum != partnum)
     {
       ret = mmcsd_switch(priv, MMC_CMD6_MODE(MMC_CMD6_MODE_WRITE_BYTE) |
@@ -2060,6 +2178,7 @@ static ssize_t mmcsd_writemultiple(FAR struct mmcsd_part_s *part,
 
       priv->partnum = partnum;
     }
+#endif
 
 #if defined(CONFIG_SDIO_DMA) && defined(CONFIG_ARCH_HAVE_SDIO_PREFLIGHT)
   /* If we think we are going to perform a DMA transfer, make sure that we
@@ -2214,7 +2333,13 @@ static ssize_t mmcsd_writemultiple(FAR struct mmcsd_part_s *part,
   else
 #endif
     {
-      SDIO_SENDSETUP(priv->dev, buffer, nbytes);
+      ret = SDIO_SENDSETUP(priv->dev, buffer, nbytes);
+      if (ret != OK)
+        {
+          ferr("SDIO_SENDSETUP: error %d\n", ret);
+          SDIO_CANCEL(priv->dev);
+          return ret;
+        }
     }
 
   /* If Controller needs DMA setup before write then only send CMD25 now. */
@@ -2373,6 +2498,7 @@ static ssize_t mmcsd_read(FAR struct inode *inode, unsigned char *buffer,
   FAR struct mmcsd_part_s *part;
   size_t sector;
   size_t endsector;
+  size_t blocklimit;
   ssize_t nread;
   ssize_t ret = nsectors;
 
@@ -2393,6 +2519,13 @@ static ssize_t mmcsd_read(FAR struct inode *inode, unsigned char *buffer,
 
       ret = nsectors;
       endsector = startsector + nsectors;
+      blocklimit = mmcsd_blocklimit(priv);
+      if (blocklimit == 0)
+        {
+          mmcsd_unlock(priv);
+          return -E2BIG;
+        }
+
       for (sector = startsector; sector < endsector; sector += nread)
         {
           /* Read this sector into the user buffer */
@@ -2403,9 +2536,9 @@ static ssize_t mmcsd_read(FAR struct inode *inode, unsigned char *buffer,
           nread = mmcsd_readsingle(part, buffer, sector);
 #else
           nread = endsector - sector;
-          if (nread > MMCSD_MULTIBLOCK_LIMIT)
+          if (nread > blocklimit)
             {
-              nread = MMCSD_MULTIBLOCK_LIMIT;
+              nread = blocklimit;
             }
 
           if (nread == 1)
@@ -2454,6 +2587,7 @@ static ssize_t mmcsd_write(FAR struct inode *inode,
   FAR struct mmcsd_part_s *part;
   size_t sector;
   size_t endsector;
+  size_t blocklimit;
   ssize_t nwrite;
   ssize_t ret = nsectors;
 
@@ -2474,6 +2608,13 @@ static ssize_t mmcsd_write(FAR struct inode *inode,
 
       ret = nsectors;
       endsector = startsector + nsectors;
+      blocklimit = mmcsd_blocklimit(priv);
+      if (blocklimit == 0)
+        {
+          mmcsd_unlock(priv);
+          return -E2BIG;
+        }
+
       for (sector = startsector; sector < endsector; sector += nwrite)
         {
           /* Write this sector into the user buffer */
@@ -2484,9 +2625,9 @@ static ssize_t mmcsd_write(FAR struct inode *inode,
           nwrite = mmcsd_writesingle(part, buffer, sector);
 #else
           nwrite = endsector - sector;
-          if (nwrite > MMCSD_MULTIBLOCK_LIMIT)
+          if (nwrite > blocklimit)
             {
-              nwrite = MMCSD_MULTIBLOCK_LIMIT;
+              nwrite = blocklimit;
             }
 
           if (nwrite == 1)
@@ -2569,7 +2710,7 @@ static int mmcsd_geometry(FAR struct inode *inode, struct geometry *geometry)
           finfo("available: true mediachanged: %s writeenabled: %s\n",
                  geometry->geo_mediachanged ? "true" : "false",
                  geometry->geo_writeenabled ? "true" : "false");
-          finfo("nsectors: %" PRIuOFF " sectorsize: %" PRIi16 "\n",
+          finfo("nsectors: %" PRIuOFF " sectorsize: %" PRId32 "\n",
                  geometry->geo_nsectors,
                  geometry->geo_sectorsize);
 
@@ -2611,65 +2752,65 @@ static int mmcsd_ioctl(FAR struct inode *inode, int cmd, unsigned long arg)
 
   switch (cmd)
     {
-    case BIOC_PROBE: /* Check for media in the slot */
-      {
-        finfo("BIOC_PROBE\n");
+      case BIOC_PROBE: /* Check for media in the slot */
+        {
+          finfo("BIOC_PROBE\n");
 
-        /* Probe the MMC/SD slot for media */
+          /* Probe the MMC/SD slot for media */
 
-        ret = mmcsd_probe(priv);
-        if (ret != OK)
-          {
-            ferr("ERROR: mmcsd_probe failed: %d\n", ret);
-          }
-      }
-      break;
+          ret = mmcsd_probe(priv);
+          if (ret != OK)
+            {
+              ferr("ERROR: mmcsd_probe failed: %d\n", ret);
+            }
+        }
+        break;
 
-    case BIOC_EJECT: /* Media has been removed from the slot */
-      {
-        finfo("BIOC_EJECT\n");
+      case BIOC_EJECT: /* Media has been removed from the slot */
+        {
+          finfo("BIOC_EJECT\n");
 
-        /* Process the removal of the card */
+          /* Process the removal of the card */
 
-        ret = mmcsd_removed(priv);
-        if (ret != OK)
-          {
-            ferr("ERROR: mmcsd_removed failed: %d\n", ret);
-          }
+          ret = mmcsd_removed(priv);
+          if (ret != OK)
+            {
+              ferr("ERROR: mmcsd_removed failed: %d\n", ret);
+            }
 
-        /* Enable logic to detect if a card is re-inserted */
+          /* Enable logic to detect if a card is re-inserted */
 
-        SDIO_CALLBACKENABLE(priv->dev, SDIOMEDIA_INSERTED);
-      }
-      break;
+          SDIO_CALLBACKENABLE(priv->dev, SDIOMEDIA_INSERTED);
+        }
+        break;
 
 #ifdef CONFIG_MMCSD_IOCSUPPORT
-    case MMC_IOC_CMD: /* MMCSD device ioctl commands */
-      {
-        finfo("MMC_IOC_CMD\n");
-        ret = mmcsd_iocmd(part, (FAR struct mmc_ioc_cmd *)arg);
-        if (ret != OK)
-          {
-            ferr("ERROR: mmcsd_iocmd failed: %d\n", ret);
-          }
-      }
-      break;
+      case MMC_IOC_CMD: /* MMCSD device ioctl commands */
+        {
+          finfo("MMC_IOC_CMD\n");
+          ret = mmcsd_iocmd(part, (FAR struct mmc_ioc_cmd *)arg);
+          if (ret != OK)
+            {
+              ferr("ERROR: mmcsd_iocmd failed: %d\n", ret);
+            }
+        }
+        break;
 
-    case MMC_IOC_MULTI_CMD: /* MMCSD device ioctl multi commands */
-      {
-        finfo("MMC_IOC_MULTI_CMD\n");
-        ret = mmcsd_multi_iocmd(part, (FAR struct mmc_ioc_multi_cmd *)arg);
-        if (ret != OK)
-          {
-            ferr("ERROR: mmcsd_iocmd failed: %d\n", ret);
-          }
-      }
-      break;
+      case MMC_IOC_MULTI_CMD: /* MMCSD device ioctl multi commands */
+        {
+          finfo("MMC_IOC_MULTI_CMD\n");
+          ret = mmcsd_multi_iocmd(part, (FAR struct mmc_ioc_multi_cmd *)arg);
+          if (ret != OK)
+            {
+              ferr("ERROR: mmcsd_iocmd failed: %d\n", ret);
+            }
+        }
+        break;
 #endif
 
-    default:
-      ret = -ENOTTY;
-      break;
+      default:
+        ret = -ENOTTY;
+        break;
     }
 
   mmcsd_unlock(priv);
@@ -2736,6 +2877,92 @@ static void mmcsd_mediachange(FAR void *arg)
     }
 
   mmcsd_unlock(priv);
+}
+
+/****************************************************************************
+ * Name: mmcsd_sd_highspeed
+ *
+ * Description:
+ *   Switch an SD card from default speed into high speed timing with CMD6,
+ *   doubling the rate the bus may then be clocked at.
+ *
+ *   The card's answer is believed rather than the command's: the status
+ *   block it returns reports the function it actually selected, and a card
+ *   that cannot do what was asked says so there instead of failing the
+ *   command.  Only a card that confirms the switch is reported switched,
+ *   because the caller raises the clock on the strength of this and a card
+ *   still in default speed is out of specification above twenty five
+ *   megahertz.
+ *
+ * Assumptions:
+ *   Called once per card, from the initialization sequence, with the card
+ *   selected and the bus already at the default transfer clock.  The
+ *   sixty four byte status block is read through the interrupt path rather
+ *   than by DMA: it is smaller than the setup it would take, and it keeps
+ *   the caller's stack off the requirements a DMA capable buffer has.
+ *
+ * Returned Value:
+ *   OK if the card confirms the switch, a negated errno otherwise.  Every
+ *   failure is survivable: the caller stays at the default rate.
+ *
+ ****************************************************************************/
+
+static int mmcsd_sd_highspeed(FAR struct mmcsd_state_s *priv)
+{
+  uint8_t status[MMCSD_SWITCH_BLOCKLEN];
+  int ret;
+
+  if (priv->sdversion < MMCSD_SCR_SPEC_1_10)
+    {
+      finfo("Card predates CMD6, staying at default speed\n");
+      return -ENOTSUP;
+    }
+
+  ret = mmcsd_setblocklen(priv, MMCSD_SWITCH_BLOCKLEN);
+  if (ret != OK)
+    {
+      ferr("ERROR: mmcsd_setblocklen failed: %d\n", ret);
+      return ret;
+    }
+
+  SDIO_BLOCKSETUP(priv->dev, MMCSD_SWITCH_BLOCKLEN, 1);
+  SDIO_RECVSETUP(priv->dev, status, MMCSD_SWITCH_BLOCKLEN);
+  SDIO_WAITENABLE(priv->dev,
+                  SDIOWAIT_TRANSFERDONE | SDIOWAIT_TIMEOUT | SDIOWAIT_ERROR,
+                  MMCSD_SWITCH_DATADELAY);
+
+  mmcsd_sendcmdpoll(priv, SD_CMD6, MMCSD_SWITCH_HIGHSPEED);
+  ret = mmcsd_recv_r1(priv, SD_CMD6);
+  if (ret != OK)
+    {
+      ferr("ERROR: RECVR1 for CMD6 failed: %d\n", ret);
+      SDIO_CANCEL(priv->dev);
+      return ret;
+    }
+
+  ret = mmcsd_eventwait(priv, SDIOWAIT_TIMEOUT | SDIOWAIT_ERROR);
+  if (ret != OK)
+    {
+      ferr("ERROR: mmcsd_eventwait for switch status failed: %d\n", ret);
+      return ret;
+    }
+
+  if ((status[MMCSD_SWITCH_STATUS_MODE] & 15) !=
+      MMCSD_SWITCH_MODE_HIGHSPEED)
+    {
+      finfo("Card declined high speed, staying at default speed\n");
+      return -EIO;
+    }
+
+  /* The specification asks for eight clocks after the switch before the
+   * card is spoken to again.  This reuses the driver's clock change delay,
+   * which is far longer than that.
+   */
+
+  MMCSD_USLEEP(MMCSD_CLK_DELAY);
+
+  finfo("Card switched to high speed\n");
+  return OK;
 }
 
 /****************************************************************************
@@ -2822,15 +3049,32 @@ static int mmcsd_widebus(FAR struct mmcsd_state_s *priv)
     }
 #ifdef CONFIG_MMCSD_MMCSUPPORT
   else if (IS_MMC(priv->type) &&
-           ((priv->buswidth & MMCSD_SCR_BUSWIDTH_4BIT) != 0 &&
-           (priv->caps & SDIO_CAPS_1BIT_ONLY) == 0))
+           (priv->caps & SDIO_CAPS_1BIT_ONLY) == 0)
     {
-      /* SD card supports 4-bit BUS and host settings is not 1-bit only.
-       * Configuring MMC - Use MMC_SWITCH access modes.
+      /* Configuring MMC - Use MMC_SWITCH access modes.
+       * Select 8-bit if host supports it, otherwise 4-bit.
+       *
+       * Switch the host to wide bus operation before issuing the
+       * SWITCH command: on hosts that program the bus width in the
+       * widebus callback, switching the card first leaves the switch
+       * unfinished and all following transfers fail.
        */
 
-      mmcsd_sendcmdpoll(priv, MMCSD_CMD6,
-                        MMC_CMD6_BUSWIDTH(EXT_CSD_BUS_WIDTH_4));
+      SDIO_WIDEBUS(priv->dev, true);
+      priv->widebus = true;
+      MMCSD_USLEEP(MMCSD_CLK_DELAY);
+
+      if (priv->caps & SDIO_CAPS_8BIT)
+        {
+          mmcsd_sendcmdpoll(priv, MMCSD_CMD6,
+                            MMC_CMD6_BUSWIDTH(EXT_CSD_BUS_WIDTH_8));
+        }
+      else
+        {
+          mmcsd_sendcmdpoll(priv, MMCSD_CMD6,
+                            MMC_CMD6_BUSWIDTH(EXT_CSD_BUS_WIDTH_4));
+        }
+
       ret = mmcsd_recv_r1(priv, MMCSD_CMD6);
 
       if (ret != OK)
@@ -2882,7 +3126,22 @@ static int mmcsd_widebus(FAR struct mmcsd_state_s *priv)
     {
       if ((priv->buswidth & MMCSD_SCR_BUSWIDTH_4BIT) != 0)
         {
-          SDIO_CLOCK(priv->dev, CLOCK_SD_TRANSFER_4BIT);
+          /* Switch the card into high speed before the host is told to
+           * clock it there, and only if the host asked for high speed by
+           * its capabilities.  High speed is offered on the wide bus
+           * alone: a card narrow enough to want the other path predates
+           * the switch command anyway.
+           */
+
+          if ((priv->caps & SDIO_CAPS_SD_HS_MODE) != 0 &&
+              mmcsd_sd_highspeed(priv) == OK)
+            {
+              SDIO_CLOCK(priv->dev, CLOCK_SD_TRANSFER_4BIT_HS);
+            }
+          else
+            {
+              SDIO_CLOCK(priv->dev, CLOCK_SD_TRANSFER_4BIT);
+            }
         }
       else
         {
@@ -2906,7 +3165,13 @@ static int mmcsd_widebus(FAR struct mmcsd_state_s *priv)
           priv->mode = EXT_CSD_HS_TIMING_HS;
         }
 
-      SDIO_CLOCK(priv->dev, CLOCK_MMC_TRANSFER);
+      /* Select the MMC transfer clocking according to the negotiated
+       * bus width, mirroring the SD card path above, so that a later
+       * clock selection cannot revert the host to 1-bit operation.
+       */
+
+      SDIO_CLOCK(priv->dev, priv->widebus ? CLOCK_MMC_TRANSFER_4BIT :
+                                            CLOCK_MMC_TRANSFER);
     }
 #endif /* #ifdef CONFIG_MMCSD_MMCSUPPORT */
 
@@ -3141,6 +3406,15 @@ static int mmcsd_mmcinitialize(FAR struct mmcsd_state_s *priv)
 
   mmcsd_decode_csd(priv, priv->csd);
 
+  /* Select high speed MMC clocking (which may depend on the DSR setting)
+   * before switching the bus width: on hosts that program the bus width
+   * in the clock callback, the transfer clock must already be in place
+   * before the switch sequence starts.
+   */
+
+  SDIO_CLOCK(priv->dev, CLOCK_MMC_TRANSFER);
+  MMCSD_USLEEP(MMCSD_CLK_DELAY);
+
   /* It's up to the driver to act on the widebus request.  mmcsd_widebus()
    * enables the CLOCK_MMC_TRANSFER, so call it here always.
    */
@@ -3244,7 +3518,13 @@ static int mmcsd_read_extcsd(FAR struct mmcsd_state_s *priv,
   else
 #endif
     {
-      SDIO_RECVSETUP(priv->dev, extcsd, 512);
+      ret = SDIO_RECVSETUP(priv->dev, extcsd, 512);
+      if (ret != OK)
+        {
+          ferr("SDIO_RECVSETUP: error %d\n", ret);
+          SDIO_CANCEL(priv->dev);
+          return ret;
+        }
     }
 
   /* Send CMD8 in data-transfer mode to obtain the
@@ -3381,7 +3661,13 @@ static int mmcsd_general_cmd_write(FAR struct mmcsd_state_s *priv,
   else
 #endif
     {
-      SDIO_SENDSETUP(priv->dev, buffer, priv->blocksize);
+      ret = SDIO_SENDSETUP(priv->dev, buffer, priv->blocksize);
+      if (ret != OK)
+        {
+          finfo("SDIO_SENDSETUP: error %d\n", ret);
+          SDIO_CANCEL(priv->dev);
+          return ret;
+        }
     }
 
   /* If Controller needs DMA setup before write then only send CMD24 now. */
@@ -3509,7 +3795,13 @@ static int mmcsd_general_cmd_read(FAR struct mmcsd_state_s *priv,
   else
 #endif
     {
-      SDIO_RECVSETUP(priv->dev, buffer, priv->blocksize);
+      ret = SDIO_RECVSETUP(priv->dev, buffer, priv->blocksize);
+      if (ret != OK)
+        {
+          finfo("SDIO_RECVSETUP: error %d\n", ret);
+          SDIO_CANCEL(priv->dev);
+          return ret;
+        }
     }
 
   /* Send CMD56: Read a sector size data and verify that good R1
@@ -3559,122 +3851,128 @@ static int mmcsd_iocmd(FAR struct mmcsd_part_s *part,
   opcode = ic_ptr->opcode & MMCSD_CMDIDX_MASK;
   switch (opcode)
     {
-    case MMCSD_CMDIDX0: /* Reset card to idle state */
-      {
-        mmcsd_sendcmdpoll(priv, MMCSD_CMD0, ic_ptr->arg);
-        MMCSD_USLEEP(MMCSD_IDLE_DELAY);
-      }
-      break;
-    case MMCSD_CMDIDX2: /* Get cid reg data */
-      {
-        memcpy((FAR void *)(uintptr_t)ic_ptr->data_ptr,
-               priv->cid, sizeof(priv->cid));
-      }
-      break;
-    case MMCSD_CMDIDX6: /* Switch commands */
-      {
-        ret = mmcsd_switch(priv, ic_ptr->arg);
-        if (ret != OK)
-          {
-            ferr("ERROR: mmcsd_switch failed: %d\n", ret);
-          }
-      }
-      break;
+      case MMCSD_CMDIDX0: /* Reset card to idle state */
+        {
+          mmcsd_sendcmdpoll(priv, MMCSD_CMD0, ic_ptr->arg);
+          MMCSD_USLEEP(MMCSD_IDLE_DELAY);
+        }
+        break;
+      case MMCSD_CMDIDX2: /* Get cid reg data */
+        {
+          memcpy((FAR void *)(uintptr_t)ic_ptr->data_ptr,
+                 priv->cid, sizeof(priv->cid));
+        }
+        break;
 #ifdef CONFIG_MMCSD_MMCSUPPORT
-    case MMC_CMDIDX8: /* Get extended csd reg data */
-      {
-        ret = mmcsd_read_extcsd(priv,
-                                (FAR uint8_t *)(uintptr_t)ic_ptr->data_ptr);
-      }
-      break;
+      case MMCSD_CMDIDX6: /* Switch commands */
+        {
+          ret = mmcsd_switch(priv, ic_ptr->arg);
+          if (ret != OK)
+            {
+              ferr("ERROR: mmcsd_switch failed: %d\n", ret);
+            }
+        }
+        break;
+      case MMC_CMDIDX8: /* Get extended csd reg data */
+        {
+          FAR uint8_t *buf = (FAR uint8_t *)(uintptr_t)ic_ptr->data_ptr;
+
+          ret = mmcsd_read_extcsd(priv, buf);
+        }
+        break;
 #endif
-    case MMCSD_CMDIDX13: /* Send status commands */
-      {
-        ret = mmcsd_get_r1(priv, ic_ptr->response);
-        if (ret != OK)
-          {
-            ferr("ERROR: mmcsd_get_r1 failed: %d\n", ret);
-          }
-      }
-      break;
+      case MMCSD_CMDIDX13: /* Send status commands */
+        {
+          ret = mmcsd_get_r1(priv, ic_ptr->response);
+          if (ret != OK)
+            {
+              ferr("ERROR: mmcsd_get_r1 failed: %d\n", ret);
+            }
+        }
+        break;
 #if MMCSD_MULTIBLOCK_LIMIT != 1
-    case MMCSD_CMDIDX18: /* Read multi blocks commands */
-      {
-        if (ic_ptr->blocks > 0)
-          {
-            /* Address argument in CMD18, 25 will be ignored in rpmb case */
+      case MMCSD_CMDIDX18: /* Read multi blocks commands */
+        {
+          if (ic_ptr->blocks > 0)
+            {
+              FAR uint8_t *buf =
+                (FAR uint8_t *)(uintptr_t)ic_ptr->data_ptr;
 
-            ret = mmcsd_readmultiple(part,
-                                  (FAR uint8_t *)(uintptr_t)ic_ptr->data_ptr,
-                                   ic_ptr->arg, ic_ptr->blocks);
-            if (ret != ic_ptr->blocks)
-              {
-                ferr("ERROR: mmcsd_readmultiple failed: %d\n", ret);
-              }
-            else
-              {
-                ret = OK;
-              }
-          }
-      }
-      break;
-    case MMCSD_CMDIDX23: /* Set transfer block counts */
-      {
-        ret = mmcsd_setblockcount(priv,
-                              ic_ptr->blocks ? ic_ptr->blocks : ic_ptr->arg);
-      }
-      break;
-    case MMCSD_CMDIDX25: /* Write multi blocks commands */
-      {
-        if (ic_ptr->blocks > 0)
-          {
-            /* Address argument in CMD18, 25 will be ignored in rpmb case */
+              /* Address argument in CMD18, 25 will be ignored in rpmb case */
 
-            ret = mmcsd_writemultiple(part,
-                            (const FAR uint8_t *)(uintptr_t)ic_ptr->data_ptr,
-                             ic_ptr->arg, ic_ptr->blocks);
-            if (ret != ic_ptr->blocks)
-              {
-                ferr("ERROR: mmcsd_writemultiple failed: %d\n", ret);
-              }
-            else
-              {
-                ret = OK;
-              }
-          }
-      }
-      break;
+              ret = mmcsd_readmultiple(part, buf, ic_ptr->arg,
+                                       ic_ptr->blocks);
+              if (ret != ic_ptr->blocks)
+                {
+                  ferr("ERROR: mmcsd_readmultiple failed: %d\n", ret);
+                }
+              else
+                {
+                  ret = OK;
+                }
+            }
+        }
+        break;
+      case MMCSD_CMDIDX23: /* Set transfer block counts */
+        {
+          ret = mmcsd_setblockcount(priv,
+                                    ic_ptr->blocks ? ic_ptr->blocks :
+                                    ic_ptr->arg);
+        }
+        break;
+      case MMCSD_CMDIDX25: /* Write multi blocks commands */
+        {
+          if (ic_ptr->blocks > 0)
+            {
+              const FAR uint8_t *buf =
+                (const FAR uint8_t *)(uintptr_t)ic_ptr->data_ptr;
+
+              /* Address argument in CMD18, 25 will be ignored in rpmb case */
+
+              ret = mmcsd_writemultiple(part, buf, ic_ptr->arg,
+                                        ic_ptr->blocks);
+              if (ret != ic_ptr->blocks)
+                {
+                  ferr("ERROR: mmcsd_writemultiple failed: %d\n", ret);
+                }
+              else
+                {
+                  ret = OK;
+                }
+            }
+        }
+        break;
 #endif
-    case MMCSD_CMDIDX56: /* General commands */
-      {
-        if (ic_ptr->write_flag)
-          {
-            ret = mmcsd_general_cmd_write(priv,
-                    (FAR uint8_t *)(uintptr_t)(ic_ptr->data_ptr),
-                    ic_ptr->arg);
-            if (ret != OK)
-              {
-                ferr("mmcsd_iocmd MMCSD_CMDIDX56 write failed.\n");
-              }
-          }
-        else
-          {
-            ret = mmcsd_general_cmd_read(priv,
-                    (FAR uint8_t *)(uintptr_t)(ic_ptr->data_ptr),
-                    ic_ptr->arg);
-            if (ret != OK)
-              {
-                ferr("mmcsd_iocmd MMCSD_CMDIDX56 read failed.\n");
-              }
-          }
-      }
-      break;
-    default:
-      {
-        ferr("mmcsd_iocmd opcode unsupported.\n");
-        ret = -EINVAL;
-      }
-      break;
+      case MMCSD_CMDIDX56: /* General commands */
+        {
+          if (ic_ptr->write_flag)
+            {
+              ret = mmcsd_general_cmd_write(priv,
+                      (FAR uint8_t *)(uintptr_t)(ic_ptr->data_ptr),
+                      ic_ptr->arg);
+              if (ret != OK)
+                {
+                  ferr("mmcsd_iocmd MMCSD_CMDIDX56 write failed.\n");
+                }
+            }
+          else
+            {
+              ret = mmcsd_general_cmd_read(priv,
+                      (FAR uint8_t *)(uintptr_t)(ic_ptr->data_ptr),
+                      ic_ptr->arg);
+              if (ret != OK)
+                {
+                  ferr("mmcsd_iocmd MMCSD_CMDIDX56 read failed.\n");
+                }
+            }
+        }
+        break;
+      default:
+        {
+          ferr("mmcsd_iocmd opcode unsupported.\n");
+          ret = -EINVAL;
+        }
+        break;
     }
 
   return ret;
@@ -3874,11 +4172,6 @@ static int mmcsd_sdinitialize(FAR struct mmcsd_state_s *priv)
           ferr("ERROR: Failed to set wide bus operation: %d\n", ret);
         }
     }
-
-  /* TODO: If wide-bus selected, then send CMD6 to see if the card supports
-   * high speed mode.  A new SDIO method will be needed to set high speed
-   * mode.
-   */
 
   return OK;
 }
@@ -4080,7 +4373,7 @@ static int mmcsd_cardidentify(FAR struct mmcsd_state_s *priv)
             {
               /* I am a little confused.. I think both SD and MMC cards
                * support CMD55 (but maybe only SD cards support CMD55).
-               * We'll make the the MMC vs. SD decision based on CMD1 and
+               * We'll make the MMC vs. SD decision based on CMD1 and
                * ACMD41.
                */
 
@@ -4377,7 +4670,7 @@ static int mmcsd_probe(FAR struct mmcsd_state_s *priv)
                 {
                   snprintf(devname, sizeof(devname), "/dev/mmcsd%d%s",
                            priv->minor, g_partname[i]);
-                  register_blockdriver(devname, &g_bops, 0666,
+                  register_blockdriver(devname, &g_bops, 0600,
                                        &priv->part[i]);
                 }
             }
@@ -4501,7 +4794,9 @@ static int mmcsd_hwinitialize(FAR struct mmcsd_state_s *priv)
    * removed from the slot (Initially all callbacks are disabled).
    */
 
+#if defined(CONFIG_SCHED_WORKQUEUE) && defined(CONFIG_SCHED_HPWORK)
   SDIO_REGISTERCALLBACK(priv->dev, mmcsd_mediachange, (FAR void *)priv);
+#endif
 
   /* Is there a card in the slot now? For an MMC/SD card, there are three
    * possible card detect mechanisms:

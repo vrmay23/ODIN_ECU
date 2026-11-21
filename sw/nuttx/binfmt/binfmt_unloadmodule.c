@@ -29,7 +29,7 @@
 #include <sys/mman.h>
 #include <stdlib.h>
 #include <sched.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 
 #include <nuttx/arch.h>
@@ -85,6 +85,11 @@ int unload_module(FAR struct binary_s *binp)
               return ret;
             }
         }
+
+      /* Free the argument list of the loader */
+
+      kmm_free(binp->argv);
+      binp->argv = NULL;
 
       /* Unmap mapped address spaces */
 

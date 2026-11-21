@@ -41,7 +41,7 @@
 #include <fcntl.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
@@ -181,6 +181,11 @@ static void mount_sprintf(FAR struct mount_info_s *info,
   va_start(ap, fmt);
   linesize = vsnprintf(info->line, info->linelen, fmt, ap);
   va_end(ap);
+
+  if (linesize >= info->linelen)
+    {
+      linesize = info->linelen - 1;
+    }
 
   /* Copy the line buffer to the user buffer */
 
@@ -377,7 +382,7 @@ static int mount_open(FAR struct file *filep, FAR const char *relpath,
    * REVISIT:  Write-able proc files could be quite useful.
    */
 
-  if ((oflags & O_WRONLY) != 0 || (oflags & O_RDONLY) == 0)
+  if ((oflags & O_ACCMODE) != O_RDONLY)
     {
       ferr("ERROR: Only O_RDONLY supported\n");
       return -EACCES;
@@ -392,18 +397,22 @@ static int mount_open(FAR struct file *filep, FAR const char *relpath,
     {
       id = FS_MOUNT_FILE;
     }
+  else
 #endif
 #ifndef CONFIG_FS_PROCFS_EXCLUDE_BLOCKS
-  else if (strcmp(relpath, "fs/blocks") == 0)
+  if (strcmp(relpath, "fs/blocks") == 0)
     {
       id = FS_BLOCKS_FILE;
     }
+  else
 #endif
-  else if (strcmp(relpath, "fs/usage") == 0)
+#ifndef CONFIG_FS_PROCFS_EXCLUDE_USAGE
+  if (strcmp(relpath, "fs/usage") == 0)
     {
       id = FS_USAGE_FILE;
     }
   else
+#endif
     {
       ferr("ERROR: relpath is '%s'\n", relpath);
       return -ENOENT;

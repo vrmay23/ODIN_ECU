@@ -34,8 +34,10 @@ include bch/Make.defs
 include can/Make.defs
 include clk/Make.defs
 include crypto/Make.defs
+include devfreq/Make.defs
 include devicetree/Make.defs
 include dma/Make.defs
+include dma-buf/Make.defs
 include math/Make.defs
 include motor/Make.defs
 include i2c/Make.defs
@@ -59,7 +61,6 @@ include pinctrl/Make.defs
 include pipes/Make.defs
 include power/Make.defs
 include regmap/Make.defs
-include rmt/Make.defs
 include rpmsg/Make.defs
 include rptun/Make.defs
 include sensors/Make.defs
@@ -108,8 +109,12 @@ $(AOBJS): %$(OBJEXT): %.S
 $(COBJS): %$(OBJEXT): %.c
 	$(call COMPILE, $<, $@)
 
-$(BIN): $(OBJS)
-	$(call ARCHIVE, $@, $(OBJS))
+# Pre-built static libraries needed by some drivers (PREBUILT_LIBS) are
+# merged into libdrivers.a
+
+$(BIN): $(OBJS) $(PREBUILT_LIBS)
+	$(call ARCHIVE_REBUILD, $@, $(OBJS))
+	$(foreach lib,$(PREBUILT_LIBS),$(call ARCHIVE_ADDLIB, $@, $(lib))$(NEWLINE))
 
 context::
 
@@ -128,6 +133,7 @@ clean:
 	$(call CLEAN)
 
 distclean:: clean
+	$(call DELFILE, $(CSRCS:.c=.ddc) $(ASRCS:.S=.dds))
 	$(call DELFILE, Make.dep)
 	$(call DELFILE, .depend)
 

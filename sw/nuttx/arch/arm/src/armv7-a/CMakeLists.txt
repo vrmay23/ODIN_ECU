@@ -23,7 +23,7 @@
 # The vector table is the "head" object, i.e., the one that must forced into the
 # link in order to draw in all of the other components
 
-set(SRCS arm_vectortab.S)
+target_sources(nuttx PRIVATE arm_vectortab.S)
 
 # Common assembly language files
 
@@ -43,11 +43,10 @@ list(
   arm_initialstate.c
   arm_mmu.c
   arm_prefetchabort.c
-  arm_schedulesigaction.c
-  arm_sigdeliver.c
   arm_syscall.c
   arm_tcbinfo.c
   arm_undefinedinsn.c
+  arm_userfault.c
   arm_perf.c
   cp15_cacheops.c)
 

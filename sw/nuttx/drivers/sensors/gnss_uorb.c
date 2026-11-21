@@ -35,13 +35,20 @@
 
 #include <fcntl.h>
 #include <poll.h>
-#include <debug.h>
+#include <nuttx/debug.h>
+#include <nuttx/poll.h>
 #include <minmea/minmea.h>
 #include <sys/param.h>
 
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
+
+/* Only float data type supported now */
+
+#ifdef CONFIG_SENSORS_USE_B16
+#  error fixed-point data type not supported yet
+#endif
 
 #define GNSS_PATH_FMT          "/dev/ttyGNSS%d"
 
@@ -71,7 +78,7 @@ struct gnss_sensor_s
 struct gnss_user_s
 {
   struct list_node node;
-  FAR struct pollfd *fds;
+  FAR struct pollfd_s *fds;
   size_t pos;
 };
 
@@ -122,7 +129,7 @@ static ssize_t gnss_write(FAR struct file *filep,
                           FAR const char *buffer, size_t buflen);
 static int     gnss_ioctl(FAR struct file *filep, int cmd,
                           unsigned long arg);
-static int     gnss_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int     gnss_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                          bool setup);
 
 /****************************************************************************
@@ -182,11 +189,13 @@ static int gnss_activate(FAR struct sensor_lowerhalf_s *lower,
       if ((upper->crefs == 0 && enable) || (upper->crefs == 1 && !enable))
         {
           ret = upper->lower->ops->activate(upper->lower, filep, enable);
+          sminfo(filep->f_inode->i_name, "enable %d ret %d", enable, ret);
         }
 
       if (ret >= 0)
         {
           upper->crefs += enable ? 1 : -1;
+          sminfo(filep->f_inode->i_name, "crefs %" PRIu8 "", upper->crefs);
         }
     }
 
@@ -264,6 +273,7 @@ static int gnss_open(FAR struct file *filep)
       if (upper->crefs == 0)
         {
           ret = upper->lower->ops->activate(upper->lower, filep, true);
+          sminfo(filep->f_inode->i_name, "open ret %d", ret);
           if (ret < 0)
             {
               kmm_free(user);
@@ -272,6 +282,7 @@ static int gnss_open(FAR struct file *filep)
         }
 
       upper->crefs++;
+      sminfo(filep->f_inode->i_name, "crefs %" PRIu8 "", upper->crefs);
     }
 
   filep->f_priv = user;
@@ -299,6 +310,7 @@ static int gnss_close(FAR struct file *filep)
       if (upper->crefs == 1)
         {
           ret = upper->lower->ops->activate(upper->lower, filep, false);
+          sminfo(filep->f_inode->i_name, "close ret %d", ret);
           if (ret < 0)
             {
               goto out;
@@ -306,6 +318,7 @@ static int gnss_close(FAR struct file *filep)
         }
 
       upper->crefs--;
+      sminfo(filep->f_inode->i_name, "crefs " PRIu8 "", upper->crefs);
     }
 
   list_delete(&user->node);
@@ -412,7 +425,7 @@ static int gnss_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
   return ret;
 }
 
-static int gnss_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int gnss_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                      bool setup)
 {
   FAR struct gnss_upperhalf_s *upper;
@@ -592,8 +605,8 @@ static void gnss_parse_nmea(FAR struct gnss_upperhalf_s *upper,
           break;
         }
 
-       default:
-         break;
+      default:
+        break;
     }
 
   if (GNSS_FLAG_MARK == upper->flags)
@@ -660,13 +673,15 @@ static void gnss_push_data(FAR void *priv, FAR const void *data,
     }
 
   circbuf_overwrite(&upper->buffer, data, bytes);
+  nxmutex_unlock(&upper->bufferlock);
 
+  nxmutex_lock(&upper->lock);
   list_for_every_entry(&upper->userlist, user, struct gnss_user_s, node)
     {
       poll_notify(&user->fds, 1, POLLIN);
     }
 
-  nxmutex_unlock(&upper->bufferlock);
+  nxmutex_unlock(&upper->lock);
 
   nxsem_get_value(&upper->buffersem, &semcount);
   while (semcount++ <= 0)
@@ -735,7 +750,7 @@ static void gnss_push_event(FAR void *priv, FAR const void *data,
  *   count   - The array size of nbuffer.
  *
  * Returned Value:
- *   OK if the driver was successfully register; A negated errno value is
+ *   OK if the driver was successfully registered; A negated errno value is
  *   returned on any failure.
  *
  ****************************************************************************/
@@ -850,7 +865,7 @@ int gnss_register(FAR struct gnss_lowerhalf_s *lower, int devno,
     }
 
   snprintf(path, PATH_MAX, GNSS_PATH_FMT, devno);
-  ret = register_driver(path, &g_gnss_fops, 0666, upper);
+  ret = register_driver(path, &g_gnss_fops, 0600, upper);
   if (ret < 0)
     {
       goto driver_err;

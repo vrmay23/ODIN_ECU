@@ -26,10 +26,12 @@
 
 #include <nuttx/config.h>
 
+#include <errno.h>
+
 #include <nuttx/module.h>
 #include <nuttx/lib/elf.h>
 
-#ifdef CONFIG_MODULE
+#include "module/module.h"
 
 /****************************************************************************
  * Public Functions
@@ -63,7 +65,24 @@
 
 FAR void *insmod(FAR const char *filename, FAR const char *modname)
 {
-  return libelf_insert(filename, modname);
-}
+  FAR struct list_node *registry;
+  FAR void *handle;
 
-#endif /* CONFIG_MODULE */
+  registry = mod_registry_lock();
+
+  /* A duplicate name is an error here, where it has always been.
+   * libelf_insert() would take a reference instead, which is what
+   * dlopen() wants and insmod() does not.
+   */
+
+  if (libelf_gethandle(registry, modname) != NULL)
+    {
+      mod_registry_unlock();
+      set_errno(EEXIST);
+      return NULL;
+    }
+
+  handle = libelf_insert(registry, filename, modname);
+  mod_registry_unlock();
+  return handle;
+}

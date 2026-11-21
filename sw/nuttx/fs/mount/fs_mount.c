@@ -31,9 +31,10 @@
 #include <string.h>
 #include <errno.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/fs/fs.h>
+#include <nuttx/sched.h>
 
 #include "driver/driver.h"
 #include "inode/inode.h"
@@ -61,7 +62,8 @@
 /* These file systems require MTD drivers */
 
 #if (defined(CONFIG_FS_SPIFFS) || defined(CONFIG_FS_LITTLEFS) || \
-    defined(CONFIG_FS_MNEMOFS)) && defined(CONFIG_MTD)
+    defined(CONFIG_FS_MNEMOFS) || defined(CONFIG_FS_XIPFS)) && \
+    defined(CONFIG_MTD)
 #  define MDFS_SUPPORT 1
 #endif
 
@@ -136,6 +138,9 @@ extern const struct mountpt_operations g_littlefs_operations;
 #ifdef CONFIG_FS_MNEMOFS
 extern const struct mountpt_operations g_mnemofs_operations;
 #endif
+#ifdef CONFIG_FS_XIPFS
+extern const struct mountpt_operations g_xipfs_operations;
+#endif
 
 static const struct fsmap_t g_mdfsmap[] =
 {
@@ -147,6 +152,9 @@ static const struct fsmap_t g_mdfsmap[] =
 #endif
 #ifdef CONFIG_FS_MNEMOFS
     { "mnemofs", &g_mnemofs_operations },
+#endif
+#ifdef CONFIG_FS_XIPFS
+    { "xipfs", &g_xipfs_operations },
 #endif
     { NULL,   NULL },
 };
@@ -297,6 +305,11 @@ int nx_mount(FAR const char *source, FAR const char *target,
   FAR void *fshandle = NULL;
   int ret;
 
+  if (!nxsched_capable(PR_CAP_RAWIO))
+    {
+      return -EPERM;
+    }
+
   /* Verify required pointer arguments */
 
   DEBUGASSERT(target && filesystemtype);
@@ -365,24 +378,26 @@ int nx_mount(FAR const char *source, FAR const char *target,
     {
       ferr("ERROR: Failed to find block driver %s\n", source);
 
-      ret = -ENOTBLK;
-      goto errout;
+      return -ENOTBLK;
     }
 
   inode_lock();
 #ifndef CONFIG_DISABLE_PSEUDOFS_OPERATIONS
   /* Check if the inode already exists */
 
-  SETUP_SEARCH(&desc, target, false);
+  ret = inode_search_setup(&desc, target, false);
+  if (ret < 0)
+    {
+      goto errout_with_lock;
+    }
 
-  ret = inode_find(&desc);
+  ret = inode_find(&desc, &mountpt_inode);
   if (ret >= 0)
     {
       /* Successfully found.  The reference count on the inode has been
        * incremented.
        */
 
-      mountpt_inode = desc.node;
       DEBUGASSERT(mountpt_inode != NULL);
 
       /* But is it a directory node (i.e., not a driver or other special
@@ -394,7 +409,17 @@ int nx_mount(FAR const char *source, FAR const char *target,
           ferr("ERROR: target %s exists and is a special node\n", target);
           ret = -ENOTDIR;
           inode_release(mountpt_inode);
-          goto errout_with_lock;
+          goto errout_with_search;
+        }
+
+      /* Require search on ancestors, and search and write on the target. */
+
+      ret = inode_checkpathperm(mountpt_inode, W_OK | X_OK,
+                                INODE_CHECK_LOCKED);
+      if (ret < 0)
+        {
+          inode_release(mountpt_inode);
+          goto errout_with_search;
         }
     }
 #endif
@@ -410,7 +435,7 @@ int nx_mount(FAR const char *source, FAR const char *target,
 
       ferr("ERROR: Filesystem does not support bind\n");
       ret = -EINVAL;
-      goto errout_with_lock;
+      goto errout_with_search;
     }
 
   /* Increment reference count for the reference we pass to the file system */
@@ -420,7 +445,7 @@ int nx_mount(FAR const char *source, FAR const char *target,
   if (drvr_inode != NULL)
 #endif
     {
-      atomic_fetch_add(&drvr_inode->i_crefs, 1);
+      atomic_add(&drvr_inode->i_crefs, 1);
     }
 #endif
 
@@ -448,11 +473,11 @@ int nx_mount(FAR const char *source, FAR const char *target,
       if (drvr_inode != NULL)
 #endif
         {
-          atomic_fetch_sub(&drvr_inode->i_crefs, 1);
+          atomic_sub(&drvr_inode->i_crefs, 1);
         }
 #endif
 
-      goto errout_with_lock;
+      goto errout_with_search;
     }
 
   /* Insert a dummy node -- we need to hold the inode semaphore
@@ -485,6 +510,19 @@ int nx_mount(FAR const char *source, FAR const char *target,
 
   INODE_SET_MOUNTPT(mountpt_inode);
 
+  /* Remember MS_NOEXEC: stat() then reports no execute permission for
+   * the files of this mount.
+   */
+
+  if ((mountflags & MS_NOEXEC) != 0)
+    {
+      mountpt_inode->i_flags |= FSNODEFLAG_NOEXEC;
+    }
+  else
+    {
+      mountpt_inode->i_flags &= ~FSNODEFLAG_NOEXEC;
+    }
+
   mountpt_inode->u.i_mops  = mops;
   mountpt_inode->i_private = fshandle;
   inode_unlock();
@@ -505,7 +543,7 @@ int nx_mount(FAR const char *source, FAR const char *target,
 #endif
 
 #ifndef CONFIG_DISABLE_PSEUDOFS_OPERATIONS
-  RELEASE_SEARCH(&desc);
+  inode_search_release(&desc);
 #endif
 #ifdef CONFIG_FS_NOTIFY
   notify_create(target);
@@ -520,11 +558,13 @@ errout_with_bind:
       mops->unbind(fshandle, &drvr_inode, 0);
     }
 
-errout_with_lock:
-  inode_unlock();
+errout_with_search:
 #ifndef CONFIG_DISABLE_PSEUDOFS_OPERATIONS
-  RELEASE_SEARCH(&desc);
+  inode_search_release(&desc);
+
+errout_with_lock:
 #endif
+  inode_unlock();
 
 errout_with_inode:
 #if defined(BDFS_SUPPORT) || defined(MDFS_SUPPORT)
@@ -534,7 +574,6 @@ errout_with_inode:
     }
 #endif
 
-errout:
   return ret;
 
 #else

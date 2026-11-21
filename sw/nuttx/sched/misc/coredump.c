@@ -28,10 +28,11 @@
 #include <sys/param.h>
 
 #include <syslog.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/coredump.h>
 #include <nuttx/elf.h>
+#include <nuttx/lib/lib.h>
 #include <nuttx/nuttx.h>
 #include <nuttx/sched.h>
 
@@ -60,6 +61,8 @@
 #ifndef XCPTCONTEXT_ALIGN
 #  define XCPTCONTEXT_ALIGN 16
 #endif
+
+#define PID0_REPLACE  INT32_MAX
 
 /****************************************************************************
  * Private Types
@@ -149,7 +152,7 @@ static int elf_emit(FAR struct elf_dumpinfo_s *cinfo,
   while (total > 0)
     {
       ret = lib_stream_puts(cinfo->stream, ptr, total);
-      if (ret < 0)
+      if (ret <= 0)
         {
           break;
         }
@@ -305,11 +308,17 @@ static void elf_emit_tcb_note(FAR struct elf_dumpinfo_s *cinfo,
 
   elf_emit(cinfo, &nhdr, sizeof(nhdr));
 
+#if CONFIG_TASK_NAME_SIZE > 0
   strlcpy(name, tcb->name, sizeof(name));
+#else
+  name[0] = '\0';
+#endif
   elf_emit(cinfo, name, sizeof(name));
 
   info.pr_pid   = tcb->pid;
+#if CONFIG_TASK_NAME_SIZE > 0
   strlcpy(info.pr_fname, tcb->name, sizeof(info.pr_fname));
+#endif
   elf_emit(cinfo, &info, sizeof(info));
 
   /* Fill Process status */
@@ -320,7 +329,11 @@ static void elf_emit_tcb_note(FAR struct elf_dumpinfo_s *cinfo,
   elf_emit(cinfo, &nhdr, sizeof(nhdr));
   elf_emit(cinfo, name, sizeof(name));
 
-  status.pr_pid = tcb->pid;
+  /* GDB treats PID 0 as invalid: for a core file it assigns an unused ID,
+   * and for the GDB stub 0 means "any thread".
+   */
+
+  status.pr_pid = tcb->pid == 0 ? PID0_REPLACE : tcb->pid;
 
   if (running_task() == tcb)
     {
@@ -368,9 +381,21 @@ static void elf_emit_note(FAR struct elf_dumpinfo_s *cinfo)
 
   if (cinfo->pid == INVALID_PROCESS_ID)
     {
+      FAR struct tcb_s *rtcb = running_task();
+
+      /* Emit the current (typically crashing) task first so that GDB's
+       * default thread selection shows the crashing backtrace on the initial
+       * `bt`.
+       */
+
+      if (rtcb != NULL)
+        {
+          elf_emit_tcb_note(cinfo, rtcb);
+        }
+
       for (i = 0; i < g_npidhash; i++)
         {
-          if (g_pidhash[i] != NULL)
+          if (g_pidhash[i] != NULL && g_pidhash[i] != rtcb)
             {
               elf_emit_tcb_note(cinfo, g_pidhash[i]);
             }
@@ -429,6 +454,13 @@ static void elf_emit_tcb_stack(FAR struct elf_dumpinfo_s *cinfo,
   len = ALIGN_UP(len + (buf - sp), PROGRAM_ALIGNMENT);
   buf = sp;
 
+  /* Avoid out-of-bounds access */
+
+  if (buf + len > (uintptr_t)tcb->stack_base_ptr + tcb->adj_stack_size)
+    {
+      len = (uintptr_t)tcb->stack_base_ptr + tcb->adj_stack_size - buf;
+    }
+
   elf_emit(cinfo, (FAR void *)buf, len);
 
   /* Align to page */
@@ -450,9 +482,16 @@ static void elf_emit_stack(FAR struct elf_dumpinfo_s *cinfo)
 
   if (cinfo->pid == INVALID_PROCESS_ID)
     {
+      FAR struct tcb_s *rtcb = running_task();
+
+      if (rtcb != NULL)
+        {
+          elf_emit_tcb_stack(cinfo, rtcb);
+        }
+
       for (i = 0; i < g_npidhash; i++)
         {
-          if (g_pidhash[i] != NULL)
+          if (g_pidhash[i] != NULL && g_pidhash[i] != rtcb)
             {
               elf_emit_tcb_stack(cinfo, g_pidhash[i]);
             }
@@ -633,9 +672,16 @@ static void elf_emit_phdr(FAR struct elf_dumpinfo_s *cinfo,
   phdr.p_align  = ELF_PAGESIZE;
   if (cinfo->pid == INVALID_PROCESS_ID)
     {
+      FAR struct tcb_s *rtcb = running_task();
+
+      if (rtcb != NULL)
+        {
+          elf_emit_tcb_phdr(cinfo, rtcb, &phdr, &offset);
+        }
+
       for (i = 0; i < g_npidhash; i++)
         {
-          if (g_pidhash[i] != NULL)
+          if (g_pidhash[i] != NULL && g_pidhash[i] != rtcb)
             {
               elf_emit_tcb_phdr(cinfo, g_pidhash[i], &phdr, &offset);
             }
@@ -670,6 +716,37 @@ static void elf_emit_phdr(FAR struct elf_dumpinfo_s *cinfo,
 
   elf_emit(cinfo, &phdr, sizeof(phdr));
 }
+
+/****************************************************************************
+ * Name: coredump_print_memory_regions
+ *
+ * Description:
+ *   Print out the memory range when coredump is generated.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_BOARD_COREDUMP_PRINT_REGIONS
+static void
+coredump_print_memory_regions(FAR const struct memory_region_s *regions)
+{
+  int i;
+
+  if (regions == NULL)
+    {
+      _alert("No memory regions defined.\n");
+      return;
+    }
+
+  _alert("Memory regions will be printed:\n");
+  for (i = 0; regions[i].start < regions[i].end; i++)
+    {
+      _alert("Region[%d] start=0x%" PRIxPTR ", end=0x%" PRIxPTR "\n",
+             i, regions[i].start, regions[i].end);
+      *(volatile int *)regions[i].start;
+      *(volatile int *)(regions[i].end - sizeof(int));
+    }
+}
+#endif
 
 /****************************************************************************
  * Name: coredump_dump_syslog
@@ -717,10 +794,10 @@ static void coredump_dump_syslog(pid_t pid)
   coredump(g_regions, stream, pid);
 
 #  ifdef CONFIG_BOARD_COREDUMP_COMPRESSION
-  _alert("Finish coredump (Compression Enabled). %s formatted\n",
+  _alert("Coredump finish (Compression Enabled). %s formatted\n",
          streamname);
 #  else
-  _alert("Finish coredump. %s formatted\n", streamname);
+  _alert("Coredump finish. %s formatted\n", streamname);
 #  endif
 
   setlogmask(logmask);
@@ -759,7 +836,7 @@ static void coredump_dump_dev(pid_t pid)
       return;
     }
 
-  _alert("Finish coredump, write %" PRIdOFF " bytes to %s\n",
+  _alert("Coredump finish, write %" PRIdOFF " bytes to %s\n",
          g_devstream.common.nput, CONFIG_BOARD_COREDUMP_DEVPATH);
 }
 #endif
@@ -857,7 +934,10 @@ int coredump_add_memory_region(FAR const void *ptr, size_t size,
       return -ENOMEM;
     }
 
-  memcpy(region, g_regions, sizeof(struct memory_region_s) * count);
+  if (g_regions != NULL)
+    {
+      memcpy(region, g_regions, sizeof(struct memory_region_s) * count);
+    }
 
   if (g_regions != NULL
 #ifdef CONFIG_BOARD_MEMORY_RANGE
@@ -930,6 +1010,10 @@ int coredump_initialize(void)
 
 void coredump_dump(pid_t pid)
 {
+#ifdef CONFIG_BOARD_COREDUMP_PRINT_REGIONS
+  coredump_print_memory_regions(g_regions);
+#endif
+
 #ifdef CONFIG_BOARD_COREDUMP_SYSLOG
   coredump_dump_syslog(pid);
 #endif

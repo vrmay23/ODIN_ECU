@@ -22,8 +22,8 @@
 
 set(SRCS nrf52_boot.c nrf52_bringup.c)
 
-if(CONFIG_BOARDCTL)
-  list(APPEND SRCS nrf52_appinit.c)
+if(CONFIG_NRF52_I2C0_MASTER)
+  list(APPEND SRCS nrf52_sensors.c)
 endif()
 
 if(CONFIG_ARCH_BUTTONS)
@@ -32,6 +32,16 @@ endif()
 
 if(CONFIG_IOEXPANDER_SX1509)
   list(APPEND SRCS nrf52_sx1509.c)
+endif()
+
+if(CONFIG_ADC)
+  list(APPEND SRCS nrf52_adc.c)
+endif()
+
+if(CONFIG_RGBLED
+   AND CONFIG_IOEXPANDER_SX1509
+   AND CONFIG_IOEXPANDER_PWM)
+  list(APPEND SRCS nrf52_rgbled.c)
 endif()
 
 target_sources(board PRIVATE ${SRCS})

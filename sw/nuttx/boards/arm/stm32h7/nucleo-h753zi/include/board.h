@@ -363,23 +363,33 @@
  * Timers driven from APB1 will be twice PCLK1
  */
 
-#define STM32_APB1_TIM2_CLKIN   (2*STM32_PCLK1_FREQUENCY)
-#define STM32_APB1_TIM3_CLKIN   (2*STM32_PCLK1_FREQUENCY)
-#define STM32_APB1_TIM4_CLKIN   (2*STM32_PCLK1_FREQUENCY)
-#define STM32_APB1_TIM5_CLKIN   (2*STM32_PCLK1_FREQUENCY)
-#define STM32_APB1_TIM6_CLKIN   (2*STM32_PCLK1_FREQUENCY)
-#define STM32_APB1_TIM7_CLKIN   (2*STM32_PCLK1_FREQUENCY)
-#define STM32_APB1_TIM12_CLKIN  (2*STM32_PCLK1_FREQUENCY)
-#define STM32_APB1_TIM13_CLKIN  (2*STM32_PCLK1_FREQUENCY)
-#define STM32_APB1_TIM14_CLKIN  (2*STM32_PCLK1_FREQUENCY)
+#define STM32_TIM2_CLKIN        (2*STM32_PCLK1_FREQUENCY)
+#define STM32_TIM3_CLKIN        (2*STM32_PCLK1_FREQUENCY)
+#define STM32_TIM4_CLKIN        (2*STM32_PCLK1_FREQUENCY)
+#define STM32_TIM5_CLKIN        (2*STM32_PCLK1_FREQUENCY)
+#define STM32_TIM6_CLKIN        (2*STM32_PCLK1_FREQUENCY)
+#define STM32_TIM7_CLKIN        (2*STM32_PCLK1_FREQUENCY)
+#define STM32_TIM12_CLKIN       (2*STM32_PCLK1_FREQUENCY)
+#define STM32_TIM13_CLKIN       (2*STM32_PCLK1_FREQUENCY)
+#define STM32_TIM14_CLKIN       (2*STM32_PCLK1_FREQUENCY)
 
 /* Timers driven from APB2 will be twice PCLK2 */
 
-#define STM32_APB2_TIM1_CLKIN   (2*STM32_PCLK2_FREQUENCY)
-#define STM32_APB2_TIM8_CLKIN   (2*STM32_PCLK2_FREQUENCY)
-#define STM32_APB2_TIM15_CLKIN  (2*STM32_PCLK2_FREQUENCY)
-#define STM32_APB2_TIM16_CLKIN  (2*STM32_PCLK2_FREQUENCY)
-#define STM32_APB2_TIM17_CLKIN  (2*STM32_PCLK2_FREQUENCY)
+#define STM32_TIM1_CLKIN        (2*STM32_PCLK2_FREQUENCY)
+#define STM32_TIM8_CLKIN        (2*STM32_PCLK2_FREQUENCY)
+#define STM32_TIM15_CLKIN       (2*STM32_PCLK2_FREQUENCY)
+#define STM32_TIM16_CLKIN       (2*STM32_PCLK2_FREQUENCY)
+#define STM32_TIM17_CLKIN       (2*STM32_PCLK2_FREQUENCY)
+
+/* LPTIM kernel clocks (reset values of RCC_D2CCIP2R LPTIM1SEL and
+ * RCC_D3CCIPR LPTIM2SEL / LPTIM345SEL): LPTIM1 on PCLK1, LPTIM2-5 on PCLK4
+ */
+
+#define STM32_LPTIM1_CLKIN      STM32_PCLK1_FREQUENCY
+#define STM32_LPTIM2_CLKIN      STM32_PCLK4_FREQUENCY
+#define STM32_LPTIM3_CLKIN      STM32_PCLK4_FREQUENCY
+#define STM32_LPTIM4_CLKIN      STM32_PCLK4_FREQUENCY
+#define STM32_LPTIM5_CLKIN      STM32_PCLK4_FREQUENCY
 
 /* Kernel Clock Configuration
  *
@@ -1226,6 +1236,25 @@
 #define GPIO_TIM1_CH3NOUT (GPIO_TIM1_CH3NOUT_3 | GPIO_SPEED_50MHz) /* PE12 */
 #define GPIO_TIM1_CH4OUT  (GPIO_TIM1_CH4OUT_2  | GPIO_SPEED_50MHz) /* PE14 */
 
+/* Quadrature encoder inputs and TIM3 PWM outputs.  Same pins as the
+ * upstream NuttX nucleo-h753zi board.
+ */
+
+#define GPIO_TIM1_CH1IN   (GPIO_TIM1_CH1IN_2   | GPIO_SPEED_50MHz) /*  PE9 */
+#define GPIO_TIM1_CH2IN   (GPIO_TIM1_CH2IN_2   | GPIO_SPEED_50MHz) /* PE11 */
+
+/* TIM3 */
+
+#define GPIO_TIM3_CH1OUT  (GPIO_TIM3_CH1OUT_2  | GPIO_SPEED_50MHz) /*  PB4 */
+#define GPIO_TIM3_CH2OUT  (GPIO_TIM3_CH2OUT_2  | GPIO_SPEED_50MHz) /*  PB5 */
+#define GPIO_TIM3_CH1IN   (GPIO_TIM3_CH1IN_2   | GPIO_SPEED_50MHz) /*  PB4 */
+#define GPIO_TIM3_CH2IN   (GPIO_TIM3_CH2IN_2   | GPIO_SPEED_50MHz) /*  PB5 */
+
+/* TIM4 */
+
+#define GPIO_TIM4_CH1IN   (GPIO_TIM4_CH1IN_2   | GPIO_SPEED_50MHz) /* PD12 */
+#define GPIO_TIM4_CH2IN   (GPIO_TIM4_CH2IN_2   | GPIO_SPEED_50MHz) /* PD13 */
+
 /* TODO: Add TIM2-8, TIM12-17 PWM configurations when needed */
 
 /****************************************************************************
@@ -1240,7 +1269,7 @@
  * Function Prototypes
  ****************************************************************************/
 
-#ifdef CONFIG_STM32H7_SPI
+#ifdef CONFIG_STM32_SPI
 
 /**
  * Name: stm32_spi_register_cs_device
@@ -1277,7 +1306,7 @@ int stm32_spi_register_cs_device(int spi_bus, uint32_t devid,
 
 int stm32_spi_unregister_cs_device(int spi_bus, uint32_t devid);
 
-#endif /* CONFIG_STM32H7_SPI */
+#endif /* CONFIG_STM32_SPI */
 
 int stm32_spi_initialize(void);
 

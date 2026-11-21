@@ -26,12 +26,13 @@
 
 #include <nuttx/config.h>
 
+#include <sys/param.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <fixedmath.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <arch/types.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
@@ -128,10 +129,6 @@
 
 #define SETENABLE_TYPE_PS              0
 #define SETENABLE_TYPE_ALS             1
-
-#ifndef itemsof
-#  define itemsof(array) (sizeof(array)/sizeof(array[0]))
-#endif
 
 /****************************************************************************
  * Private Types
@@ -488,7 +485,7 @@ static int apds9930als_seqinit(struct apds9930_dev_s *priv)
 
   seq_setinstruction(priv->seq,
                      g_apds9930alsinst,
-                     itemsof(g_apds9930alsinst));
+                     nitems(g_apds9930alsinst));
   seq_setsample(priv->seq,
                 APDS9930_ALS_BYTESPERSAMPLE,
                 0,
@@ -527,7 +524,7 @@ static int apds9930ps_seqinit(struct apds9930_dev_s *priv)
 
   seq_setinstruction(priv->seq,
                      g_apds9930psinst,
-                     itemsof(g_apds9930psinst));
+                     nitems(g_apds9930psinst));
   seq_setsample(priv->seq,
                 APDS9930_PS_BYTESPERSAMPLE,
                 0,
@@ -817,6 +814,7 @@ static int apds9930_ioctl_ps(struct file *filep, int cmd,
       case SNIOC_GETINTSTATUS:
         {
           uint8_t intstatus = apds9930_getreg8(priv, APDS9930_STATUS);
+
           *(uint8_t *)(uintptr_t)arg = intstatus;
           sninfo("Get proximity IntStatus 0x%02x\n", intstatus);
         }
@@ -974,7 +972,7 @@ int apds9930als_register(const char *devpath, int minor,
   /* Register the character driver */
 
   snprintf(path, sizeof(path), "%s%d", devpath, minor);
-  ret = register_driver(path, &g_apds9930alsfops, 0666, priv);
+  ret = register_driver(path, &g_apds9930alsfops, 0660, priv);
   if (ret < 0)
     {
       snerr("Failed to register driver: %d\n", ret);
@@ -1028,7 +1026,7 @@ int apds9930ps_register(const char *devpath, int minor,
   /* Register the character driver */
 
   snprintf(path, sizeof(path), "%s%d", devpath, minor);
-  ret = register_driver(path, &g_apds9930psfops, 0666, priv);
+  ret = register_driver(path, &g_apds9930psfops, 0660, priv);
   if (ret < 0)
     {
       snerr("Failed to register driver: %d\n", ret);

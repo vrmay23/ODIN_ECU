@@ -31,8 +31,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <semaphore.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
+#include <pthread.h>
 
 #include <nuttx/nx/nx.h>
 #include <nuttx/nx/nxtk.h>

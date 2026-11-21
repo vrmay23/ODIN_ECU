@@ -38,6 +38,19 @@
  *
  ****************************************************************************/
 
+/* WARNING for developers:
+ *
+ * This driver uses the legacy style of writing sensor drivers for NuttX. The
+ * project has since decided to adopt a new sensor framework in order to
+ * have a consistent API and feature-set.
+ *
+ * Sensors which use the uORB framework are typically suffixed "_uorb". You
+ * can also visit the documentation about the new sensor framework to learn
+ * more.
+ */
+
+#warning "This is a deprecated legacy sensor driver."
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
@@ -46,7 +59,7 @@
 
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <stdlib.h>
 
 #include <nuttx/kmalloc.h>
@@ -818,24 +831,24 @@ static int lsm303agr_selftest(FAR struct lsm303agr_dev_s *priv,
 
   switch (mode)
     {
-    case 0:
-      {
-        sninfo("SELFTEST ACCELERO DISABLED\n");
-        lsm303agr_writereg8(priv, LSM303AGR_CTRL_REG1_A, 0x00);
-        lsm303agr_writereg8(priv, LSM303AGR_CTRL_REG4_A, 0x01);
-      }
-      break;
+      case 0:
+        {
+          sninfo("SELFTEST ACCELERO DISABLED\n");
+          lsm303agr_writereg8(priv, LSM303AGR_CTRL_REG1_A, 0x00);
+          lsm303agr_writereg8(priv, LSM303AGR_CTRL_REG4_A, 0x01);
+        }
+        break;
 
-    case 1:
-      {
-        sninfo("SELFTEST MAGNETO DISABLED\n");
-        lsm303agr_writereg8(priv, LSM303AGR_CFG_REG_C_M, 0x10);
-        lsm303agr_writereg8(priv, LSM303AGR_CFG_REG_A_M, 0x83);
-      }
-      break;
+      case 1:
+        {
+          sninfo("SELFTEST MAGNETO DISABLED\n");
+          lsm303agr_writereg8(priv, LSM303AGR_CFG_REG_C_M, 0x10);
+          lsm303agr_writereg8(priv, LSM303AGR_CFG_REG_A_M, 0x83);
+        }
+        break;
 
-    default:
-      break;
+      default:
+        break;
     }
 
   return OK;
@@ -1181,7 +1194,7 @@ static int lsm303agr_register(FAR const char *devpath,
 
   /* Register the character driver */
 
-  ret = register_driver(devpath, &g_fops, 0666, priv);
+  ret = register_driver(devpath, &g_fops, 0600, priv);
   if (ret < 0)
     {
       snerr("ERROR: Failed to register driver: %d\n", ret);

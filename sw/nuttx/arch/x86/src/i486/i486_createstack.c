@@ -28,10 +28,11 @@
 
 #include <sys/types.h>
 #include <stdint.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <sched.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/kmalloc.h>
 #include <nuttx/arch.h>
@@ -209,5 +210,5 @@ int up_create_stack(struct tcb_s *tcb, size_t stack_size, uint8_t ttype)
       return OK;
     }
 
-  return ERROR;
+  return -ENOMEM;
 }

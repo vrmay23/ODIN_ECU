@@ -60,7 +60,7 @@
 
 #include "xtensa.h"
 #include "chip.h"
-#include "esp32s3_irq.h"
+#include "esp_irq.h"
 #include "hardware/esp32s3_systimer.h"
 #include "hardware/esp32s3_system.h"
 #include "hardware/esp32s3_soc.h"
@@ -76,9 +76,9 @@
 #define CTICK_PER_SEC         (ESP32S3_SYSTIMER_TICKS_PER_SEC)
 #define CTICK_PER_USEC        (CTICK_PER_SEC / USEC_PER_SEC)
 
-#define SEC_2_CTICK(s)        ((s) * CTICK_PER_SEC)
-#define USEC_2_CTICK(us)      ((us) * CTICK_PER_USEC)
-#define NSEC_2_CTICK(nsec)    (((nsec) * CTICK_PER_USEC) / NSEC_PER_USEC)
+#define SEC_2_CTICK(s)        ((uint64_t)(s) * CTICK_PER_SEC)
+#define USEC_2_CTICK(us)      ((uint64_t)(us) * CTICK_PER_USEC)
+#define NSEC_2_CTICK(nsec)    (((uint64_t)(nsec) * CTICK_PER_USEC) / NSEC_PER_USEC)
 
 #define CTICK_2_SEC(tick)     ((tick) / CTICK_PER_SEC)
 #define CTICK_2_USEC(tick)    ((tick) / CTICK_PER_USEC)
@@ -148,7 +148,7 @@ static inline uint64_t tickless_getcounter(void)
     }
   while (lo_start != lo);
 
-  counter = ((uint64_t) hi << 32) | lo;
+  counter = ((uint64_t)hi << 32) | lo;
 
   return counter;
 }
@@ -171,7 +171,7 @@ static inline uint64_t tickless_getalarmvalue(void)
 {
   uint32_t hi = getreg32(SYSTIMER_TARGET0_HI_REG);
   uint32_t lo = getreg32(SYSTIMER_TARGET0_LO_REG);
-  uint64_t ticks = ((uint64_t) hi << 32) | lo;
+  uint64_t ticks = ((uint64_t)hi << 32) | lo;
 
   return ticks;
 }
@@ -194,6 +194,13 @@ static void IRAM_ATTR tickless_setcounter(uint64_t ticks)
 {
   uint64_t alarm_ticks = tickless_getcounter() + ticks;
 
+  /* Disable the alarm while the new target is loaded.  The comparator is
+   * still enabled after the previous alarm fired, so a target that is
+   * already due would fire on load, before the stale interrupt is cleared.
+   */
+
+  modifyreg32(SYSTIMER_CONF_REG, SYSTIMER_TARGET0_WORK_EN, 0);
+
   /* Select unit0 to comp0 */
 
   modifyreg32(SYSTIMER_TARGET0_CONF_REG, SYSTIMER_TARGET0_TIMER_UNIT_SEL, 0);
@@ -211,14 +218,17 @@ static void IRAM_ATTR tickless_setcounter(uint64_t ticks)
 
   putreg32(SYSTIMER_TIMER_COMP0_LOAD, SYSTIMER_COMP0_LOAD_REG);
 
-  /* Enable alarm */
-
-  modifyreg32(SYSTIMER_CONF_REG, 0, SYSTIMER_TARGET0_WORK_EN);
-
-  /* Enable interrupt */
+  /* Clear and enable the interrupt before enabling the alarm.  A target
+   * that has already passed fires as soon as the alarm is enabled, and
+   * clearing the interrupt after that would lose it.
+   */
 
   modifyreg32(SYSTIMER_INT_CLR_REG, 0, SYSTIMER_TARGET0_INT_CLR);
   modifyreg32(SYSTIMER_INT_ENA_REG, 0, SYSTIMER_TARGET0_INT_ENA);
+
+  /* Enable alarm */
+
+  modifyreg32(SYSTIMER_CONF_REG, 0, SYSTIMER_TARGET0_WORK_EN);
 }
 
 /****************************************************************************
@@ -246,6 +256,7 @@ static int IRAM_ATTR tickless_isr(int irq, void *context, void *arg)
 
   uint64_t unit_ticks = tickless_getcounter();
   uint64_t alarm_ticks = tickless_getalarmvalue();
+
   if (unit_ticks < alarm_ticks)
     {
       modifyreg32(SYSTIMER_CONF_REG, 0, SYSTIMER_TARGET0_WORK_EN);
@@ -430,8 +441,8 @@ int IRAM_ATTR up_timer_start(const struct timespec *ts)
       up_timer_cancel(NULL);
     }
 
-  cpu_ticks = SEC_2_CTICK((uint64_t)ts->tv_sec) +
-              NSEC_2_CTICK((uint64_t)ts->tv_nsec);
+  cpu_ticks = SEC_2_CTICK(ts->tv_sec) +
+              NSEC_2_CTICK(ts->tv_nsec);
 
   tickless_setcounter(cpu_ticks);
   g_timer_started = true;
@@ -472,14 +483,10 @@ void up_timer_initialize(void)
 
   g_timer_started = false;
 
-  cpuint = esp32s3_setup_irq(0, ESP32S3_PERIPH_SYSTIMER_TARGET0, 1,
-                             ESP32S3_CPUINT_LEVEL);
+  cpuint = esp_setup_irq(ESP32S3_PERIPH_SYSTIMER_TARGET0, 1,
+                         ESP_IRQ_TRIGGER_LEVEL, tickless_isr, NULL);
 
   DEBUGASSERT(cpuint >= 0);
-
-  /* Attach the timer interrupt. */
-
-  irq_attach(ESP32S3_IRQ_SYSTIMER_TARGET0, tickless_isr, NULL);
 
   /* Enable the allocated CPU interrupt. */
 

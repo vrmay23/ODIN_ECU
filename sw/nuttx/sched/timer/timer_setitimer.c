@@ -27,12 +27,46 @@
 #include <nuttx/config.h>
 
 #include <errno.h>
+#include <signal.h>
+#include <string.h>
 #include <time.h>
+#include <sys/param.h>
 #include <sys/time.h>
 
 #include "sched/sched.h"
 
 #ifndef CONFIG_DISABLE_POSIX_TIMERS
+
+/****************************************************************************
+ * Private Functions
+ ****************************************************************************/
+
+/****************************************************************************
+ * Name: setitimer_create
+ *
+ * Description:
+ *   Create the timer of an interval timer.  ITIMER_VIRTUAL and ITIMER_PROF
+ *   both count the CPU time of the process.
+ *
+ ****************************************************************************/
+
+static int setitimer_create(int which, FAR timer_t *itimer)
+{
+#if CONFIG_SCHED_CRITMONITOR_MAXTIME_THREAD >= 0
+  struct sigevent event;
+
+  if (which != ITIMER_REAL)
+    {
+      memset(&event, 0, sizeof(event));
+      event.sigev_notify = SIGEV_SIGNAL;
+      event.sigev_signo  = which == ITIMER_VIRTUAL ? SIGVTALRM : SIGPROF;
+
+      return timer_create(CLOCK_PROCESS_CPUTIME_ID, &event, itimer);
+    }
+#endif
+
+  return timer_create(CLOCK_REALTIME, NULL, itimer);
+}
 
 /****************************************************************************
  * Public Functions
@@ -89,41 +123,42 @@
 int setitimer(int which, FAR const struct itimerval *value,
               FAR struct itimerval *ovalue)
 {
-  FAR struct tcb_s *rtcb;
+  FAR struct tcb_s *rtcb = this_task();
+  FAR timer_t *itimer;
   struct itimerspec spec;
   struct itimerspec ospec;
   int ret = OK;
 
-  if (which != ITIMER_REAL || !value)
+  if (which < 0 || which >= nitems(rtcb->group->itimer) || !value)
     {
       set_errno(EINVAL);
-      return ERROR;
+      ret = ERROR;
     }
-
-  rtcb = this_task();
-
-  nxrmutex_lock(&rtcb->group->tg_mutex);
-
-  if (!rtcb->group->itimer)
+  else
     {
-      ret = timer_create(CLOCK_REALTIME, NULL, &rtcb->group->itimer);
-    }
+      itimer = &rtcb->group->itimer[which];
 
-  nxrmutex_unlock(&rtcb->group->tg_mutex);
+      nxrmutex_lock(&rtcb->group->tg_mutex);
 
-  if (ret != OK)
-    {
-      return ret;
-    }
+      if (*itimer == NULL)
+        {
+          ret = setitimer_create(which, itimer);
+        }
 
-  TIMEVAL_TO_TIMESPEC(&value->it_value, &spec.it_value);
-  TIMEVAL_TO_TIMESPEC(&value->it_interval, &spec.it_interval);
+      nxrmutex_unlock(&rtcb->group->tg_mutex);
 
-  ret = timer_settime(rtcb->group->itimer, 0, &spec, ovalue ? &ospec : NULL);
-  if (ret == OK && ovalue)
-    {
-      TIMESPEC_TO_TIMEVAL(&ovalue->it_value, &ospec.it_value);
-      TIMESPEC_TO_TIMEVAL(&ovalue->it_interval, &ospec.it_interval);
+      if (ret == OK)
+        {
+          TIMEVAL_TO_TIMESPEC(&value->it_value, &spec.it_value);
+          TIMEVAL_TO_TIMESPEC(&value->it_interval, &spec.it_interval);
+
+          ret = timer_settime(*itimer, 0, &spec, ovalue ? &ospec : NULL);
+          if (ret == OK && ovalue)
+            {
+              TIMESPEC_TO_TIMEVAL(&ovalue->it_value, &ospec.it_value);
+              TIMESPEC_TO_TIMEVAL(&ovalue->it_interval, &ospec.it_interval);
+            }
+        }
     }
 
   return ret;

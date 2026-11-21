@@ -28,10 +28,17 @@
 
 #include <stdio.h>
 #include <syslog.h>
+#include <unistd.h>
 #include <nuttx/ascii.h>
 #include <sys/param.h>
 #include <nxboot.h>
 #include <sys/boardctl.h>
+
+#ifdef CONFIG_NXBOOT_WATCHDOG
+#include <sys/ioctl.h>
+#include <fcntl.h>
+#include <nuttx/timers/watchdog.h>
+#endif
 
 /****************************************************************************
  * Private Types
@@ -48,13 +55,17 @@ static bool g_progress_percent_started = false;
 #endif
 #endif
 
+#ifdef CONFIG_NXBOOT_WATCHDOG
+static int wdog_fd = -1;
+#endif
+
 /****************************************************************************
  * Private Data
  ****************************************************************************/
 
 #ifdef CONFIG_NXBOOT_PRINTF_PROGRESS
 
-#  ifdef CONFIG_NXBOOT_PRINTF_PROGRESS_PERCENT  
+#  ifdef CONFIG_NXBOOT_PRINTF_PROGRESS_PERCENT
 static const char backtab[] =
 {
   ASCII_BS, ASCII_BS, ASCII_BS, ASCII_BS, '\0',
@@ -95,6 +106,37 @@ static const char *progress_msgs[] =
  ****************************************************************************/
 
 /****************************************************************************
+ * Name: nxboot_ping_watchdog
+ *
+ * Description:
+ *   If enabled, this function pings the watchdog when called.
+ *
+ * Returned Value:
+ *   Zero on success, negative value on error.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_NXBOOT_WATCHDOG
+int nxboot_ping_watchdog(void)
+{
+  int ret;
+
+  if (wdog_fd < 0)
+    {
+      return wdog_fd;
+    }
+
+  ret = ioctl(wdog_fd, WDIOC_KEEPALIVE, 0);
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "Failed to ping watchdog: %d", errno);
+    }
+
+  return ret;
+}
+#endif
+
+/****************************************************************************
  * Name: nxboot_progress
  *
  * Description:
@@ -124,7 +166,7 @@ static const char *progress_msgs[] =
  ****************************************************************************/
 
 #ifdef CONFIG_NXBOOT_PROGRESS
-void nxboot_progress(enum progress_type_e type, ...)
+void nxboot_progress(int type, ...)
 {
 #ifdef CONFIG_NXBOOT_PRINTF_PROGRESS
   va_list arg;
@@ -136,6 +178,7 @@ void nxboot_progress(enum progress_type_e type, ...)
       case nxboot_info:
         {
           int idx = va_arg(arg, int);
+
           assert(progress_msgs[idx]);
           if (strlen(progress_msgs[idx]) == 0)
             {
@@ -145,10 +188,11 @@ void nxboot_progress(enum progress_type_e type, ...)
 
           dprintf(STDOUT_FILENO, "%s\n", progress_msgs[idx]);
         }
-      break;
+        break;
       case nxboot_error:
         {
           int idx = va_arg(arg, int);
+
           assert(progress_msgs[idx]);
           if (strlen(progress_msgs[idx]) == 0)
             {
@@ -158,10 +202,11 @@ void nxboot_progress(enum progress_type_e type, ...)
 
           dprintf(STDOUT_FILENO, "ERROR: %s\n", progress_msgs[idx]);
         }
-      break;
+        break;
       case nxboot_progress_start:
         {
           int idx = va_arg(arg, int);
+
           assert(progress_msgs[idx]);
           if (strlen(progress_msgs[idx]) == 0)
             {
@@ -172,7 +217,7 @@ void nxboot_progress(enum progress_type_e type, ...)
           dprintf(STDOUT_FILENO, "%s", progress_msgs[idx]);
           g_progress_started = true;
         }
-      break;
+        break;
       case nxboot_progress_dot:
         {
           assert(g_progress_started);
@@ -186,8 +231,8 @@ void nxboot_progress(enum progress_type_e type, ...)
               dprintf(STDOUT_FILENO, ".");
             }
         }
-      break;
-#ifdef CONFIG_NXBOOT_PRINTF_PROGRESS_PERCENT      
+        break;
+#ifdef CONFIG_NXBOOT_PRINTF_PROGRESS_PERCENT
       case nxboot_progress_percent:
         {
           assert(g_progress_started);
@@ -199,6 +244,7 @@ void nxboot_progress(enum progress_type_e type, ...)
           else
             {
               int percent = va_arg(arg, int);
+
               if (!g_progress_percent_started)
                 {
                   g_progress_percent_started = true;
@@ -212,7 +258,7 @@ void nxboot_progress(enum progress_type_e type, ...)
               dprintf(STDOUT_FILENO, "%3d%%", MIN(percent, 100));
             }
         }
-      break;
+        break;
 #endif
       case nxboot_progress_end:
         {
@@ -228,18 +274,18 @@ void nxboot_progress(enum progress_type_e type, ...)
             }
 
           g_progress_started = false;
-#ifdef CONFIG_NXBOOT_PRINTF_PROGRESS_PERCENT   
+#ifdef CONFIG_NXBOOT_PRINTF_PROGRESS_PERCENT
           g_progress_percent_started = false;
 #endif
         }
-      break;
+        break;
       default:
         {
           assert(false);
           syslog(LOG_ERR, "Invalid progress message type: %d\n", type);
           dprintf(STDOUT_FILENO, "progress: unknown type!\n");
         }
-      break;
+        break;
     }
 
   va_end(arg);
@@ -264,20 +310,25 @@ int main(int argc, FAR char *argv[])
   FAR struct boardioc_reset_cause_s cause;
 #endif
 
-#if defined(CONFIG_BOARDCTL) && !defined(CONFIG_NSH_ARCHINIT)
-  /* Perform architecture-specific initialization (if configured) */
-
-  boardctl(BOARDIOC_INIT, 0);
-
 #ifdef CONFIG_BOARDCTL_FINALINIT
   /* Perform architecture-specific final-initialization (if configured) */
 
   boardctl(BOARDIOC_FINALINIT, 0);
 #endif
-#endif
 
   syslog(LOG_INFO, "*** nxboot ***\n");
   nxboot_progress(nxboot_info, startup_msg);
+
+#ifdef CONFIG_NXBOOT_WATCHDOG
+  wdog_fd = open(CONFIG_NXBOOT_WATCHDOG_DEVPATH, O_RDONLY);
+  if (wdog_fd < 0)
+    {
+      syslog(LOG_ERR, "Failed to open watchdog device \"%s\": %d",
+             CONFIG_NXBOOT_WATCHDOG_DEVPATH, errno);
+    }
+#endif
+
+  nxboot_ping_watchdog();
 
 #ifdef CONFIG_NXBOOT_SWRESET_ONLY
   check_only = true;
@@ -311,6 +362,8 @@ int main(int argc, FAR char *argv[])
   syslog(LOG_INFO, "Found bootable image, boot from primary.\n");
   nxboot_progress(nxboot_info, found_bootable_image);
 
+  nxboot_ping_watchdog();
+
 #ifdef CONFIG_NXBOOT_COPY_TO_RAM
   syslog(LOG_INFO, "Copying image to RAM.\n");
   nxboot_ramcopy();
@@ -320,6 +373,13 @@ int main(int argc, FAR char *argv[])
 
   info.path        = CONFIG_NXBOOT_PRIMARY_SLOT_PATH;
   info.header_size = CONFIG_NXBOOT_HEADER_SIZE;
+
+#ifdef CONFIG_NXBOOT_WATCHDOG
+  if (wdog_fd >= 0)
+    {
+      close(wdog_fd);
+    }
+#endif
 
   ret = boardctl(BOARDIOC_BOOT_IMAGE, (uintptr_t)&info);
 

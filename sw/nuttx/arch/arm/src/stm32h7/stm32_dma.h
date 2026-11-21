@@ -99,13 +99,9 @@ typedef void (*dma_callback_t)(DMA_HANDLE handle, uint8_t status, void *arg);
 
 #ifndef __ASSEMBLY__
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -194,7 +190,7 @@ size_t stm32_dmaresidual(DMA_HANDLE handle);
  * Name: stm32_dmacapable
  ****************************************************************************/
 
-#ifdef CONFIG_STM32H7_DMACAPABLE
+#ifdef CONFIG_STM32_DMACAPABLE
 bool stm32_dmacapable(DMA_HANDLE handle, stm32_dmacfg_t *cfg);
 #else
 #  define stm32_dmacapable(handle, cfg) (true)
@@ -210,7 +206,6 @@ void stm32_dmadump(DMA_HANDLE handle, const char *msg);
 #  define stm32_dmadump(handle,msg)
 #endif
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

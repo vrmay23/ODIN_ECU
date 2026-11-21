@@ -27,7 +27,7 @@
 #ifdef CONFIG_ESPRESSIF_I2C_PERIPH_MASTER_MODE
 
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -42,13 +42,14 @@
 #include <nuttx/irq.h>
 #include <nuttx/i2c/i2c_master.h>
 #include <nuttx/mutex.h>
+#include <nuttx/power/pm.h>
 #include <nuttx/semaphore.h>
 
 #include <arch/board/board.h>
 
-#include "esp32s3_gpio.h"
+#include "esp_gpio.h"
 #include "esp32s3_i2c.h"
-#include "esp32s3_irq.h"
+#include "esp_irq.h"
 
 #include "xtensa.h"
 #include "hardware/esp32s3_gpio_sigmap.h"
@@ -87,6 +88,19 @@
 
 #define ESP32S3_I2CTIMEOTICKS \
     (SEC2TICK(CONFIG_ESP32S3_I2CTIMEOSEC) + MSEC2TICK(CONFIG_ESP32S3_I2CTIMEOMS))
+
+/* Light sleep gates the APB clock mid-transfer, so an in-flight transfer
+ * never completes and times out.  PM_IDLE is the lightest stay that keeps
+ * the domain out of PM_STANDBY/PM_SLEEP without blocking plain WFI idle.
+ */
+
+#ifdef CONFIG_PM
+#  define i2c_pm_stay()  pm_stay(PM_IDLE_DOMAIN, PM_IDLE)
+#  define i2c_pm_relax() pm_relax(PM_IDLE_DOMAIN, PM_IDLE)
+#else
+#  define i2c_pm_stay()
+#  define i2c_pm_relax()
+#endif
 
 /* Default option */
 
@@ -779,17 +793,18 @@ static void i2c_init_clock(struct esp32s3_i2c_priv_s *priv,
 static void i2c_init(struct esp32s3_i2c_priv_s *priv)
 {
   const struct esp32s3_i2c_config_s *config = priv->config;
+
   if (priv->id != ESP32S3_RTC_I2C)
     {
-      esp32s3_gpiowrite(config->scl_pin, 1);
-      esp32s3_configgpio(config->scl_pin, INPUT_PULLUP | OUTPUT_OPEN_DRAIN);
-      esp32s3_gpio_matrix_out(config->scl_pin, config->scl_outsig, 0, 0);
-      esp32s3_gpio_matrix_in(config->scl_pin, config->scl_insig, 0);
+      esp_gpiowrite(config->scl_pin, 1);
+      esp_configgpio(config->scl_pin, INPUT_PULLUP | OUTPUT_OPEN_DRAIN);
+      esp_gpio_matrix_out(config->scl_pin, config->scl_outsig, 0, 0);
+      esp_gpio_matrix_in(config->scl_pin, config->scl_insig, 0);
 
-      esp32s3_gpiowrite(config->sda_pin, 1);
-      esp32s3_configgpio(config->sda_pin, INPUT_PULLUP | OUTPUT_OPEN_DRAIN);
-      esp32s3_gpio_matrix_out(config->sda_pin, config->sda_outsig, 0, 0);
-      esp32s3_gpio_matrix_in(config->sda_pin, config->sda_insig, 0);
+      esp_gpiowrite(config->sda_pin, 1);
+      esp_configgpio(config->sda_pin, INPUT_PULLUP | OUTPUT_OPEN_DRAIN);
+      esp_gpio_matrix_out(config->sda_pin, config->sda_outsig, 0, 0);
+      esp_gpio_matrix_in(config->sda_pin, config->sda_insig, 0);
 
       /* Enable I2C hardware */
 
@@ -1136,6 +1151,12 @@ static int i2c_transfer(struct i2c_master_s *dev, struct i2c_msg_s *msgs,
       return ret;
     }
 
+  /* Hold the domain out of light sleep for the whole transfer -- see the
+   * comment on i2c_pm_stay() above.
+   */
+
+  i2c_pm_stay();
+
   /* If previous state is different than idle,
    * reset the FSMC to the idle state.
    */
@@ -1256,6 +1277,7 @@ static int i2c_transfer(struct i2c_master_s *dev, struct i2c_msg_s *msgs,
   /* Dump the trace result */
 
   i2c_tracedump(priv);
+  i2c_pm_relax();
   nxmutex_unlock(&priv->lock);
 
   return ret;
@@ -1484,15 +1506,16 @@ static void i2c_traceevent(struct esp32s3_i2c_priv_s *priv,
 #ifdef CONFIG_I2C_TRACE
 static void i2c_tracedump(struct esp32s3_i2c_priv_s *priv)
 {
-  syslog(LOG_DEBUG, "Elapsed time: %" PRIu32 "\n",
+  syslog(LOG_DEBUG, "Elapsed time: %" PRId64 "\n",
          clock_systime_ticks() - priv->start_time);
 
   for (int i = 0; i < priv->tndx; i++)
     {
       struct esp32s3_trace_s *trace = &priv->trace[i];
+
       syslog(LOG_DEBUG,
              "%2d. STATUS: %08" PRIx32 " COUNT: %3" PRIu32 " EVENT: %s(%2d)"
-             " PARM: %08" PRIx32 " TIME: %" PRIu32 "\n",
+             " PARM: %08" PRIx32 " TIME: %" PRId64 "\n",
              i + 1, trace->status, trace->count, g_trace_names[trace->event],
              trace->event, trace->parm, trace->time - priv->start_time);
     }
@@ -1527,6 +1550,7 @@ static int i2c_irq(int cpuint, void *context, void *arg)
    */
 
   uint32_t irq_status = getreg32(I2C_INT_STATUS_REG(priv->id));
+
   putreg32(irq_status, I2C_INT_CLR_REG(priv->id));
 
   i2c_process(priv, irq_status);
@@ -1731,8 +1755,11 @@ struct i2c_master_s *esp32s3_i2cbus_initialize(int port)
       /* Set up to receive peripheral interrupts on the current CPU */
 
       priv->cpu = this_cpu();
-      priv->cpuint = esp32s3_setup_irq(priv->cpu, config->periph,
-                                       1, ESP32S3_CPUINT_LEVEL);
+      priv->cpuint = esp_setup_irq(config->periph,
+                                  1,
+                                  ESP_IRQ_TRIGGER_LEVEL,
+                                  i2c_irq,
+                                  priv);
       if (priv->cpuint < 0)
         {
           /* Failed to allocate a CPU interrupt of this type */
@@ -1740,16 +1767,6 @@ struct i2c_master_s *esp32s3_i2cbus_initialize(int port)
           priv->refs--;
           nxmutex_unlock(&priv->lock);
 
-          return NULL;
-        }
-
-      ret = irq_attach(config->irq, i2c_irq, priv);
-      if (ret != OK)
-        {
-          esp32s3_teardown_irq(priv->cpu, config->periph, priv->cpuint);
-          priv->refs--;
-
-          nxmutex_unlock(&priv->lock);
           return NULL;
         }
 
@@ -1801,7 +1818,7 @@ int esp32s3_i2cbus_uninitialize(struct i2c_master_s *dev)
     {
 #ifndef CONFIG_I2C_POLLED
       up_disable_irq(priv->config->irq);
-      esp32s3_teardown_irq(priv->cpu, priv->config->periph, priv->cpuint);
+      esp_teardown_irq(priv->config->periph, priv->cpuint);
 #endif
 
       i2c_deinit(priv);

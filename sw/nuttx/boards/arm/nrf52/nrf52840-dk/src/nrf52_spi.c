@@ -29,7 +29,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/spi/spi.h>
 
@@ -162,7 +162,7 @@ uint8_t nrf52_spi1status(struct spi_dev_s *dev, uint32_t devid)
 }
 #endif
 
-#ifdef CONFIG_nrf52_SPI2_MASTER
+#ifdef CONFIG_NRF52_SPI2_MASTER
 void nrf52_spi2select(struct spi_dev_s *dev, uint32_t devid,
                       bool selected)
 {

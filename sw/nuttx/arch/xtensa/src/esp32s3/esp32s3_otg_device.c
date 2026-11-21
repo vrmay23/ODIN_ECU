@@ -33,7 +33,7 @@
 #include <string.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/kmalloc.h>
@@ -42,6 +42,7 @@
 #include <nuttx/usb/usbdev_trace.h>
 
 #include <nuttx/irq.h>
+#include <nuttx/spinlock.h>
 #include <arch/board/board.h>
 
 #include "xtensa.h"
@@ -49,10 +50,10 @@
 #include "hardware/esp32s3_system.h"
 #include "hardware/esp32s3_gpio_sigmap.h"
 #include "hardware/esp32s3_usb_wrap.h"
-#include "hardware/esp32s3_rtccntl.h"
+#include "soc/rtc_cntl_reg.h"
 #include "hardware/esp32s3_pinmap.h"
-#include "esp32s3_gpio.h"
-#include "esp32s3_irq.h"
+#include "esp_gpio.h"
+#include "esp_irq.h"
 #include "esp32s3_otg.h"
 
 /****************************************************************************
@@ -63,14 +64,18 @@
 
 /* USB hardware definition */
 
-#define ESP32S3_FIFO_SIZE       (1280)
+/* GHWCFG3 reports a 200-word data FIFO.  Sizing past it places the IN
+ * TxFIFOs beyond the FIFO RAM, where they alias the RxFIFO.
+ */
+
+#define ESP32S3_FIFO_SIZE       (800)
 #define ESP32S3_FIFO_WORDS      (ESP32S3_FIFO_SIZE >> 2)
 
 /* EP0 + additional EP */
 
 #define ESP32S3_ENDPOINT_NUM    (CONFIG_ESP32S3_OTG_ENDPOINT_NUM + 1)
 
-/* There is 1.25Kb of FIFO memory.  The default partitions this memory
+/* There are 800 bytes of FIFO memory.  The default partitions this memory
  * so that there is a TxFIFO allocated for each endpoint and with more
  * memory provided for the common RxFIFO.  A more knowledge-able
  * configuration would not allocate any TxFIFO space to OUT endpoints.
@@ -410,6 +415,7 @@ struct esp32s3_req_s
 {
   struct usbdev_req_s req;      /* Standard USB request */
   struct esp32s3_req_s *flink;  /* Supports a singly linked list */
+  uint32_t sent;                /* Bytes completed by XFRC */
 };
 
 /* This is the internal representation of an endpoint */
@@ -435,6 +441,11 @@ struct esp32s3_ep_s
   uint8_t isin:1;               /* 1: IN Endpoint */
   uint8_t odd:1;                /* 1: Odd frame */
   uint8_t zlp:1;                /* 1: Transmit a zero-length-packet (IN EPs only) */
+
+  /* Request whose packet is in the FIFO */
+
+  struct esp32s3_req_s *inflight;
+  uint32_t inflight_len;        /* Length of the in-flight packet */
 };
 
 /* This structure retains the state of the USB device controller */
@@ -451,6 +462,10 @@ struct esp32s3_usbdev_s
   /* The bound device class driver */
 
   struct usbdevclass_driver_s *driver;
+
+  /* Protects the per-endpoint request queues and active state. */
+
+  spinlock_t lock;
 
   /* ESP32-S3-specific fields */
 
@@ -920,7 +935,11 @@ static void esp32s3_putreg(uint32_t val, uint32_t addr)
 static struct esp32s3_req_s *esp32s3_req_remfirst(
                                 struct esp32s3_ep_s *privep)
 {
-  struct esp32s3_req_s *ret = privep->head;
+  struct esp32s3_req_s *ret;
+  irqstate_t flags;
+
+  flags = spin_lock_irqsave(&privep->dev->lock);
+  ret = privep->head;
 
   if (ret)
     {
@@ -933,6 +952,7 @@ static struct esp32s3_req_s *esp32s3_req_remfirst(
       ret->flink = NULL;
     }
 
+  spin_unlock_irqrestore(&privep->dev->lock, flags);
   return ret;
 }
 
@@ -947,7 +967,11 @@ static struct esp32s3_req_s *esp32s3_req_remfirst(
 static bool esp32s3_req_addlast(struct esp32s3_ep_s *privep,
                                 struct esp32s3_req_s *req)
 {
-  bool is_empty = !privep->head;
+  bool is_empty;
+  irqstate_t flags;
+
+  flags = spin_lock_irqsave(&privep->dev->lock);
+  is_empty = !privep->head;
 
   req->flink = NULL;
   if (is_empty)
@@ -961,6 +985,7 @@ static bool esp32s3_req_addlast(struct esp32s3_ep_s *privep,
       privep->tail = req;
     }
 
+  spin_unlock_irqrestore(&privep->dev->lock, flags);
   return is_empty;
 }
 
@@ -1180,6 +1205,7 @@ static void esp32s3_epin_transfer(struct esp32s3_ep_s *privep,
        */
 
       uint32_t status = esp32s3_getreg(ESP32S3_OTG_DSTS);
+
       if ((status & OTG_DSTS_SOFFN0) == OTG_DSTS_SOFFN_EVEN)
         {
           regval |= OTG_DIEPCTL_SEVNFRM;
@@ -1223,6 +1249,28 @@ static void esp32s3_epin_request(struct esp32s3_usbdev_s *priv,
   int nwords;
   int bytesleft;
 
+  if (privep->active)
+    {
+      return;
+    }
+
+  /* If the FIFO still contains stale bytes from a disabled transfer, drop
+   * them before programming the next request.
+   */
+
+  {
+    uint32_t depth = esp32s3_getreg(ESP32S3_OTG_DIEPTXF(privep->epphy));
+    uint32_t free  = esp32s3_getreg(ESP32S3_OTG_DTXFSTS(privep->epphy));
+
+    depth &= OTG_DIEPTXF_INEPTXFD_MASK;
+    depth >>= OTG_DIEPTXF_INEPTXFD_SHIFT;
+
+    if (depth > (free & OTG_DTXFSTS_MASK))
+      {
+        esp32s3_txfifo_flush(OTG_GRSTCTL_TXFNUM_D(privep->epphy));
+      }
+  }
+
   /* We get here in one of four possible ways.  From three interrupting
    * events:
    *
@@ -1250,6 +1298,19 @@ static void esp32s3_epin_request(struct esp32s3_usbdev_s *priv,
   if (!privreq)
     {
       usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_EPINREQEMPTY), privep->epphy);
+
+      {
+        uint32_t depth = esp32s3_getreg(ESP32S3_OTG_DIEPTXF(privep->epphy));
+        uint32_t free  = esp32s3_getreg(ESP32S3_OTG_DTXFSTS(privep->epphy));
+
+        depth &= OTG_DIEPTXF_INEPTXFD_MASK;
+        depth >>= OTG_DIEPTXF_INEPTXFD_SHIFT;
+
+        if (depth > (free & OTG_DTXFSTS_MASK))
+          {
+            esp32s3_txfifo_flush(OTG_GRSTCTL_TXFNUM_D(privep->epphy));
+          }
+      }
 
       /* There is no TX transfer in progress and no new pending TX requests
        * to send.  To stop transmitting any data on a particular IN endpoint,
@@ -1376,6 +1437,7 @@ static void esp32s3_epin_request(struct esp32s3_usbdev_s *priv,
            */
 
           uint32_t empmsk = esp32s3_getreg(ESP32S3_OTG_DIEPEMPMSK);
+
           empmsk |= OTG_DIEPEMPMSK(privep->epphy);
           esp32s3_putreg(empmsk, ESP32S3_OTG_DIEPEMPMSK);
 
@@ -1408,6 +1470,12 @@ static void esp32s3_epin_request(struct esp32s3_usbdev_s *priv,
        * data.
        */
 
+      if (privep->epphy != EP0)
+        {
+          privep->inflight = privreq;
+          privep->inflight_len = nbytes;
+        }
+
       privep->active = true;
 
       /* EP0 is a special case */
@@ -1428,13 +1496,12 @@ static void esp32s3_epin_request(struct esp32s3_usbdev_s *priv,
    * transfer
    */
 
-  if (privreq->req.xfrd >= privreq->req.len && !privep->zlp)
+  if (privep->epphy == EP0 &&
+      privreq->req.xfrd >= privreq->req.len && !privep->zlp)
     {
       usbtrace(TRACE_COMPLETE(privep->epphy), privreq->req.xfrd);
 
-      /* We are finished with the request (although the transfer has not yet
-       * completed).
-       */
+      /* EP0 control transfers keep the original early completion path. */
 
       esp32s3_req_complete(privep, OK);
     }
@@ -1512,6 +1579,7 @@ static void esp32s3_rxfifo_discard(struct esp32s3_ep_s *privep, int len)
       for (i = 0; i < len; i += 4)
         {
           volatile uint32_t data = esp32s3_getreg(regaddr);
+
           UNUSED(data);
         }
     }
@@ -1598,6 +1666,7 @@ static inline void esp32s3_ep0out_receive(struct esp32s3_ep_s *privep,
       /* Read the data into our special buffer for SETUP data */
 
       int readlen = MIN(ESP32S3_CDCACM_EP0MAXPACKET, bcnt);
+
       esp32s3_rxfifo_read(privep, priv->ep0data, readlen);
 
       /* Do we have to discard any excess bytes? */
@@ -1895,12 +1964,17 @@ static void esp32s3_req_complete(struct esp32s3_ep_s *privep,
 
   privreq = esp32s3_req_remfirst(privep);
   DEBUGASSERT(privreq != NULL);
+  if (privreq == NULL)
+    {
+      return;
+    }
 
   /* If endpoint 0, temporarily reflect the state of protocol stalled in the
    * callback.
    */
 
   bool stalled = privep->stalled;
+
   if (privep->epphy == EP0)
     {
       privep->stalled = privep->dev->stalled;
@@ -1940,6 +2014,10 @@ static void esp32s3_req_cancel(struct esp32s3_ep_s *privep, int16_t status)
                (esp32s3_rqpeek(privep))->req.xfrd);
       esp32s3_req_complete(privep, status);
     }
+
+  privep->active = false;
+  privep->inflight = NULL;
+  privep->inflight_len = 0;
 }
 
 /****************************************************************************
@@ -2071,6 +2149,8 @@ static void esp32s3_usbreset(struct esp32s3_usbdev_s *priv)
       privep->stalled = false;
       privep->active  = false;
       privep->zlp     = false;
+      privep->inflight = NULL;
+      privep->inflight_len = 0;
 
       /* Return read requests to the class implementation */
 
@@ -2132,31 +2212,31 @@ static void esp32s3_ep0out_testmode(struct esp32s3_usbdev_s *priv,
   testmode = index >> 8;
   switch (testmode)
     {
-    case 1:
-      priv->testmode = OTG_TESTMODE_J;
-      break;
+      case 1:
+        priv->testmode = OTG_TESTMODE_J;
+        break;
 
-    case 2:
-      priv->testmode = OTG_TESTMODE_K;
-      break;
+      case 2:
+        priv->testmode = OTG_TESTMODE_K;
+        break;
 
-    case 3:
-      priv->testmode = OTG_TESTMODE_SE0_NAK;
-      break;
+      case 3:
+        priv->testmode = OTG_TESTMODE_SE0_NAK;
+        break;
 
-    case 4:
-      priv->testmode = OTG_TESTMODE_PACKET;
-      break;
+      case 4:
+        priv->testmode = OTG_TESTMODE_PACKET;
+        break;
 
-    case 5:
-      priv->testmode = OTG_TESTMODE_FORCE;
-      break;
+      case 5:
+        priv->testmode = OTG_TESTMODE_FORCE;
+        break;
 
-    default:
-      usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADTESTMODE), testmode);
-      priv->dotest = false;
-      priv->testmode = OTG_TESTMODE_DISABLED;
-      priv->stalled = true;
+      default:
+        usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADTESTMODE), testmode);
+        priv->dotest = false;
+        priv->testmode = OTG_TESTMODE_DISABLED;
+        priv->stalled = true;
     }
 
   priv->dotest = true;
@@ -2181,368 +2261,376 @@ static void esp32s3_ep0out_stdrequest(struct esp32s3_usbdev_s *priv,
 
   switch (ctrlreq->req)
     {
-    case USB_REQ_GETSTATUS:
-      {
-        /* type:  device-to-host; recipient = device, interface, endpoint
-         * value: 0
-         * index: zero interface endpoint
-         * len:   2; data = status
-         */
+      case USB_REQ_GETSTATUS:
+        {
+          /* type:  device-to-host; recipient = device, interface, endpoint
+           * value: 0
+           * index: zero interface endpoint
+           * len:   2; data = status
+           */
 
-        usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_GETSTATUS), 0);
-        if (!priv->addressed ||
-            ctrlreq->len != 2 ||
-            USB_REQ_ISOUT(ctrlreq->type) || ctrlreq->value != 0)
-          {
-            priv->stalled = true;
-          }
-        else
-          {
-            switch (ctrlreq->type & USB_REQ_RECIPIENT_MASK)
-              {
-              case USB_REQ_RECIPIENT_ENDPOINT:
+          usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_GETSTATUS), 0);
+          if (!priv->addressed ||
+              ctrlreq->len != 2 ||
+              USB_REQ_ISOUT(ctrlreq->type) || ctrlreq->value != 0)
+            {
+              priv->stalled = true;
+            }
+          else
+            {
+              switch (ctrlreq->type & USB_REQ_RECIPIENT_MASK)
                 {
-                  usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_EPGETSTATUS),
-                           0);
-                  privep = esp32s3_ep_findbyaddr(priv, ctrlreq->index);
-                  if (!privep)
+                  case USB_REQ_RECIPIENT_ENDPOINT:
                     {
-                      usbtrace(TRACE_DEVERROR(
-                                  ESP32S3_TRACEERR_BADEPGETSTATUS),
-                               0);
-                      priv->stalled = true;
-                    }
-                  else
-                    {
-                      if (privep->stalled)
+                      usbtrace(
+                        TRACE_INTDECODE(ESP32S3_TRACEINTID_EPGETSTATUS), 0);
+                      privep = esp32s3_ep_findbyaddr(priv, ctrlreq->index);
+                      if (!privep)
                         {
-                          priv->ep0data[0] = (1 << USB_FEATURE_ENDPOINTHALT);
+                          usbtrace(TRACE_DEVERROR(
+                                      ESP32S3_TRACEERR_BADEPGETSTATUS),
+                                   0);
+                          priv->stalled = true;
                         }
                       else
                         {
-                          priv->ep0data[0] = 0; /* Not stalled */
+                          if (privep->stalled)
+                            {
+                              priv->ep0data[0] =
+                                (1 << USB_FEATURE_ENDPOINTHALT);
+                            }
+                          else
+                            {
+                              priv->ep0data[0] = 0; /* Not stalled */
+                            }
+
+                          priv->ep0data[1] = 0;
+                          esp32s3_ep0in_setupresponse(priv,
+                                                      priv->ep0data, 2);
                         }
-
-                      priv->ep0data[1] = 0;
-                      esp32s3_ep0in_setupresponse(priv, priv->ep0data, 2);
                     }
-                }
-                break;
+                    break;
 
-              case USB_REQ_RECIPIENT_DEVICE:
-                {
-                  if (ctrlreq->index == 0)
+                  case USB_REQ_RECIPIENT_DEVICE:
+                    {
+                      if (ctrlreq->index == 0)
+                        {
+                          usbtrace(
+                            TRACE_INTDECODE(ESP32S3_TRACEINTID_DEVGETSTATUS),
+                            0);
+
+                          /* Features: Remote Wakeup and self-powered */
+
+                          priv->ep0data[0] =
+                            (priv->selfpowered << USB_FEATURE_SELFPOWERED);
+                          priv->ep0data[0] |=
+                            (priv->wakeup << USB_FEATURE_REMOTEWAKEUP);
+                          priv->ep0data[1] = 0;
+
+                          esp32s3_ep0in_setupresponse(priv,
+                                                      priv->ep0data, 2);
+                        }
+                      else
+                        {
+                          usbtrace(
+                            TRACE_DEVERROR(ESP32S3_TRACEERR_BADDEVGETSTATUS),
+                            0);
+                          priv->stalled = true;
+                        }
+                    }
+                    break;
+
+                  case USB_REQ_RECIPIENT_INTERFACE:
                     {
                       usbtrace(
-                        TRACE_INTDECODE(ESP32S3_TRACEINTID_DEVGETSTATUS),
-                        0);
-
-                      /* Features: Remote Wakeup and self-powered */
-
-                      priv->ep0data[0] =
-                        (priv->selfpowered << USB_FEATURE_SELFPOWERED);
-                      priv->ep0data[0] |=
-                        (priv->wakeup << USB_FEATURE_REMOTEWAKEUP);
+                        TRACE_INTDECODE(ESP32S3_TRACEINTID_IFGETSTATUS), 0);
+                      priv->ep0data[0] = 0;
                       priv->ep0data[1] = 0;
 
                       esp32s3_ep0in_setupresponse(priv, priv->ep0data, 2);
+                    }
+                    break;
+
+                  default:
+                    {
+                      usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADGETSTATUS),
+                               0);
+                      priv->stalled = true;
+                    }
+                    break;
+                }
+            }
+        }
+        break;
+
+      case USB_REQ_CLEARFEATURE:
+        {
+          /* type:  host-to-device; recipient = device, interface or endpoint
+           * value: feature selector
+           * index: zero interface endpoint;
+           * len:   zero, data = none
+           */
+
+          usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_CLEARFEATURE), 0);
+          if (priv->addressed != 0 && ctrlreq->len == 0)
+            {
+              uint8_t recipient = ctrlreq->type & USB_REQ_RECIPIENT_MASK;
+
+              if (recipient == USB_REQ_RECIPIENT_ENDPOINT &&
+                  ctrlreq->value == USB_FEATURE_ENDPOINTHALT &&
+                  (privep = esp32s3_ep_findbyaddr(priv, ctrlreq->index))
+                  != NULL)
+                {
+                  esp32s3_ep_clrstall(privep);
+                  esp32s3_ep0in_transmitzlp(priv);
+                }
+              else if (recipient == USB_REQ_RECIPIENT_DEVICE &&
+                       ctrlreq->value == USB_FEATURE_REMOTEWAKEUP)
+                {
+                  priv->wakeup = 0;
+                  esp32s3_ep0in_transmitzlp(priv);
+                }
+              else
+                {
+                  /* Actually, I think we could just stall here. */
+
+                  esp32s3_req_dispatch(priv, &priv->ctrlreq);
+                }
+            }
+          else
+            {
+              usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADCLEARFEATURE), 0);
+              priv->stalled = true;
+            }
+        }
+        break;
+
+      case USB_REQ_SETFEATURE:
+        {
+          /* type:  host-to-device; recipient = device, interface, endpoint
+           * value: feature selector
+           * index: zero interface endpoint;
+           * len:   0; data = none
+           */
+
+          usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_SETFEATURE), 0);
+          if (priv->addressed != 0 && ctrlreq->len == 0)
+            {
+              uint8_t recipient = ctrlreq->type & USB_REQ_RECIPIENT_MASK;
+
+              if (recipient == USB_REQ_RECIPIENT_ENDPOINT &&
+                  ctrlreq->value == USB_FEATURE_ENDPOINTHALT &&
+                  (privep = esp32s3_ep_findbyaddr(priv, ctrlreq->index))
+                  != NULL)
+                {
+                  esp32s3_ep_setstall(privep);
+                  esp32s3_ep0in_transmitzlp(priv);
+                }
+              else if (recipient == USB_REQ_RECIPIENT_DEVICE &&
+                       ctrlreq->value == USB_FEATURE_REMOTEWAKEUP)
+                {
+                  priv->wakeup = 1;
+                  esp32s3_ep0in_transmitzlp(priv);
+                }
+              else if (recipient == USB_REQ_RECIPIENT_DEVICE &&
+                       ctrlreq->value == USB_FEATURE_TESTMODE &&
+                       ((ctrlreq->index & 0xff) == 0))
+                {
+                  esp32s3_ep0out_testmode(priv, ctrlreq->index);
+                }
+              else if (priv->configured)
+                {
+                  /* Actually, I think we could just stall here. */
+
+                  esp32s3_req_dispatch(priv, &priv->ctrlreq);
+                }
+              else
+                {
+                  usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADSETFEATURE),
+                           0);
+                  priv->stalled = true;
+                }
+            }
+          else
+            {
+              usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADSETFEATURE), 0);
+              priv->stalled = true;
+            }
+        }
+        break;
+
+      case USB_REQ_SETADDRESS:
+        {
+          /* type:  host-to-device; recipient = device
+           * value: device address
+           * index: 0
+           * len:   0; data = none
+           */
+
+          usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_SETADDRESS),
+                   ctrlreq->value);
+          if ((ctrlreq->type & USB_REQ_RECIPIENT_MASK) ==
+              USB_REQ_RECIPIENT_DEVICE
+              && ctrlreq->index == 0 && ctrlreq->len == 0
+              && ctrlreq->value < 128
+              && priv->devstate != DEVSTATE_CONFIGURED)
+            {
+              /* Save the address.  We cannot actually change to the next
+               * address until the completion of the status phase.
+               */
+
+              esp32s3_setaddress(priv, (uint16_t)priv->ctrlreq.value[0]);
+              esp32s3_ep0in_transmitzlp(priv);
+            }
+          else
+            {
+              usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADSETADDRESS), 0);
+              priv->stalled = true;
+            }
+        }
+        break;
+
+      case USB_REQ_GETDESCRIPTOR:
+        /* type:  device-to-host; recipient = device, interface
+         * value: descriptor type and index
+         * index: 0 or language ID;
+         * len:   descriptor len; data = descriptor
+         */
+
+      case USB_REQ_SETDESCRIPTOR:
+        /* type:  host-to-device; recipient = device
+         * value: descriptor type and index
+         * index: 0 or language ID;
+         * len:   descriptor len; data = descriptor
+         */
+
+        {
+          usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_GETSETDESC), 0);
+          if (((ctrlreq->type & USB_REQ_RECIPIENT_MASK) ==
+               USB_REQ_RECIPIENT_DEVICE) ||
+              ((ctrlreq->type & USB_REQ_RECIPIENT_MASK) ==
+               USB_REQ_RECIPIENT_INTERFACE))
+            {
+              esp32s3_req_dispatch(priv, &priv->ctrlreq);
+            }
+          else
+            {
+              usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADGETSETDESC), 0);
+              priv->stalled = true;
+            }
+        }
+        break;
+
+      case USB_REQ_GETCONFIGURATION:
+        /* type:  device-to-host; recipient = device
+         * value: 0;
+         * index: 0;
+         * len:   1; data = configuration value
+         */
+
+        {
+          usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_GETCONFIG), 0);
+          if (priv->addressed &&
+              (ctrlreq->type & USB_REQ_RECIPIENT_MASK) ==
+              USB_REQ_RECIPIENT_DEVICE
+              && ctrlreq->value == 0 && ctrlreq->index == 0
+              && ctrlreq->len == 1)
+            {
+              esp32s3_req_dispatch(priv, &priv->ctrlreq);
+            }
+          else
+            {
+              usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADGETCONFIG), 0);
+              priv->stalled = true;
+            }
+        }
+        break;
+
+      case USB_REQ_SETCONFIGURATION:
+        /* type:  host-to-device; recipient = device
+         * value: configuration value
+         * index: 0;
+         * len:   0; data = none
+         */
+
+        {
+          usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_SETCONFIG), 0);
+          if (priv->addressed &&
+              (ctrlreq->type & USB_REQ_RECIPIENT_MASK) ==
+              USB_REQ_RECIPIENT_DEVICE
+              && ctrlreq->index == 0 && ctrlreq->len == 0)
+            {
+              /* Give the configuration to the class driver */
+
+              int ret = esp32s3_req_dispatch(priv, &priv->ctrlreq);
+
+              /* If the class driver accepted the configuration, then mark
+               * the device state as configured (or not, depending on the
+               * configuration).
+               */
+
+              if (ret == OK)
+                {
+                  uint8_t cfg = (uint8_t)ctrlreq->value;
+
+                  if (cfg != 0)
+                    {
+                      priv->devstate = DEVSTATE_CONFIGURED;
+                      priv->configured = true;
                     }
                   else
                     {
-                      usbtrace(
-                        TRACE_DEVERROR(ESP32S3_TRACEERR_BADDEVGETSTATUS),
-                        0);
-                      priv->stalled = true;
+                      priv->devstate = DEVSTATE_ADDRESSED;
+                      priv->configured = false;
                     }
                 }
-                break;
+            }
+          else
+            {
+              usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADSETCONFIG), 0);
+              priv->stalled = true;
+            }
+        }
+        break;
 
-              case USB_REQ_RECIPIENT_INTERFACE:
-                {
-                  usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_IFGETSTATUS),
-                           0);
-                  priv->ep0data[0] = 0;
-                  priv->ep0data[1] = 0;
-
-                  esp32s3_ep0in_setupresponse(priv, priv->ep0data, 2);
-                }
-                break;
-
-              default:
-                {
-                  usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADGETSTATUS), 0);
-                  priv->stalled = true;
-                }
-                break;
-              }
-          }
-      }
-      break;
-
-    case USB_REQ_CLEARFEATURE:
-      {
-        /* type:  host-to-device; recipient = device, interface or endpoint
-         * value: feature selector
-         * index: zero interface endpoint;
-         * len:   zero, data = none
+      case USB_REQ_GETINTERFACE:
+        /* type:  device-to-host; recipient = interface
+         * value: 0
+         * index: interface;
+         * len:   1; data = alt interface
          */
 
-        usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_CLEARFEATURE), 0);
-        if (priv->addressed != 0 && ctrlreq->len == 0)
-          {
-            uint8_t recipient = ctrlreq->type & USB_REQ_RECIPIENT_MASK;
-            if (recipient == USB_REQ_RECIPIENT_ENDPOINT &&
-                ctrlreq->value == USB_FEATURE_ENDPOINTHALT &&
-                (privep = esp32s3_ep_findbyaddr(priv, ctrlreq->index))
-                != NULL)
-              {
-                esp32s3_ep_clrstall(privep);
-                esp32s3_ep0in_transmitzlp(priv);
-              }
-            else if (recipient == USB_REQ_RECIPIENT_DEVICE &&
-                     ctrlreq->value == USB_FEATURE_REMOTEWAKEUP)
-              {
-                priv->wakeup = 0;
-                esp32s3_ep0in_transmitzlp(priv);
-              }
-            else
-              {
-                /* Actually, I think we could just stall here. */
-
-                esp32s3_req_dispatch(priv, &priv->ctrlreq);
-              }
-          }
-        else
-          {
-            usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADCLEARFEATURE), 0);
-            priv->stalled = true;
-          }
-      }
-      break;
-
-    case USB_REQ_SETFEATURE:
-      {
-        /* type:  host-to-device; recipient = device, interface, endpoint
-         * value: feature selector
-         * index: zero interface endpoint;
+      case USB_REQ_SETINTERFACE:
+        /* type:  host-to-device; recipient = interface
+         * value: alternate setting
+         * index: interface;
          * len:   0; data = none
          */
 
-        usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_SETFEATURE), 0);
-        if (priv->addressed != 0 && ctrlreq->len == 0)
-          {
-            uint8_t recipient = ctrlreq->type & USB_REQ_RECIPIENT_MASK;
-            if (recipient == USB_REQ_RECIPIENT_ENDPOINT &&
-                ctrlreq->value == USB_FEATURE_ENDPOINTHALT &&
-                (privep = esp32s3_ep_findbyaddr(priv, ctrlreq->index))
-                != NULL)
-              {
-                esp32s3_ep_setstall(privep);
-                esp32s3_ep0in_transmitzlp(priv);
-              }
-            else if (recipient == USB_REQ_RECIPIENT_DEVICE &&
-                     ctrlreq->value == USB_FEATURE_REMOTEWAKEUP)
-              {
-                priv->wakeup = 1;
-                esp32s3_ep0in_transmitzlp(priv);
-              }
-            else if (recipient == USB_REQ_RECIPIENT_DEVICE &&
-                     ctrlreq->value == USB_FEATURE_TESTMODE &&
-                     ((ctrlreq->index & 0xff) == 0))
-              {
-                esp32s3_ep0out_testmode(priv, ctrlreq->index);
-              }
-            else if (priv->configured)
-              {
-                /* Actually, I think we could just stall here. */
+        {
+          usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_GETSETIF), 0);
+          esp32s3_req_dispatch(priv, &priv->ctrlreq);
+        }
+        break;
 
-                esp32s3_req_dispatch(priv, &priv->ctrlreq);
-              }
-            else
-              {
-                usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADSETFEATURE), 0);
-                priv->stalled = true;
-              }
-          }
-        else
-          {
-            usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADSETFEATURE), 0);
-            priv->stalled = true;
-          }
-      }
-      break;
-
-    case USB_REQ_SETADDRESS:
-      {
-        /* type:  host-to-device; recipient = device
-         * value: device address
-         * index: 0
-         * len:   0; data = none
+      case USB_REQ_SYNCHFRAME:
+        /* type:  device-to-host; recipient = endpoint
+         * value: 0
+         * index: endpoint;
+         * len:   2; data = frame number
          */
 
-        usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_SETADDRESS),
-                 ctrlreq->value);
-        if ((ctrlreq->type & USB_REQ_RECIPIENT_MASK) ==
-            USB_REQ_RECIPIENT_DEVICE
-            && ctrlreq->index == 0 && ctrlreq->len == 0
-            && ctrlreq->value < 128
-            && priv->devstate != DEVSTATE_CONFIGURED)
-          {
-            /* Save the address.  We cannot actually change to the next
-             * address until the completion of the status phase.
-             */
+        {
+          usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_SYNCHFRAME), 0);
+        }
+        break;
 
-            esp32s3_setaddress(priv, (uint16_t)priv->ctrlreq.value[0]);
-            esp32s3_ep0in_transmitzlp(priv);
-          }
-        else
-          {
-            usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADSETADDRESS), 0);
-            priv->stalled = true;
-          }
-      }
-      break;
-
-    case USB_REQ_GETDESCRIPTOR:
-      /* type:  device-to-host; recipient = device, interface
-       * value: descriptor type and index
-       * index: 0 or language ID;
-       * len:   descriptor len; data = descriptor
-       */
-
-    case USB_REQ_SETDESCRIPTOR:
-      /* type:  host-to-device; recipient = device
-       * value: descriptor type and index
-       * index: 0 or language ID;
-       * len:   descriptor len; data = descriptor
-       */
-
-      {
-        usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_GETSETDESC), 0);
-        if (((ctrlreq->type & USB_REQ_RECIPIENT_MASK) ==
-             USB_REQ_RECIPIENT_DEVICE) ||
-            ((ctrlreq->type & USB_REQ_RECIPIENT_MASK) ==
-             USB_REQ_RECIPIENT_INTERFACE))
-          {
-            esp32s3_req_dispatch(priv, &priv->ctrlreq);
-          }
-        else
-          {
-            usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADGETSETDESC), 0);
-            priv->stalled = true;
-          }
-      }
-      break;
-
-    case USB_REQ_GETCONFIGURATION:
-      /* type:  device-to-host; recipient = device
-       * value: 0;
-       * index: 0;
-       * len:   1; data = configuration value
-       */
-
-      {
-        usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_GETCONFIG), 0);
-        if (priv->addressed &&
-            (ctrlreq->type & USB_REQ_RECIPIENT_MASK) ==
-            USB_REQ_RECIPIENT_DEVICE
-            && ctrlreq->value == 0 && ctrlreq->index == 0
-            && ctrlreq->len == 1)
-          {
-            esp32s3_req_dispatch(priv, &priv->ctrlreq);
-          }
-        else
-          {
-            usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADGETCONFIG), 0);
-            priv->stalled = true;
-          }
-      }
-      break;
-
-    case USB_REQ_SETCONFIGURATION:
-      /* type:  host-to-device; recipient = device
-       * value: configuration value
-       * index: 0;
-       * len:   0; data = none
-       */
-
-      {
-        usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_SETCONFIG), 0);
-        if (priv->addressed &&
-            (ctrlreq->type & USB_REQ_RECIPIENT_MASK) ==
-            USB_REQ_RECIPIENT_DEVICE
-            && ctrlreq->index == 0 && ctrlreq->len == 0)
-          {
-            /* Give the configuration to the class driver */
-
-            int ret = esp32s3_req_dispatch(priv, &priv->ctrlreq);
-
-            /* If the class driver accepted the configuration, then mark the
-             * device state as configured (or not, depending on the
-             * configuration).
-             */
-
-            if (ret == OK)
-              {
-                uint8_t cfg = (uint8_t)ctrlreq->value;
-                if (cfg != 0)
-                  {
-                    priv->devstate = DEVSTATE_CONFIGURED;
-                    priv->configured = true;
-                  }
-                else
-                  {
-                    priv->devstate = DEVSTATE_ADDRESSED;
-                    priv->configured = false;
-                  }
-              }
-          }
-        else
-          {
-            usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_BADSETCONFIG), 0);
-            priv->stalled = true;
-          }
-      }
-      break;
-
-    case USB_REQ_GETINTERFACE:
-      /* type:  device-to-host; recipient = interface
-       * value: 0
-       * index: interface;
-       * len:   1; data = alt interface
-       */
-
-    case USB_REQ_SETINTERFACE:
-      /* type:  host-to-device; recipient = interface
-       * value: alternate setting
-       * index: interface;
-       * len:   0; data = none
-       */
-
-      {
-        usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_GETSETIF), 0);
-        esp32s3_req_dispatch(priv, &priv->ctrlreq);
-      }
-      break;
-
-    case USB_REQ_SYNCHFRAME:
-      /* type:  device-to-host; recipient = endpoint
-       * value: 0
-       * index: endpoint;
-       * len:   2; data = frame number
-       */
-
-      {
-        usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_SYNCHFRAME), 0);
-      }
-      break;
-
-    default:
-      {
-        usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_INVALIDCTRLREQ), 0);
-        priv->stalled = true;
-      }
-      break;
+      default:
+        {
+          usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_INVALIDCTRLREQ), 0);
+          priv->stalled = true;
+        }
+        break;
     }
 }
 
@@ -2828,6 +2916,7 @@ static inline void esp32s3_epout_interrupt(struct esp32s3_usbdev_s *priv)
 static inline void esp32s3_epin_runtestmode(struct esp32s3_usbdev_s *priv)
 {
   uint32_t regval = esp32s3_getreg(ESP32S3_OTG_DCTL);
+
   regval &= OTG_DCTL_TCTL_MASK;
   regval |= (uint32_t)priv->testmode << OTG_DCTL_TCTL_SHIFT;
   esp32s3_putreg(regval, ESP32S3_OTG_DCTL);
@@ -3033,8 +3122,26 @@ static inline void esp32s3_epin_interrupt(struct esp32s3_usbdev_s *priv)
               esp32s3_putreg(empty, ESP32S3_OTG_DIEPEMPMSK);
               esp32s3_putreg(OTG_DIEPINT_XFRC, ESP32S3_OTG_DIEPINT(epno));
 
+              /* Update the completed-byte count only after XFRC. */
+
+              if (epno != 0 && priv->epin[epno].inflight != NULL)
+                {
+                  struct esp32s3_req_s *req = priv->epin[epno].inflight;
+
+                  req->sent += priv->epin[epno].inflight_len;
+                  req->req.xfrd = req->sent;
+                  priv->epin[epno].inflight = NULL;
+                  priv->epin[epno].inflight_len = 0;
+
+                  if (req->sent >= req->req.len && !priv->epin[epno].zlp)
+                    {
+                      esp32s3_req_complete(&priv->epin[epno], OK);
+                    }
+                }
+
               /* IN transfer complete */
 
+              priv->epin[epno].active = false;
               esp32s3_epin(priv, epno);
             }
 
@@ -3249,135 +3356,137 @@ static inline void esp32s3_rxinterrupt(struct esp32s3_usbdev_s *priv)
 
       switch (regval & OTG_GRXSTSD_PKTSTS_MASK)
         {
-          /* Global OUT NAK.  This indicate that the global OUT NAK bit has
-           * taken effect.
-           *
-           * PKTSTS = Global OUT NAK, BCNT = 0, EPNUM = Don't Care, DPID =
-           * Don't Care.
-           */
-
-        case OTG_GRXSTSD_PKTSTS_OUTNAK:
-          {
-            usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_OUTNAK), 0);
-          }
-          break;
-
-          /* OUT data packet received. PKTSTS = DataOUT, BCNT = size of the
-           * received data OUT packet, EPNUM = EPNUM on which the packet was
-           * received, DPID = Actual Data PID.
-           */
-
-        case OTG_GRXSTSD_PKTSTS_OUTRECVD:
-          {
-            usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_OUTRECVD), epphy);
-            bcnt = (regval & OTG_GRXSTSD_BCNT_MASK) >>
-                   OTG_GRXSTSD_BCNT_SHIFT;
-            if (bcnt > 0)
-              {
-                esp32s3_epout_receive(privep, bcnt);
-              }
-          }
-          break;
-
-          /* OUT transfer completed.  This indicates that an OUT data
-           * transfer for the specified OUT endpoint has completed. After
-           * this entry is popped from the receive FIFO, the core asserts
-           * a Transfer Completed interrupt on the specified OUT endpoint.
-           *
-           * PKTSTS = Data OUT Transfer Done, BCNT = 0, EPNUM = OUT EP Num on
-           * which the data transfer is complete, DPID = Don't Care.
-           */
-
-        case OTG_GRXSTSD_PKTSTS_OUTDONE:
-          {
-            usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_OUTDONE), epphy);
-          }
-          break;
-
-          /* SETUP transaction completed. This indicates that the Setup stage
-           * for the specified endpoint has completed and the Data stage has
-           * started. After this entry is popped from the receive FIFO, the
-           * core asserts a Setup interrupt on the specified control OUT
-           * endpoint (triggers an interrupt).
-           *
-           * PKTSTS = Setup Stage Done, BCNT = 0, EPNUM = Control EP Num,
-           * DPID = Don't Care.
-           */
-
-        case OTG_GRXSTSD_PKTSTS_SETUPDONE:
-          {
-            usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_SETUPDONE), epphy);
-
-            /* Now that the Setup Phase is complete if it was an OUT enable
-             * the endpoint (Doing this here prevents the loss of the first
-             * FIFO word)
-             */
-
-            if (priv->ep0state == EP0STATE_SETUP_OUT)
-              {
-                /* Clear NAKSTS so that we can receive the data */
-
-                regval = esp32s3_getreg(ESP32S3_OTG_DOEPCTL(0));
-                regval |= OTG_DOEPCTL0_CNAK;
-                esp32s3_putreg(regval, ESP32S3_OTG_DOEPCTL(0));
-              }
-          }
-          break;
-
-          /* SETUP data packet received.  This indicates that a SETUP packet
-           * for the specified endpoint is now available for reading from the
-           * receive FIFO.
-           *
-           * PKTSTS = SETUP, BCNT = 8, EPNUM = Control EP Num, DPID = D0.
-           */
-
-        case OTG_GRXSTSD_PKTSTS_SETUPRECVD:
-          {
-            uint16_t datlen;
-
-            usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_SETUPRECVD), epphy);
-
-            /* Read EP0 setup data.  NOTE: If multiple SETUP packets are
-             * received, the last one overwrites the previous setup packets
-             * and only that last SETUP packet will be processed.
-             */
-
-            esp32s3_rxfifo_read(&priv->epout[EP0],
-                                (uint8_t *)&priv->ctrlreq,
-                                USB_SIZEOF_CTRLREQ);
-
-            /* Was this an IN or an OUT SETUP packet.  If it is an OUT SETUP,
-             * then we need to wait for the completion of the data phase to
-             * process the setup command.  If it is an IN SETUP packet, then
-             * we must processing the command BEFORE we enter the DATA phase.
+            /* Global OUT NAK.  This indicate that the global OUT NAK bit has
+             * taken effect.
              *
-             * If the data associated with the OUT SETUP packet is zero
-             * length, then, of course, we don't need to wait.
+             * PKTSTS = Global OUT NAK, BCNT = 0, EPNUM = Don't Care, DPID =
+             * Don't Care.
              */
 
-            datlen = GETUINT16(priv->ctrlreq.len);
-            if (USB_REQ_ISOUT(priv->ctrlreq.type) && datlen > 0)
-              {
-                priv->ep0state = EP0STATE_SETUP_OUT;
-              }
-            else
-              {
-                /* We can process the setup data as soon as SETUP done word
-                 * is popped of the RxFIFO.
-                 */
+          case OTG_GRXSTSD_PKTSTS_OUTNAK:
+            {
+              usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_OUTNAK), 0);
+            }
+            break;
 
-                priv->ep0state = EP0STATE_SETUP_READY;
-              }
-          }
-          break;
+            /* OUT data packet received.  PKTSTS = DataOUT, BCNT = size of
+             * the received data OUT packet, EPNUM = EPNUM on which the
+             * packet was received, DPID = Actual Data PID.
+             */
 
-        default:
-          {
-            usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_INVALIDPARMS),
-                     (regval & OTG_GRXSTSD_PKTSTS_MASK) >>
-                     OTG_GRXSTSD_PKTSTS_SHIFT);
-          }
-          break;
+          case OTG_GRXSTSD_PKTSTS_OUTRECVD:
+            {
+              usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_OUTRECVD), epphy);
+              bcnt = (regval & OTG_GRXSTSD_BCNT_MASK) >>
+                     OTG_GRXSTSD_BCNT_SHIFT;
+              if (bcnt > 0)
+                {
+                  esp32s3_epout_receive(privep, bcnt);
+                }
+            }
+            break;
+
+            /* OUT transfer completed.  This indicates that an OUT data
+             * transfer for the specified OUT endpoint has completed. After
+             * this entry is popped from the receive FIFO, the core asserts
+             * a Transfer Completed interrupt on the specified OUT endpoint.
+             *
+             * PKTSTS = Data OUT Transfer Done, BCNT = 0, EPNUM = OUT EP Num
+             * on which the data transfer is complete, DPID = Don't Care.
+             */
+
+          case OTG_GRXSTSD_PKTSTS_OUTDONE:
+            {
+              usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_OUTDONE), epphy);
+            }
+            break;
+
+            /* SETUP transaction completed.  This indicates that the Setup
+             * stage for the specified endpoint has completed and the Data
+             * stage has started.  After this entry is popped from the
+             * receive FIFO, the core asserts a Setup interrupt on the
+             * specified control OUT endpoint (triggers an interrupt).
+             *
+             * PKTSTS = Setup Stage Done, BCNT = 0, EPNUM = Control EP Num,
+             * DPID = Don't Care.
+             */
+
+          case OTG_GRXSTSD_PKTSTS_SETUPDONE:
+            {
+              usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_SETUPDONE), epphy);
+
+              /* Now that the Setup Phase is complete if it was an OUT enable
+               * the endpoint (Doing this here prevents the loss of the first
+               * FIFO word)
+               */
+
+              if (priv->ep0state == EP0STATE_SETUP_OUT)
+                {
+                  /* Clear NAKSTS so that we can receive the data */
+
+                  regval = esp32s3_getreg(ESP32S3_OTG_DOEPCTL(0));
+                  regval |= OTG_DOEPCTL0_CNAK;
+                  esp32s3_putreg(regval, ESP32S3_OTG_DOEPCTL(0));
+                }
+            }
+            break;
+
+            /* SETUP data packet received.  This indicates that a SETUP
+             * packet for the specified endpoint is now available for reading
+             * from the receive FIFO.
+             *
+             * PKTSTS = SETUP, BCNT = 8, EPNUM = Control EP Num, DPID = D0.
+             */
+
+          case OTG_GRXSTSD_PKTSTS_SETUPRECVD:
+            {
+              uint16_t datlen;
+
+              usbtrace(TRACE_INTDECODE(ESP32S3_TRACEINTID_SETUPRECVD),
+                       epphy);
+
+              /* Read EP0 setup data.  NOTE: If multiple SETUP packets are
+               * received, the last one overwrites the previous setup packets
+               * and only that last SETUP packet will be processed.
+               */
+
+              esp32s3_rxfifo_read(&priv->epout[EP0],
+                                  (uint8_t *)&priv->ctrlreq,
+                                  USB_SIZEOF_CTRLREQ);
+
+              /* Was this an IN or an OUT SETUP packet.  If it is an OUT
+               * SETUP, then we need to wait for the completion of the data
+               * phase to process the setup command.  If it is an IN SETUP
+               * packet, then we must processing the command BEFORE we enter
+               * the DATA phase.
+               *
+               * If the data associated with the OUT SETUP packet is zero
+               * length, then, of course, we don't need to wait.
+               */
+
+              datlen = GETUINT16(priv->ctrlreq.len);
+              if (USB_REQ_ISOUT(priv->ctrlreq.type) && datlen > 0)
+                {
+                  priv->ep0state = EP0STATE_SETUP_OUT;
+                }
+              else
+                {
+                  /* We can process the setup data as soon as SETUP done word
+                   * is popped of the RxFIFO.
+                   */
+
+                  priv->ep0state = EP0STATE_SETUP_READY;
+                }
+            }
+            break;
+
+          default:
+            {
+              usbtrace(TRACE_DEVERROR(ESP32S3_TRACEERR_INVALIDPARMS),
+                       (regval & OTG_GRXSTSD_PKTSTS_MASK) >>
+                       OTG_GRXSTSD_PKTSTS_SHIFT);
+            }
+            break;
         }
     }
 }
@@ -3920,25 +4029,25 @@ static int esp32s3_epout_configure(struct esp32s3_ep_s *privep,
 
       switch (maxpacket)
         {
-        case 8:
-          mpsiz = OTG_DOEPCTL0_MPSIZ_8;
-          break;
+          case 8:
+            mpsiz = OTG_DOEPCTL0_MPSIZ_8;
+            break;
 
-        case 16:
-          mpsiz = OTG_DOEPCTL0_MPSIZ_16;
-          break;
+          case 16:
+            mpsiz = OTG_DOEPCTL0_MPSIZ_16;
+            break;
 
-        case 32:
-          mpsiz = OTG_DOEPCTL0_MPSIZ_32;
-          break;
+          case 32:
+            mpsiz = OTG_DOEPCTL0_MPSIZ_32;
+            break;
 
-        case 64:
-          mpsiz = OTG_DOEPCTL0_MPSIZ_64;
-          break;
+          case 64:
+            mpsiz = OTG_DOEPCTL0_MPSIZ_64;
+            break;
 
-        default:
-          uerr("Unsupported maxpacket: %d\n", maxpacket);
-          return -EINVAL;
+          default:
+            uerr("Unsupported maxpacket: %d\n", maxpacket);
+            return -EINVAL;
         }
     }
 
@@ -4018,25 +4127,25 @@ static int esp32s3_epin_configure(struct esp32s3_ep_s *privep,
 
       switch (maxpacket)
         {
-        case 8:
-          mpsiz = OTG_DIEPCTL0_MPSIZ_8;
-          break;
+          case 8:
+            mpsiz = OTG_DIEPCTL0_MPSIZ_8;
+            break;
 
-        case 16:
-          mpsiz = OTG_DIEPCTL0_MPSIZ_16;
-          break;
+          case 16:
+            mpsiz = OTG_DIEPCTL0_MPSIZ_16;
+            break;
 
-        case 32:
-          mpsiz = OTG_DIEPCTL0_MPSIZ_32;
-          break;
+          case 32:
+            mpsiz = OTG_DIEPCTL0_MPSIZ_32;
+            break;
 
-        case 64:
-          mpsiz = OTG_DIEPCTL0_MPSIZ_64;
-          break;
+          case 64:
+            mpsiz = OTG_DIEPCTL0_MPSIZ_64;
+            break;
 
-        default:
-          uerr("Unsupported maxpacket: %d\n", maxpacket);
-          return -EINVAL;
+          default:
+            uerr("Unsupported maxpacket: %d\n", maxpacket);
+            return -EINVAL;
         }
     }
 
@@ -4246,6 +4355,7 @@ static void esp32s3_epin_disable(struct esp32s3_ep_s *privep)
   regval = esp32s3_getreg(regaddr);
   if ((regval & OTG_DIEPCTL_USBAEP) == 0)
     {
+      esp32s3_req_cancel(privep, -ESHUTDOWN);
       return;
     }
 
@@ -4316,6 +4426,8 @@ static void esp32s3_epin_disable(struct esp32s3_ep_s *privep)
 
   /* Cancel any queued write requests */
 
+  privep->inflight = NULL;
+  privep->inflight_len = 0;
   esp32s3_req_cancel(privep, -ESHUTDOWN);
   leave_critical_section(flags);
 }
@@ -4504,6 +4616,7 @@ static int esp32s3_ep_submit(struct usbdev_ep_s *ep,
 
   req->result = -EINPROGRESS;
   req->xfrd = 0;
+  privreq->sent = 0;
 
   /* Disable Interrupts */
 
@@ -4906,6 +5019,7 @@ static struct usbdev_ep_s *esp32s3_ep_alloc(struct usbdev_s *dev,
       for (epno = 1; epno < ESP32S3_ENDPOINT_NUM; epno++)
         {
           uint8_t bit = 1 << epno;
+
           if ((epavail & bit) != 0)
             {
               /* Mark the endpoint no longer available */
@@ -5063,6 +5177,7 @@ static int esp32s3_pullup(struct usbdev_s *dev, bool enable)
   usbtrace(TRACE_DEVPULLUP, (uint16_t)enable);
 
   irqstate_t flags = enter_critical_section();
+
   if (enable)
     {
       /* Connect the device by clearing the soft disconnect bit in the DCTL
@@ -5222,6 +5337,8 @@ static void esp32s3_swinitialize(struct esp32s3_usbdev_s *priv)
 
   memset(priv, 0, sizeof(struct esp32s3_usbdev_s));
 
+  spin_lock_init(&priv->lock);
+
   priv->usbdev.ops = &g_devops;
   priv->usbdev.ep0 = &priv->epin[EP0].ep;
 
@@ -5309,9 +5426,9 @@ static void esp32s3_hwinitialize(struct esp32s3_usbdev_s *priv)
 
   /* Configure USB PHY */
 
-  regval  = esp32s3_getreg(RTC_CNTL_RTC_USB_CONF_REG);
+  regval  = esp32s3_getreg(RTC_CNTL_USB_CONF_REG);
   regval |= RTC_CNTL_SW_HW_USB_PHY_SEL | RTC_CNTL_SW_USB_PHY_SEL;
-  esp32s3_putreg(regval, RTC_CNTL_RTC_USB_CONF_REG);
+  esp32s3_putreg(regval, RTC_CNTL_USB_CONF_REG);
 
   /* Set USB DM and DP pin pull-down */
 
@@ -5540,8 +5657,9 @@ static void esp32s3_hwinitialize(struct esp32s3_usbdev_s *priv)
 
   /* Enable the interrupts in the INTMSK */
 
-  regval = (OTG_GINT_RXFLVL | OTG_GINT_USBSUSP | OTG_GINT_ENUMDNE |
-            OTG_GINT_IEP | OTG_GINT_OEP | OTG_GINT_USBRST);
+  regval = (OTG_GINT_RXFLVL | OTG_GINT_USBSUSP | OTG_GINT_WKUP |
+            OTG_GINT_ENUMDNE | OTG_GINT_IEP | OTG_GINT_OEP |
+            OTG_GINT_USBRST);
 
 #ifdef CONFIG_USBDEV_ISOCHRONOUS
   regval |= (OTG_GINT_IISOIXFR | OTG_GINT_IISOOXFR);
@@ -5608,8 +5726,8 @@ void xtensa_usbinitialize(void)
 
   /* Configure OTG alternate function pins */
 
-  esp32s3_configgpio(USB_IOMUX_DM, DRIVE_3);
-  esp32s3_configgpio(USB_IOMUX_DP, DRIVE_3);
+  esp_configgpio(USB_IOMUX_DM, DRIVE_3);
+  esp_configgpio(USB_IOMUX_DP, DRIVE_3);
 
   /* USB_OTG_IDDIG_IN_IDX:     connected connector is mini-B side
    * USB_SRP_BVALID_IN_IDX:    HIGH to force USB device mode
@@ -5617,16 +5735,16 @@ void xtensa_usbinitialize(void)
    * USB_OTG_AVALID_IN_IDX:    HIGH to force USB host mode
    */
 
-  esp32s3_gpio_matrix_in(MATRIX_DETACH_IN_LOW_HIGH,
+  esp_gpio_matrix_in(MATRIX_DETACH_IN_LOW_HIGH,
                          USB_OTG_IDDIG_IN_IDX,
                          false);
-  esp32s3_gpio_matrix_in(MATRIX_DETACH_IN_LOW_HIGH,
+  esp_gpio_matrix_in(MATRIX_DETACH_IN_LOW_HIGH,
                          USB_SRP_BVALID_IN_IDX,
                          false);
-  esp32s3_gpio_matrix_in(MATRIX_DETACH_IN_LOW_HIGH,
+  esp_gpio_matrix_in(MATRIX_DETACH_IN_LOW_HIGH,
                          USB_OTG_VBUSVALID_IN_IDX,
                          false);
-  esp32s3_gpio_matrix_in(MATRIX_DETACH_IN_LOW_PIN,
+  esp_gpio_matrix_in(MATRIX_DETACH_IN_LOW_PIN,
                          USB_OTG_AVALID_IN_IDX,
                          false);
 
@@ -5643,12 +5761,12 @@ void xtensa_usbinitialize(void)
   /* Attach the OTG interrupt handler */
 
   priv->cpu = this_cpu();
-  priv->cpuint = esp32s3_setup_irq(priv->cpu, ESP32S3_PERIPH_USB,
-                                   1, ESP32S3_CPUINT_LEVEL);
+  priv->cpuint = esp_setup_irq(ESP32S3_PERIPH_USB,
+                               1,
+                               ESP_IRQ_TRIGGER_LEVEL,
+                               esp32s3_usbinterrupt,
+                               NULL);
   DEBUGASSERT(priv->cpuint >= 0);
-
-  ret = irq_attach(ESP32S3_IRQ_USB, esp32s3_usbinterrupt, NULL);
-  DEBUGASSERT(ret == 0);
 
   /* Initialize the USB OTG core */
 
@@ -5701,7 +5819,6 @@ void xtensa_usbuninitialize(void)
   /* Disable and detach IRQs */
 
   up_disable_irq(ESP32S3_IRQ_USB);
-  irq_detach(ESP32S3_IRQ_USB);
 
   /* Disable all endpoint interrupts */
 

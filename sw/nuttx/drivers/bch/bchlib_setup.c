@@ -34,7 +34,7 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
@@ -59,7 +59,7 @@ int bchlib_setup(FAR const char *blkdev, int oflags, FAR void **handle)
 {
   FAR struct bchlib_s *bch;
   struct geometry geo;
-  bool readonly = (oflags & O_WROK) == 0;
+  bool readonly = (oflags & O_ACCMODE) == O_RDONLY;
   int ret;
 
   DEBUGASSERT(blkdev);
@@ -89,21 +89,21 @@ int bchlib_setup(FAR const char *blkdev, int oflags, FAR void **handle)
   if (ret < 0)
     {
       ferr("ERROR: geometry failed: %d\n", -ret);
-      goto errout_with_bch;
+      goto errout_with_inode;
     }
 
   if (!geo.geo_available)
     {
       ferr("ERROR: geometry failed: %d\n", -ret);
       ret = -ENODEV;
-      goto errout_with_bch;
+      goto errout_with_inode;
     }
 
   if (!readonly && (!bch->inode->u.i_bops->write || !geo.geo_writeenabled))
     {
       ferr("ERROR: write access not supported\n");
       ret = -EACCES;
-      goto errout_with_bch;
+      goto errout_with_inode;
     }
 
   /* Save the geometry info and complete initialization of the structure */
@@ -115,6 +115,9 @@ int bchlib_setup(FAR const char *blkdev, int oflags, FAR void **handle)
   bch->readonly = readonly;
   *handle = bch;
   return OK;
+
+errout_with_inode:
+  close_blockdriver(bch->inode);
 
 errout_with_bch:
   kmm_free(bch);

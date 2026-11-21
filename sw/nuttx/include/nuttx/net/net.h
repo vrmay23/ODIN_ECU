@@ -54,6 +54,7 @@
 /* Definitions of 8-bit socket flags */
 
 #define _SF_INITD           0x01  /* Bit 0: Socket structure is initialized */
+#define _SF_CONNECTING      0x02  /* Bit 1: SOCK_STREAM is connecting */
 #define _SF_NONBLOCK        0x08  /* Bit 3: Don't block if no data (TCP/READ only) */
 #define _SF_LISTENING       0x10  /* Bit 4: SOCK_STREAM is listening */
 #define _SF_BOUND           0x20  /* Bit 5: SOCK_STREAM is bound to an address */
@@ -71,12 +72,13 @@
 
 /* Macro to manage the socket state and flags */
 
-#define _SS_INITD(s)        (((s) & _SF_INITD)     != 0)
-#define _SS_ISNONBLOCK(s)   (((s) & _SF_NONBLOCK)  != 0)
-#define _SS_ISLISTENING(s)  (((s) & _SF_LISTENING) != 0)
-#define _SS_ISBOUND(s)      (((s) & _SF_BOUND)     != 0)
-#define _SS_ISCONNECTED(s)  (((s) & _SF_CONNECTED) != 0)
-#define _SS_ISCLOSED(s)     (((s) & _SF_CLOSED)    != 0)
+#define _SS_INITD(s)        (((s) & _SF_INITD)      != 0)
+#define _SS_ISCONNECTING(s) (((s) & _SF_CONNECTING) != 0)
+#define _SS_ISNONBLOCK(s)   (((s) & _SF_NONBLOCK)   != 0)
+#define _SS_ISLISTENING(s)  (((s) & _SF_LISTENING)  != 0)
+#define _SS_ISBOUND(s)      (((s) & _SF_BOUND)      != 0)
+#define _SS_ISCONNECTED(s)  (((s) & _SF_CONNECTED)  != 0)
+#define _SS_ISCLOSED(s)     (((s) & _SF_CLOSED)     != 0)
 
 /* Determine if a socket is valid.  Valid means both (1) allocated and (2)
  * successfully initialized:
@@ -137,10 +139,10 @@ typedef uint8_t sockcaps_t;
  * a given address family.
  */
 
-struct file;    /* Forward reference */
-struct stat;    /* Forward reference */
-struct socket;  /* Forward reference */
-struct pollfd;  /* Forward reference */
+struct file;     /* Forward reference */
+struct stat;     /* Forward reference */
+struct socket;   /* Forward reference */
+struct pollfd_s; /* Forward reference */
 
 struct sock_intf_s
 {
@@ -160,9 +162,9 @@ struct sock_intf_s
                     FAR struct sockaddr *addr, FAR socklen_t *addrlen,
                     FAR struct socket *newsock, int flags);
   CODE int        (*si_poll)(FAR struct socket *psock,
-                    FAR struct pollfd *fds, bool setup);
+                    FAR struct pollfd_s *fds, bool setup);
   CODE ssize_t    (*si_sendmsg)(FAR struct socket *psock,
-                    FAR struct msghdr *msg, int flags);
+                    FAR const struct msghdr *msg, int flags);
   CODE ssize_t    (*si_recvmsg)(FAR struct socket *psock,
                     FAR struct msghdr *msg, int flags);
   CODE int        (*si_close)(FAR struct socket *psock);
@@ -185,7 +187,7 @@ struct sock_intf_s
 
 /* Each socket refers to a connection structure of type FAR void *.  Each
  * socket type will have a different connection structure type bound to its
- * sockets.  The fields at the the beginning of each connection type must
+ * sockets.  The fields at the beginning of each connection type must
  * begin the same content prologue as struct socket_conn_s and must be cast
  * compatible with struct socket_conn_s.  Connection-specific content may
  * then follow the common prologue fields.
@@ -197,14 +199,14 @@ struct socket_conn_s
 {
   /* Common prologue of all connection structures. */
 
-  dq_entry_t node;        /* Supports a doubly linked list */
+  dq_entry_t s_node;      /* Supports a doubly linked list */
 
   /* This is a list of connection callbacks.  Each callback represents a
    * thread that is stalled, waiting for a device-specific event.
    */
 
-  FAR struct devif_callback_s *list;
-  FAR struct devif_callback_s *list_tail;
+  FAR struct devif_callback_s *s_list;
+  FAR struct devif_callback_s *s_listtail;
 
   /* This lock protects the connection structure.  It is used to prevent
    * re-entrance into the connection structure while it is being modified.
@@ -267,11 +269,8 @@ struct socket
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -880,8 +879,26 @@ int psock_connect(FAR struct socket *psock, FAR const struct sockaddr *addr,
  *
  ****************************************************************************/
 
-ssize_t psock_sendmsg(FAR struct socket *psock, FAR struct msghdr *msg,
+ssize_t psock_sendmsg(FAR struct socket *psock, FAR const struct msghdr *msg,
                       int flags);
+
+/****************************************************************************
+ * Name: psock_sigpipe
+ *
+ * Description:
+ *   Raise SIGPIPE in the calling thread when a send on a stream socket
+ *   failed with -EPIPE, unless 'flags' has MSG_NOSIGNAL.  The user
+ *   interfaces (send(), sendto(), sendmsg(), sendfile() and write() on a
+ *   socket) call it.  The psock_send*() interfaces do not raise SIGPIPE.
+ *
+ * Input Parameters:
+ *   psock    The socket of the send
+ *   ret      The result of the send
+ *   flags    The send flags
+ *
+ ****************************************************************************/
+
+void psock_sigpipe(FAR struct socket *psock, ssize_t ret, int flags);
 
 /****************************************************************************
  * Name: psock_recvmsg
@@ -1313,8 +1330,8 @@ int psock_shutdown(FAR struct socket *psock, int how);
  *
  ****************************************************************************/
 
-struct pollfd; /* Forward reference -- see poll.h */
-int psock_poll(FAR struct socket *psock, struct pollfd *fds, bool setup);
+struct pollfd_s; /* Forward reference -- see poll.h */
+int psock_poll(FAR struct socket *psock, struct pollfd_s *fds, bool setup);
 
 /****************************************************************************
  * Name: psock_dup2
@@ -1504,7 +1521,41 @@ void netdev_lock(FAR struct net_driver_s *dev);
 
 void netdev_unlock(FAR struct net_driver_s *dev);
 
-#undef EXTERN
+/****************************************************************************
+ * Name: netdev_findbyname
+ *
+ * Description:
+ *   Find a previously registered network device using its assigned
+ *   network interface name
+ *
+ * Input Parameters:
+ *   ifname The interface name of the device of interest
+ *
+ * Returned Value:
+ *  Pointer to driver on success; null on failure
+ *
+ ****************************************************************************/
+
+FAR struct net_driver_s *netdev_findbyname(FAR const char *ifname);
+
+/****************************************************************************
+ * Name: netdev_findbyindex
+ *
+ * Description:
+ *   Find a previously registered network device by assigned interface index.
+ *
+ * Input Parameters:
+ *   ifindex - The interface index.  This is a one-based index and must be
+ *             greater than zero.
+ *
+ * Returned Value:
+ *  Pointer to driver on success; NULL on failure.  This function will return
+ *  NULL only if there is no device corresponding to the provided index.
+ *
+ ****************************************************************************/
+
+FAR struct net_driver_s *netdev_findbyindex(int ifindex);
+
 #ifdef __cplusplus
 }
 #endif

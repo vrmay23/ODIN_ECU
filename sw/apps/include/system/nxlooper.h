@@ -76,11 +76,8 @@ struct nxlooper_s
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -187,7 +184,7 @@ int nxlooper_setdevice(FAR struct nxlooper_s *plooper,
 
 int nxlooper_loopback(FAR struct nxlooper_s *plooper, int format,
                       uint8_t nchannels, uint8_t bpsamp,
-                      uint32_t samprate, uint8_t chmap);
+                      uint32_t samprate, uint32_t chmap);
 
 /****************************************************************************
  * Name: nxlooper_stop
@@ -278,7 +275,6 @@ int nxlooper_setvolume(FAR struct nxlooper_s *plooper, uint16_t volume);
 int nxlooper_systemreset(FAR struct nxlooper_s *plooper);
 #endif
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

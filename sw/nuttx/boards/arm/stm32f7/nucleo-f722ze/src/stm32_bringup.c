@@ -27,7 +27,7 @@
 #include <nuttx/config.h>
 
 #include <sys/types.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <syslog.h>
 #include <stdio.h>
 
@@ -40,25 +40,19 @@
 
 #include "stm32_i2c.h"
 
-#ifdef CONFIG_STM32F7_CAN_CHARDRIVER
-#  include "stm32_can_setup.h"
-#endif
-
-#ifdef CONFIG_STM32F7_CAN_SOCKET
-#  include "stm32_cansock_setup.h"
-#endif
-
-#ifdef CONFIG_STM32F7_ROMFS
+#ifdef CONFIG_STM32_ROMFS
 #  include "stm32_romfs.h"
 #endif
 
-#ifdef CONFIG_STM32F7_SPI_TEST
+#ifdef CONFIG_STM32_SPI_TEST
 #  include "stm32_spitest.h"
 #endif
 
 #ifdef CONFIG_SYSTEMTICK_HOOK
 #  include <semaphore.h>
 #endif
+
+#include "board_common.h"
 
 /****************************************************************************
  * Public Functions
@@ -73,41 +67,33 @@
  *   CONFIG_BOARD_LATE_INITIALIZE=y :
  *     Called from board_late_initialize().
  *
- *   CONFIG_BOARD_LATE_INITIALIZE=n && CONFIG_BOARDCTL=y :
- *     Called from the NSH library
- *
  ****************************************************************************/
 
 int stm32_bringup(void)
 {
   int ret;
-#ifdef CONFIG_I2C
-  int i2c_bus;
-  struct i2c_master_s *i2c;
 #ifdef CONFIG_MPU60X0_I2C
+  struct i2c_master_s *i2c;
   struct mpu_config_s *mpu_config;
 #endif
-#endif
 
-#ifdef CONFIG_FS_PROCFS
-  /* Mount the procfs file system */
+  /* Initialize the board features common to all STM32 boards */
 
-  ret = nx_mount(NULL, STM32_PROCFS_MOUNTPOINT, "procfs", 0, NULL);
+  ret = stm32_common_initialize();
   if (ret < 0)
     {
-      syslog(LOG_ERR, "ERROR: Failed to mount procfs at %s: %d\n",
-             STM32_PROCFS_MOUNTPOINT, ret);
+      syslog(LOG_ERR, "ERROR: stm32_common_initialize() failed: %d\n",
+             ret);
     }
-#endif
 
-#ifdef CONFIG_STM32F7_ROMFS
+#ifdef CONFIG_STM32_ROMFS
   /* Mount the romfs partition */
 
   ret = stm32_romfs_initialize();
   if (ret < 0)
     {
       syslog(LOG_ERR, "ERROR: Failed to mount romfs at %s: %d\n",
-             CONFIG_STM32F7_ROMFS_MOUNTPOINT, ret);
+             CONFIG_STM32_ROMFS_MOUNTPOINT, ret);
     }
 #endif
 
@@ -142,7 +128,7 @@ int stm32_bringup(void)
     }
 #endif
 
-#ifdef CONFIG_STM32F7_BBSRAM
+#ifdef CONFIG_STM32_BBSRAM
   /* Initialize battery-backed RAM */
 
   stm32_bbsram_int();
@@ -155,7 +141,7 @@ int stm32_bringup(void)
     }
 #endif
 
-#ifdef CONFIG_STM32F7_SPI_TEST
+#ifdef CONFIG_STM32_SPI_TEST
   /* Create SPI interfaces */
 
   ret = stm32_spidev_bus_test();
@@ -191,7 +177,7 @@ int stm32_bringup(void)
 #ifdef CONFIG_SENSORS_QENCODER
   char buf[9];
 
-#ifdef CONFIG_STM32F7_TIM1_QE
+#ifdef CONFIG_STM32_TIM1_QE
   snprintf(buf, sizeof(buf), "/dev/qe0");
   ret = stm32_qencoder_initialize(buf, 1);
   if (ret < 0)
@@ -203,7 +189,7 @@ int stm32_bringup(void)
     }
 #endif
 
-#ifdef CONFIG_STM32F7_TIM3_QE
+#ifdef CONFIG_STM32_TIM3_QE
   snprintf(buf, sizeof(buf), "/dev/qe2");
   ret = stm32_qencoder_initialize(buf, 3);
   if (ret < 0)
@@ -215,7 +201,7 @@ int stm32_bringup(void)
     }
 #endif
 
-#ifdef CONFIG_STM32F7_TIM4_QE
+#ifdef CONFIG_STM32_TIM4_QE
   snprintf(buf, sizeof(buf), "/dev/qe3");
   ret = stm32_qencoder_initialize(buf, 4);
   if (ret < 0)
@@ -227,7 +213,7 @@ int stm32_bringup(void)
     }
 #endif
 
-#ifdef CONFIG_STM32F7_TIM8_QE
+#ifdef CONFIG_STM32_TIM8_QE
   snprintf(buf, sizeof(buf), "/dev/qe4");
   ret = stm32_qencoder_initialize(buf, 8);
   if (ret < 0)
@@ -241,42 +227,14 @@ int stm32_bringup(void)
 
 #endif
 
-#ifdef CONFIG_STM32F7_CAN_CHARDRIVER
-  ret = stm32_can_setup();
-  if (ret < 0)
-    {
-      syslog(LOG_ERR, "ERROR: stm32f7_can_setup failed: %d\n", ret);
-      return ret;
-    }
-#endif
-
-#ifdef CONFIG_STM32F7_CAN_SOCKET
-  ret = stm32_cansock_setup();
-  if (ret < 0)
-    {
-      syslog(LOG_ERR, "ERROR: stm32_cansock_setup failed: %d\n", ret);
-    }
-#endif
-
-#if defined(CONFIG_I2C) && defined(CONFIG_STM32F7_I2C1)
-  i2c_bus = 1;
-  i2c = stm32_i2cbus_initialize(i2c_bus);
+#ifdef CONFIG_MPU60X0_I2C
+  i2c = stm32_i2cbus_initialize(1);
   if (i2c == NULL)
     {
-      syslog(LOG_ERR, "ERROR: Failed to get I2C%d interface\n", i2c_bus);
+      syslog(LOG_ERR, "ERROR: Failed to get I2C1 interface\n");
     }
   else
     {
-#if defined(CONFIG_SYSTEM_I2CTOOL)
-      ret = i2c_register(i2c, i2c_bus);
-      if (ret < 0)
-        {
-          syslog(LOG_ERR, "ERROR: Failed to register I2C%d driver: %d\n",
-                 i2c_bus, ret);
-        }
-#endif
-
-#ifdef CONFIG_MPU60X0_I2C
       mpu_config = kmm_zalloc(sizeof(struct mpu_config_s));
       if (mpu_config == NULL)
         {
@@ -288,7 +246,6 @@ int stm32_bringup(void)
           mpu_config->addr = 0x68;
           mpu60x0_register("/dev/imu0", mpu_config);
         }
-#endif
     }
 #endif
 

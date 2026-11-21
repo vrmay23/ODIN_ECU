@@ -58,16 +58,19 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
+/* The AVR32 stack must be aligned at word (4 byte) boundaries. If necessary
+ * frame_size must be rounded up to the next boundary
+ */
+
+#define STACKFRAME_ALIGN 4
+
 /****************************************************************************
  * Public Types
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -80,9 +83,9 @@ extern "C"
  */
 
 #ifdef CONFIG_ARCH_FAMILY_AVR32
-EXTERN volatile uint32_t *g_current_regs;
+extern volatile uint32_t *g_current_regs;
 #else
-EXTERN volatile uint8_t *g_current_regs;
+extern volatile uint8_t *g_current_regs;
 #endif
 
 /****************************************************************************
@@ -133,7 +136,6 @@ static inline_function void up_set_current_regs(FAR uint8_t *regs)
 #define up_getusrsp(regs) \
   ((uintptr_t)((uint8_t *)(regs))[REG_R13])
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

@@ -24,15 +24,15 @@
  * Included Files
  ****************************************************************************/
 
+#include <nuttx/debug.h>
+#include <execinfo.h>
 #include <stdio.h>
+#include <syslog.h>
+#include <time.h>
 
 #include <nuttx/irq.h>
 #include <nuttx/kmalloc.h>
-
-#include <metal/mutex.h>
-#include <metal/sys.h>
-
-#include <rpmsg/rpmsg_internal.h>
+#include <nuttx/nuttx.h>
 
 #include "rpmsg_port.h"
 
@@ -40,18 +40,23 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
+#define RPMSG_PORT_TIMEOUT_MS       15000
+
 #define RPMSG_PORT_BUF_TO_NODE(q,b) ((q)->node + ((FAR void *)(b) - (q)->buf) / (q)->len)
 #define RPMSG_PORT_NODE_TO_BUF(q,n) ((q)->buf + (((n) - (q)->node)) * (q)->len)
+
+#define rpmsg_port_from_rdev(d) container_of(d, struct rpmsg_port_s, rdev)
+#define rpmsg_port_hdr_from_buf(r) \
+  container_of(r, struct rpmsg_port_header_s, buf)
 
 /****************************************************************************
  * Private Function Prototypes
  ****************************************************************************/
 
-static FAR const char *
-rpmsg_port_get_local_cpuname(FAR struct rpmsg_s *rpmsg);
-static FAR const char *rpmsg_port_get_cpuname(FAR struct rpmsg_s *rpmsg);
-static void rpmsg_port_dump(FAR struct rpmsg_s *rpmsg);
-static int rpmsg_port_get_signals(FAR struct rpmsg_s *rpmsg);
+static void rpmsg_port_dump(FAR struct rpmsg_s *rpmsg, bool verbose);
+static int rpmsg_port_get_timestamp(FAR struct rpmsg_s *rpmsg,
+                                    FAR const void *data,
+                                    FAR struct rpmsg_timestamp_s *ts);
 
 /****************************************************************************
  * Private Data
@@ -64,9 +69,7 @@ static const struct rpmsg_ops_s g_rpmsg_port_ops =
   NULL,
   NULL,
   rpmsg_port_dump,
-  rpmsg_port_get_local_cpuname,
-  rpmsg_port_get_cpuname,
-  rpmsg_port_get_signals,
+  rpmsg_port_get_timestamp,
 };
 
 /****************************************************************************
@@ -93,12 +96,12 @@ static void rpmsg_port_post(FAR sem_t *sem)
  ****************************************************************************/
 
 static void rpmsg_port_add_node(FAR struct rpmsg_port_list_s *list,
-                                FAR struct list_node *node)
+                                FAR struct rpmsg_port_node_s *node)
 {
   irqstate_t flags;
 
   flags = spin_lock_irqsave(&list->lock);
-  list_add_tail(&list->head, node);
+  list_add_tail(&list->head, &node->node);
   list->num++;
   spin_unlock_irqrestore(&list->lock, flags);
 }
@@ -107,7 +110,7 @@ static void rpmsg_port_add_node(FAR struct rpmsg_port_list_s *list,
  * Name: rpmsg_port_remove_node
  ****************************************************************************/
 
-static FAR struct list_node *
+static FAR struct rpmsg_port_node_s *
 rpmsg_port_remove_node(FAR struct rpmsg_port_list_s *list)
 {
   FAR struct list_node *node;
@@ -121,7 +124,7 @@ rpmsg_port_remove_node(FAR struct rpmsg_port_list_s *list)
     }
 
   spin_unlock_irqrestore(&list->lock, flags);
-  return node;
+  return container_of(node, struct rpmsg_port_node_s, node);
 }
 
 /****************************************************************************
@@ -152,9 +155,9 @@ static int rpmsg_port_create_queue(FAR struct rpmsg_port_queue_s *queue,
                                    uint16_t count, uint16_t len,
                                    FAR void *buf)
 {
-  FAR struct list_node *node;
+  FAR struct rpmsg_port_node_s *node;
 
-  node = kmm_malloc(count * sizeof(struct list_node));
+  node = kmm_malloc(count * sizeof(struct rpmsg_port_node_s));
   if (node == NULL)
     {
       return -ENOMEM;
@@ -166,7 +169,7 @@ static int rpmsg_port_create_queue(FAR struct rpmsg_port_queue_s *queue,
 
   if (buf == NULL)
     {
-      buf = kmm_malloc(count * len);
+      buf = kmm_memalign(64, count * len);
       if (buf == NULL)
         {
           kmm_free(queue->node);
@@ -224,6 +227,8 @@ rpmsg_port_create_queues(FAR struct rpmsg_port_s *port,
       return ret;
     }
 
+  port->txq.port = port;
+  port->rxq.port = port;
   return 0;
 }
 
@@ -243,10 +248,10 @@ static void rpmsg_port_destroy_queues(FAR struct rpmsg_port_s *port)
 
 static FAR void *
 rpmsg_port_get_tx_payload_buffer(FAR struct rpmsg_device *rdev,
-                                 FAR uint32_t *len, int wait)
+                                 FAR uint32_t *len, int wait,
+                                 uint8_t priority)
 {
-  FAR struct rpmsg_port_s *port =
-    metal_container_of(rdev, struct rpmsg_port_s, rdev);
+  FAR struct rpmsg_port_s *port = rpmsg_port_from_rdev(rdev);
   FAR struct rpmsg_port_header_s *hdr =
     rpmsg_port_queue_get_available_buffer(&port->txq, wait);
 
@@ -256,7 +261,7 @@ rpmsg_port_get_tx_payload_buffer(FAR struct rpmsg_device *rdev,
     }
 
   *len = hdr->len - sizeof(struct rpmsg_port_header_s) -
-         sizeof(struct rpmsg_hdr);
+         sizeof(struct rpmsg_hdr) - sizeof(struct rpmsg_timestamp_s);
 
   return RPMSG_LOCATE_DATA(hdr->buf);
 }
@@ -269,8 +274,7 @@ static int rpmsg_port_send_offchannel_nocopy(FAR struct rpmsg_device *rdev,
                                              uint32_t src, uint32_t dst,
                                              FAR const void *data, int len)
 {
-  FAR struct rpmsg_port_s *port =
-    metal_container_of(rdev, struct rpmsg_port_s, rdev);
+  FAR struct rpmsg_port_s *port = rpmsg_port_from_rdev(rdev);
   FAR struct rpmsg_port_header_s *hdr;
   FAR struct rpmsg_hdr *rphdr;
 
@@ -281,7 +285,7 @@ static int rpmsg_port_send_offchannel_nocopy(FAR struct rpmsg_device *rdev,
   rphdr->reserved = 0;
   rphdr->flags = 0;
 
-  hdr = metal_container_of(rphdr, struct rpmsg_port_header_s, buf);
+  hdr = rpmsg_port_hdr_from_buf(rphdr);
   hdr->len = sizeof(struct rpmsg_port_header_s) +
              sizeof(struct rpmsg_hdr) + len;
 
@@ -300,13 +304,13 @@ static int rpmsg_port_send_offchannel_nocopy(FAR struct rpmsg_device *rdev,
 
 static int rpmsg_port_send_offchannel_raw(FAR struct rpmsg_device *rdev,
                                           uint32_t src, uint32_t dst,
-                                          FAR const void *data,
-                                          int len, int wait)
+                                          FAR const void *data, int len,
+                                          int wait, uint8_t priority)
 {
   uint32_t buflen;
   FAR void *buf;
 
-  buf = rpmsg_port_get_tx_payload_buffer(rdev, &buflen, wait);
+  buf = rpmsg_port_get_tx_payload_buffer(rdev, &buflen, wait, priority);
   if (buf == NULL)
     {
       return RPMSG_ERR_NO_BUFF;
@@ -327,7 +331,7 @@ static void rpmsg_port_hold_rx_buffer(FAR struct rpmsg_device *rdev,
 {
   FAR struct rpmsg_hdr *rphdr = RPMSG_LOCATE_HDR(rxbuf);
 
-  atomic_fetch_add(&rphdr->reserved, 1 << RPMSG_BUF_HELD_SHIFT);
+  atomic_add(&rphdr->reserved, 1 << RPMSG_BUF_HELD_SHIFT);
 }
 
 /****************************************************************************
@@ -337,13 +341,11 @@ static void rpmsg_port_hold_rx_buffer(FAR struct rpmsg_device *rdev,
 static void rpmsg_port_release_rx_buffer(FAR struct rpmsg_device *rdev,
                                          FAR void *rxbuf)
 {
-  FAR struct rpmsg_port_s *port =
-    metal_container_of(rdev, struct rpmsg_port_s, rdev);
+  FAR struct rpmsg_port_s *port = rpmsg_port_from_rdev(rdev);
   FAR struct rpmsg_hdr *rphdr = RPMSG_LOCATE_HDR(rxbuf);
-  FAR struct rpmsg_port_header_s *hdr =
-    metal_container_of(rphdr, struct rpmsg_port_header_s, buf);
+  FAR struct rpmsg_port_header_s *hdr = rpmsg_port_hdr_from_buf(rphdr);
   uint32_t reserved =
-    atomic_fetch_sub(&rphdr->reserved, 1 << RPMSG_BUF_HELD_SHIFT);
+    atomic_sub(&rphdr->reserved, 1 << RPMSG_BUF_HELD_SHIFT);
 
   if ((reserved & RPMSG_BUF_HELD_MASK) == (1 << RPMSG_BUF_HELD_SHIFT))
     {
@@ -362,11 +364,9 @@ static void rpmsg_port_release_rx_buffer(FAR struct rpmsg_device *rdev,
 static int rpmsg_port_release_tx_buffer(FAR struct rpmsg_device *rdev,
                                         FAR void *txbuf)
 {
-  FAR struct rpmsg_port_s *port =
-    metal_container_of(rdev, struct rpmsg_port_s, rdev);
+  FAR struct rpmsg_port_s *port = rpmsg_port_from_rdev(rdev);
   FAR struct rpmsg_hdr *rphdr = RPMSG_LOCATE_HDR(txbuf);
-  FAR struct rpmsg_port_header_s *hdr =
-    metal_container_of(rphdr, struct rpmsg_port_header_s, buf);
+  FAR struct rpmsg_port_header_s *hdr = rpmsg_port_hdr_from_buf(rphdr);
 
   rpmsg_port_queue_return_buffer(&port->txq, hdr);
   return RPMSG_SUCCESS;
@@ -378,11 +378,10 @@ static int rpmsg_port_release_tx_buffer(FAR struct rpmsg_device *rdev,
 
 static int rpmsg_port_get_tx_buffer_size(FAR struct rpmsg_device *rdev)
 {
-  FAR struct rpmsg_port_s *port =
-    metal_container_of(rdev, struct rpmsg_port_s, rdev);
+  FAR struct rpmsg_port_s *port = rpmsg_port_from_rdev(rdev);
 
   return port->txq.len - sizeof(struct rpmsg_port_header_s) -
-         sizeof(struct rpmsg_hdr);
+         sizeof(struct rpmsg_hdr) - sizeof(struct rpmsg_timestamp_s);
 }
 
 /****************************************************************************
@@ -391,11 +390,36 @@ static int rpmsg_port_get_tx_buffer_size(FAR struct rpmsg_device *rdev)
 
 static int rpmsg_port_get_rx_buffer_size(FAR struct rpmsg_device *rdev)
 {
-  FAR struct rpmsg_port_s *port =
-    metal_container_of(rdev, struct rpmsg_port_s, rdev);
+  FAR struct rpmsg_port_s *port = rpmsg_port_from_rdev(rdev);
 
   return port->rxq.len - sizeof(struct rpmsg_port_header_s) -
-         sizeof(struct rpmsg_hdr);
+         sizeof(struct rpmsg_hdr) - sizeof(struct rpmsg_timestamp_s);
+}
+
+/****************************************************************************
+ * Name: rpmsg_port_get_timestamp
+ ****************************************************************************/
+
+static int rpmsg_port_get_timestamp(FAR struct rpmsg_s *rpmsg,
+                                    FAR const void *data,
+                                    FAR struct rpmsg_timestamp_s *ts)
+{
+  FAR struct rpmsg_port_s *port = (FAR struct rpmsg_port_s *)rpmsg;
+  FAR const struct rpmsg_hdr *rphdr = RPMSG_LOCATE_HDR(data);
+  FAR const struct rpmsg_port_header_s *hdr = rpmsg_port_hdr_from_buf(rphdr);
+  FAR const struct rpmsg_timestamp_s *rpts =
+    (FAR const struct rpmsg_timestamp_s *)((uint8_t *)hdr + port->rxq.len -
+                                           sizeof(struct rpmsg_timestamp_s));
+
+  if (hdr->len > port->rxq.len - sizeof(struct rpmsg_timestamp_s))
+    {
+      return -EINVAL;
+    }
+
+  ts->tx_nsec = rpts->tx_nsec;
+  ts->rx_nsec = rpts->rx_nsec;
+
+  return RPMSG_SUCCESS;
 }
 
 /****************************************************************************
@@ -409,7 +433,8 @@ static void rpmsg_port_rx_callback(FAR struct rpmsg_port_s *port,
   FAR struct rpmsg_hdr *rphdr = (FAR struct rpmsg_hdr *)hdr->buf;
   FAR void *data = RPMSG_LOCATE_DATA(rphdr);
   FAR struct rpmsg_endpoint *ept;
-  int status;
+  size_t len = rphdr->len + sizeof(*rphdr);
+  int status = 0;
 
   metal_mutex_acquire(&rdev->lock);
   ept = rpmsg_get_ept_from_addr(rdev, rphdr->dst);
@@ -424,14 +449,29 @@ static void rpmsg_port_rx_callback(FAR struct rpmsg_port_s *port,
           ept->dest_addr = rphdr->src;
         }
 
+      rpmsg_trace(ept->name, false, rphdr, len,
+                  "[Port] rx ept->cb start ept:%p name:%s cb:%p "
+                  "rdev:%p hdr:%p len:%zu\n",
+                  ept, ept->name, ept->cb, rdev, rphdr, len);
+
       status = ept->cb(ept, data, rphdr->len, rphdr->src, ept->priv);
-      if (status < 0)
+
+      rpmsg_trace(ept->name, false, NULL, 0,
+                  "[Port] rx ept->cb end ept:%p name:%s cb:%p "
+                  "rdev:%p hdr:%p len:%zu\n",
+                  ept, ept->name, ept->cb, rdev, rphdr, len);
+
+      if (status < 0 && status != RPMSG_SUCCESS_BUFFER_RELEASED)
         {
           RPMSG_ASSERT(0, "unexpected callback status\n");
         }
     }
 
-  rpmsg_port_release_rx_buffer(rdev, data);
+  if (status != RPMSG_SUCCESS_BUFFER_RELEASED)
+    {
+      rpmsg_port_release_rx_buffer(rdev, data);
+    }
+
   metal_mutex_acquire(&rdev->lock);
   rpmsg_ept_decref(ept);
   metal_mutex_release(&rdev->lock);
@@ -445,21 +485,32 @@ static int rpmsg_port_ns_callback(FAR struct rpmsg_endpoint *ept,
                                   FAR void *data, size_t len, uint32_t src,
                                   FAR void *priv)
 {
-  FAR struct rpmsg_device *rdev = ept->rdev;
-  FAR struct rpmsg_ns_msg *msg = data;
-  FAR const char *name = msg->name;
-  uint32_t dest = msg->addr;
+  FAR struct rpmsg_port_s *port = priv;
+  FAR struct rpmsg_device *rdev = &port->rdev;
+  struct rpmsg_ns_msg msg;
+  FAR const char *name;
+  uint32_t dest;
   bool decref = false;
 
-  if (len != sizeof(*msg))
+  if (len != sizeof(msg))
     {
       return RPMSG_SUCCESS;
     }
 
+  /* Copy buffer to local message and release the rx buffer early to
+   * improve the buffer utilization.
+   */
+
+  memcpy(&msg, data, sizeof(msg));
+  rpmsg_port_release_rx_buffer(rdev, data);
+
+  name = msg.name;
+  dest = msg.addr;
+
   metal_mutex_acquire(&rdev->lock);
   ept = rpmsg_get_endpoint(rdev, name, RPMSG_ADDR_ANY, dest);
 
-  if (msg->flags == RPMSG_NS_DESTROY)
+  if (msg.flags == RPMSG_NS_DESTROY)
     {
       if (ept != NULL)
         {
@@ -489,7 +540,7 @@ static int rpmsg_port_ns_callback(FAR struct rpmsg_endpoint *ept,
           metal_mutex_release(&rdev->lock);
         }
     }
-  else if (msg->flags == RPMSG_NS_CREATE)
+  else if (msg.flags == RPMSG_NS_CREATE)
     {
       if (ept == NULL)
         {
@@ -540,41 +591,7 @@ static int rpmsg_port_ns_callback(FAR struct rpmsg_endpoint *ept,
         }
     }
 
-  return RPMSG_SUCCESS;
-}
-
-/****************************************************************************
- * Name: rpmsg_port_get_local_cpuname
- ****************************************************************************/
-
-static FAR const char *
-rpmsg_port_get_local_cpuname(FAR struct rpmsg_s *rpmsg)
-{
-  FAR struct rpmsg_port_s *port = (FAR struct rpmsg_port_s *)rpmsg;
-
-  return port->local_cpuname;
-}
-
-/****************************************************************************
- * Name: rpmsg_port_get_cpuname
- ****************************************************************************/
-
-static FAR const char *rpmsg_port_get_cpuname(FAR struct rpmsg_s *rpmsg)
-{
-  FAR struct rpmsg_port_s *port = (FAR struct rpmsg_port_s *)rpmsg;
-
-  return port->cpuname;
-}
-
-/****************************************************************************
- * Name: rpmsg_port_get_signals
- ****************************************************************************/
-
-static int rpmsg_port_get_signals(FAR struct rpmsg_s *rpmsg)
-{
-  FAR struct rpmsg_port_s *port = (FAR struct rpmsg_port_s *)rpmsg;
-
-  return atomic_read(&port->signals);
+  return RPMSG_SUCCESS_BUFFER_RELEASED;
 }
 
 /****************************************************************************
@@ -604,7 +621,7 @@ int rpmsg_port_initialize(FAR struct rpmsg_port_s *port,
     }
 
   port->ops = ops;
-  strlcpy(port->cpuname, cfg->remotecpu, RPMSG_NAME_SIZE);
+  strlcpy(port->rpmsg.cpuname, cfg->remotecpu, RPMSG_NAME_SIZE);
 
   rdev = &port->rdev;
   memset(rdev, 0, sizeof(*rdev));
@@ -637,8 +654,9 @@ int rpmsg_port_initialize(FAR struct rpmsg_port_s *port,
 void rpmsg_port_uninitialize(FAR struct rpmsg_port_s *port)
 {
   FAR struct rpmsg_s *rpmsg = &port->rpmsg;
+  FAR struct rpmsg_device *rdev = rpmsg_get_rdev_by_rpmsg(rpmsg);
 
-  metal_mutex_deinit(&rpmsg->rdev->lock);
+  metal_mutex_deinit(&rdev->lock);
   rpmsg_port_destroy_queues(port);
 }
 
@@ -650,8 +668,10 @@ FAR struct rpmsg_port_header_s *
 rpmsg_port_queue_get_available_buffer(FAR struct rpmsg_port_queue_s *queue,
                                       bool wait)
 {
-  FAR struct list_node *node;
+  FAR struct rpmsg_port_s *port = queue->port;
   FAR struct rpmsg_port_header_s *hdr;
+  FAR struct rpmsg_port_node_s *node;
+  int ret;
 
   for (; ; )
     {
@@ -667,7 +687,19 @@ rpmsg_port_queue_get_available_buffer(FAR struct rpmsg_port_queue_s *queue,
           return NULL;
         }
 
-      nxsem_wait_uninterruptible(&queue->free.sem);
+      ret = port->ops->notify_queue_noavail ?
+            port->ops->notify_queue_noavail(port, queue) : -ENOTSUP;
+      if (ret == -ENOTSUP)
+        {
+          ret = nxsem_tickwait_uninterruptible(
+            &queue->free.sem, MSEC2TICK(RPMSG_PORT_TIMEOUT_MS));
+          if (ret == -ETIMEDOUT)
+            {
+              rpmsgerr("Get buffer timeout, Dump debug information:\n");
+              dump_stack();
+              rpmsg_port_dump(&port->rpmsg, true);
+            }
+        }
     }
 }
 
@@ -678,7 +710,7 @@ rpmsg_port_queue_get_available_buffer(FAR struct rpmsg_port_queue_s *queue,
 FAR void rpmsg_port_queue_return_buffer(FAR struct rpmsg_port_queue_s *queue,
                                         FAR struct rpmsg_port_header_s *hdr)
 {
-  FAR struct list_node *node = RPMSG_PORT_BUF_TO_NODE(queue, hdr);
+  FAR struct rpmsg_port_node_s *node = RPMSG_PORT_BUF_TO_NODE(queue, hdr);
 
   rpmsg_port_add_node(&queue->free, node);
   rpmsg_port_post(&queue->free.sem);
@@ -691,7 +723,7 @@ FAR void rpmsg_port_queue_return_buffer(FAR struct rpmsg_port_queue_s *queue,
 FAR struct rpmsg_port_header_s *
 rpmsg_port_queue_get_buffer(FAR struct rpmsg_port_queue_s *queue, bool wait)
 {
-  FAR struct list_node *node;
+  FAR struct rpmsg_port_node_s *node;
 
   for (; ; )
     {
@@ -716,10 +748,34 @@ rpmsg_port_queue_get_buffer(FAR struct rpmsg_port_queue_s *queue, bool wait)
 void rpmsg_port_queue_add_buffer(FAR struct rpmsg_port_queue_s *queue,
                                  FAR struct rpmsg_port_header_s *hdr)
 {
-  FAR struct list_node *node = RPMSG_PORT_BUF_TO_NODE(queue, hdr);
+  FAR struct rpmsg_port_node_s *node = RPMSG_PORT_BUF_TO_NODE(queue, hdr);
 
   rpmsg_port_add_node(&queue->ready, node);
   rpmsg_port_post(&queue->ready.sem);
+}
+
+/****************************************************************************
+ * Name: rpmsg_port_update_timestamp
+ ****************************************************************************/
+
+void rpmsg_port_update_timestamp(FAR struct rpmsg_port_queue_s *queue,
+                                 FAR struct rpmsg_port_header_s *hdr,
+                                 bool tx)
+{
+  FAR struct rpmsg_timestamp_s *rpts =
+    (FAR struct rpmsg_timestamp_s *)((uint8_t *)hdr + queue->len -
+                                     sizeof(struct rpmsg_timestamp_s));
+  struct timespec ts;
+
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  if (tx)
+    {
+      rpts->tx_nsec = 1000000000ull * ts.tv_sec + ts.tv_nsec;
+    }
+  else if (hdr->len <= queue->len - sizeof(struct rpmsg_timestamp_s))
+    {
+      rpts->rx_nsec = 1000000000ull * ts.tv_sec + ts.tv_nsec;
+    }
 }
 
 /****************************************************************************
@@ -759,21 +815,22 @@ int rpmsg_port_register(FAR struct rpmsg_port_s *port,
 
   if (local_cpuname)
     {
-      strlcpy(port->local_cpuname, local_cpuname, RPMSG_NAME_SIZE);
+      strlcpy(port->rpmsg.local_cpuname, local_cpuname, RPMSG_NAME_SIZE);
     }
 
-  snprintf(name, sizeof(name), "/dev/rpmsg/%s", port->cpuname);
+  rpmsgvbs("start register %s\n", port->rpmsg.cpuname);
+  snprintf(name, sizeof(name), "/dev/rpmsg/%s", port->rpmsg.cpuname);
   ret = rpmsg_register(name, &port->rpmsg, &g_rpmsg_port_ops);
   if (ret < 0)
     {
       return ret;
     }
 
-  atomic_fetch_or(&port->signals, RPMSG_SIGNAL_RUNNING);
   rpmsg_register_endpoint(&port->rdev, &port->rdev.ns_ept, "NS",
                           RPMSG_NS_EPT_ADDR, RPMSG_NS_EPT_ADDR,
                           rpmsg_port_ns_callback, NULL, port);
   rpmsg_device_created(&port->rpmsg);
+  rpmsgvbs("register %s success\n", port->rpmsg.cpuname);
   return ret;
 }
 
@@ -785,10 +842,12 @@ void rpmsg_port_unregister(FAR struct rpmsg_port_s *port)
 {
   char name[64];
 
-  snprintf(name, sizeof(name), "/dev/rpmsg/%s", port->cpuname);
+  rpmsgvbs("start unregister %s\n", port->rpmsg.cpuname);
+  snprintf(name, sizeof(name), "/dev/rpmsg/%s", port->rpmsg.cpuname);
 
-  rpmsg_device_destory(&port->rpmsg);
+  rpmsg_device_destroy(&port->rpmsg);
   rpmsg_unregister(name, &port->rpmsg);
+  rpmsgvbs("unregister %s success\n", port->rpmsg.cpuname);
 }
 
 /****************************************************************************
@@ -799,16 +858,15 @@ static void rpmsg_port_dump_buffer(FAR struct rpmsg_device *rdev,
                                    FAR struct rpmsg_port_queue_s *queue,
                                    bool rx)
 {
-  FAR struct list_node *node;
+  FAR struct rpmsg_port_node_s *node;
   irqstate_t flags = spin_lock_irqsave(&queue->ready.lock);
 
-  metal_log(METAL_LOG_EMERGENCY,
-            "rpmsg_port queue %s: {used: %u, avail: %u}\n",
-            rx ? "RX" : "TX",
-            rpmsg_port_queue_nused(queue),
-            rpmsg_port_queue_navail(queue));
-  metal_log(METAL_LOG_EMERGENCY, "rpmsg buffer list:\n");
-  list_for_every(&queue->ready.head, node)
+  syslog(LOG_EMERG, "rpmsg_port queue %s: {used: %u, avail: %u}\n",
+         rx ? "RX" : "TX", rpmsg_port_queue_nused(queue),
+         rpmsg_port_queue_navail(queue));
+  syslog(LOG_EMERG, "rpmsg buffer list:\n");
+  list_for_every_entry(&queue->ready.head, node,
+                       struct rpmsg_port_node_s, node)
     {
       FAR struct rpmsg_port_header_s *hdr =
         RPMSG_PORT_NODE_TO_BUF(queue, node);
@@ -818,8 +876,8 @@ static void rpmsg_port_dump_buffer(FAR struct rpmsg_device *rdev,
       ept = rpmsg_get_ept_from_addr(rdev, rx ? rphdr->dst : rphdr->src);
       if (ept)
         {
-          metal_log(METAL_LOG_EMERGENCY, " %s buffer %p hold by %s\n",
-                    rx ? "RX" : "TX", rphdr, ept->name);
+          syslog(LOG_EMERG, " %s buffer %p hold by %s\n",
+                 rx ? "RX" : "TX", rphdr, ept->name);
         }
     }
 
@@ -830,34 +888,26 @@ static void rpmsg_port_dump_buffer(FAR struct rpmsg_device *rdev,
  * Name: rpmsg_port_dump
  ****************************************************************************/
 
-static void rpmsg_port_dump(FAR struct rpmsg_s *rpmsg)
+static void rpmsg_port_dump(FAR struct rpmsg_s *rpmsg, bool verbose)
 {
   FAR struct rpmsg_port_s *port = (FAR struct rpmsg_port_s *)rpmsg;
-  FAR struct rpmsg_device *rdev = rpmsg->rdev;
-  FAR struct rpmsg_endpoint *ept;
-  FAR struct metal_list *node;
-  bool needunlock = false;
+  FAR struct rpmsg_device *rdev = rpmsg_get_rdev_by_rpmsg(rpmsg);
 
-  if (!up_interrupt_context() && !sched_idletask())
+  metal_mutex_acquire(&rdev->lock);
+  syslog(LOG_EMERG, "Remote: %s state: %d\n",
+         port->rpmsg.cpuname, rpmsg_is_running(rdev));
+  if (verbose)
     {
-      metal_mutex_acquire(&rdev->lock);
-      needunlock = true;
+      rpmsg_dump_epts(rdev);
+
+      rpmsg_port_dump_buffer(rdev, &port->rxq, true);
+      rpmsg_port_dump_buffer(rdev, &port->txq, false);
     }
 
-  metal_log(METAL_LOG_EMERGENCY, "Remote: %s state: %d\n",
-            port->cpuname, rpmsg_is_running(rdev));
+  metal_mutex_release(&rdev->lock);
 
-  metal_list_for_each(&rdev->endpoints, node)
+  if (port->ops->dump)
     {
-      ept = metal_container_of(node, struct rpmsg_endpoint, node);
-      metal_log(METAL_LOG_EMERGENCY, "ept %s\n", ept->name);
-    }
-
-  rpmsg_port_dump_buffer(rdev, &port->rxq, true);
-  rpmsg_port_dump_buffer(rdev, &port->txq, false);
-
-  if (needunlock)
-    {
-      metal_mutex_release(&rdev->lock);
+      port->ops->dump(port, verbose);
     }
 }

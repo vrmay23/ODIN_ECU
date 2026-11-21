@@ -38,7 +38,7 @@
 
 #include "../../nucleo-h753zi.h"
 
-#ifdef CONFIG_STM32H7_I2C
+#ifdef CONFIG_STM32_I2C
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -67,22 +67,22 @@ struct i2c_device_s
 
 /* I2C master interfaces (cached after initialization) */
 
-#ifdef CONFIG_STM32H7_I2C1
+#ifdef CONFIG_STM32_I2C1
 static struct i2c_master_s *g_i2c1_master = NULL;
 static struct i2c_device_s g_i2c1_devices[MAX_I2C_DEVICES_PER_BUS];
 #endif
 
-#ifdef CONFIG_STM32H7_I2C2
+#ifdef CONFIG_STM32_I2C2
 static struct i2c_master_s *g_i2c2_master = NULL;
 static struct i2c_device_s g_i2c2_devices[MAX_I2C_DEVICES_PER_BUS];
 #endif
 
-#ifdef CONFIG_STM32H7_I2C3
+#ifdef CONFIG_STM32_I2C3
 static struct i2c_master_s *g_i2c3_master = NULL;
 static struct i2c_device_s g_i2c3_devices[MAX_I2C_DEVICES_PER_BUS];
 #endif
 
-#ifdef CONFIG_STM32H7_I2C4
+#ifdef CONFIG_STM32_I2C4
 static struct i2c_master_s *g_i2c4_master = NULL;
 static struct i2c_device_s g_i2c4_devices[MAX_I2C_DEVICES_PER_BUS];
 #endif
@@ -109,19 +109,19 @@ static struct i2c_master_s **get_i2c_master_ptr(int i2c_bus)
 {
   switch (i2c_bus)
     {
-#ifdef CONFIG_STM32H7_I2C1
+#ifdef CONFIG_STM32_I2C1
       case 1:
         return &g_i2c1_master;
 #endif
-#ifdef CONFIG_STM32H7_I2C2
+#ifdef CONFIG_STM32_I2C2
       case 2:
         return &g_i2c2_master;
 #endif
-#ifdef CONFIG_STM32H7_I2C3
+#ifdef CONFIG_STM32_I2C3
       case 3:
         return &g_i2c3_master;
 #endif
-#ifdef CONFIG_STM32H7_I2C4
+#ifdef CONFIG_STM32_I2C4
       case 4:
         return &g_i2c4_master;
 #endif
@@ -148,19 +148,19 @@ static struct i2c_device_s *get_i2c_devices_array(int i2c_bus)
 {
   switch (i2c_bus)
     {
-#ifdef CONFIG_STM32H7_I2C1
+#ifdef CONFIG_STM32_I2C1
       case 1:
         return g_i2c1_devices;
 #endif
-#ifdef CONFIG_STM32H7_I2C2
+#ifdef CONFIG_STM32_I2C2
       case 2:
         return g_i2c2_devices;
 #endif
-#ifdef CONFIG_STM32H7_I2C3
+#ifdef CONFIG_STM32_I2C3
       case 3:
         return g_i2c3_devices;
 #endif
-#ifdef CONFIG_STM32H7_I2C4
+#ifdef CONFIG_STM32_I2C4
       case 4:
         return g_i2c4_devices;
 #endif
@@ -643,4 +643,4 @@ int stm32_i2c_list_devices(int i2c_bus)
   return total;
 }
 
-#endif /* CONFIG_STM32H7_I2C */
+#endif /* CONFIG_STM32_I2C */

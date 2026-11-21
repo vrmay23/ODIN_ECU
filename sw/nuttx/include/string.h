@@ -54,13 +54,9 @@
  * Public Function Prototypes
  ****************************************************************************/
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 FAR char  *strdup(FAR const char *s) malloc_like;
@@ -74,6 +70,22 @@ size_t     strlcat(FAR char *, FAR const char *, size_t);
 FAR char  *strncat(FAR char *, FAR const char *, size_t);
 int        strcmp(FAR const char *, FAR const char *);
 int        strncmp(FAR const char *, FAR const char *, size_t);
+
+/* Also declared in <strings.h>.  Other C libraries declare them in
+ * <string.h> as well, and some programs rely on that.
+ */
+
+int        strcasecmp(FAR const char *, FAR const char *);
+int        strncasecmp(FAR const char *, FAR const char *, size_t);
+FAR char  *index(FAR const char *s, int c);
+FAR char  *rindex(FAR const char *s, int c);
+
+/* The parentheses keep the function-like macros of <strings.h> out */
+
+int        (ffs)(int j);
+int        (ffsl)(long j);
+int        (ffsll)(long long j);
+
 int        strcoll(FAR const char *, FAR const char *s2);
 FAR char  *strcpy(FAR char *dest, FAR const char *src);
 FAR char  *stpcpy(FAR char *dest, FAR const char *src);
@@ -100,10 +112,10 @@ FAR void  *memrchr(FAR const void *s, int c, size_t n);
 FAR void  *rawmemchr(FAR const void *s, int c);
 FAR void  *memccpy(FAR void *s1, FAR const void *s2, int c, size_t n);
 int        memcmp(FAR const void *s1, FAR const void *s2, size_t n);
-FAR void  *memcpy(FAR void *dest, FAR const void *src, size_t n);
+FAR void  *memcpy(FAR void *dest, FAR const void *src, size_t n) used_code;
 FAR void  *mempcpy(FAR void *dest, FAR const void *src, size_t n);
 FAR void  *memmove(FAR void *dest, FAR const void *src, size_t count);
-FAR void  *memset(FAR void *s, int c, size_t n);
+FAR void  *memset(FAR void *s, int c, size_t n) used_code;
 FAR void  *memmem(FAR const void *haystack, size_t haystacklen,
                   FAR const void *needle, size_t needlelen);
 
@@ -445,7 +457,6 @@ builtin_function(strrchr) FAR char *strrchr(FAR const char *s,
 #  endif
 #endif
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

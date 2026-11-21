@@ -28,7 +28,7 @@
 
 #include <stdbool.h>
 #include <stdio.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <assert.h>
 #include <errno.h>
 
@@ -102,7 +102,7 @@ int sam_audio_null_initialize(int minor)
       /* Get a null audio interface
        */
 
-      nullaudio = audio_null_initialize();
+      nullaudio = audio_null_initialize(true);
       if (!nullaudio)
         {
           auderr("ERROR: Failed to get the NULL audio interface\n");

@@ -58,9 +58,9 @@
  */
 
 #define tcp_callback_alloc(conn) \
-  devif_callback_alloc((conn)->dev, &(conn)->sconn.list, &(conn)->sconn.list_tail)
+  devif_callback_alloc((conn)->dev, &(conn)->sconn.s_list, &(conn)->sconn.s_listtail)
 #define tcp_callback_free(conn,cb) \
-  devif_conn_callback_free((conn)->dev, (cb), &(conn)->sconn.list, &(conn)->sconn.list_tail)
+  devif_conn_callback_free((conn)->dev, (cb), &(conn)->sconn.s_list, &(conn)->sconn.s_listtail)
 
 #ifdef CONFIG_NET_TCP_WRITE_BUFFERS
 /* TCP write buffer access macros */
@@ -100,6 +100,14 @@
 #define TCP_SEQ_ADD(a, b)   ((uint32_t)((a) + (b)))
 #define TCP_SEQ_SUB(a, b)   ((uint32_t)((a) - (b)))
 
+/* The error of a send on a TCP socket that is not connected: -EPIPE if the
+ * connection was closed (POSIX: the socket is no longer connected), else
+ * -ENOTCONN.
+ */
+
+#define TCP_NOTCONN_ERROR(conn) \
+  (_SS_ISCLOSED((conn)->sconn.s_flags) ? -EPIPE : -ENOTCONN)
+
 /* The TCP options flags */
 
 #define TCP_WSCALE            0x01U /* Window Scale option enabled */
@@ -134,7 +142,7 @@
 struct file;      /* Forward reference */
 struct sockaddr;  /* Forward reference */
 struct socket;    /* Forward reference */
-struct pollfd;    /* Forward reference */
+struct pollfd_s;  /* Forward reference */
 
 /* Representation of a TCP connection.
  *
@@ -155,7 +163,7 @@ struct tcp_hdr_s;         /* Forward reference */
 struct tcp_poll_s
 {
   FAR struct tcp_conn_s *conn;     /* Needed to handle loss of connection */
-  FAR struct pollfd *fds;          /* Needed to handle poll events */
+  FAR struct pollfd_s *fds;        /* Needed to handle poll events */
   FAR struct devif_callback_s *cb; /* Needed to teardown the poll */
 };
 
@@ -278,7 +286,7 @@ struct tcp_conn_s
 #endif
   uint16_t flags;         /* Flags of TCP-specific options */
 #ifdef CONFIG_NET_SOLINGER
-  sclock_t ltimeout;      /* Linger timeout expiration */
+  clock_t ltimeout;       /* Linger timeout expiration */
 #endif
 #ifdef CONFIG_NETDEV_RSS
   int      rcvcpu;        /* Current cpu id */
@@ -361,7 +369,7 @@ struct tcp_conn_s
   bool       zero_probe;   /* TCP zero window probe timer */
 
   /* connevents is a list of callbacks for each socket the uses this
-   * connection (there can be more that one in the event that the the socket
+   * connection (there can be more that one in the event that the socket
    * was dup'ed).  It is used with the network monitor to handle
    * asynchronous loss-of-connection events.
    */
@@ -697,6 +705,19 @@ int tcp_bind(FAR struct tcp_conn_s *conn, FAR const struct sockaddr *addr);
 
 int tcp_connect(FAR struct tcp_conn_s *conn,
                 FAR const struct sockaddr *addr);
+
+/****************************************************************************
+ * Name: tcp_add_active_conn
+ *
+ * Description:
+ *   Add the connection to the list of active TCP connections
+ *
+ * Assumptions:
+ *   This function is called from normal user level code.
+ *
+ ****************************************************************************/
+
+void tcp_add_active_conn(FAR struct tcp_conn_s *conn);
 
 /****************************************************************************
  * Name: tcp_removeconn
@@ -1141,24 +1162,6 @@ int tcp_unlisten(FAR struct tcp_conn_s *conn);
 int tcp_listen(FAR struct tcp_conn_s *conn);
 
 /****************************************************************************
- * Name: tcp_islistener
- *
- * Description:
- *   Return true is there is a listener for the specified port
- *
- * Assumptions:
- *   Called from network stack logic with the network stack locked
- *
- ****************************************************************************/
-
-#if defined(CONFIG_NET_IPv4) && defined(CONFIG_NET_IPv6)
-bool tcp_islistener(FAR union ip_binding_u *uaddr, uint16_t portno,
-                    uint8_t domain);
-#else
-bool tcp_islistener(FAR union ip_binding_u *uaddr, uint16_t portno);
-#endif
-
-/****************************************************************************
  * Name: tcp_accept_connection
  *
  * Description:
@@ -1171,6 +1174,31 @@ bool tcp_islistener(FAR union ip_binding_u *uaddr, uint16_t portno);
 
 int tcp_accept_connection(FAR struct net_driver_s *dev,
                           FAR struct tcp_conn_s *conn, uint16_t portno);
+
+/****************************************************************************
+ * Name: tcp_fill_header
+ *
+ * Description:
+ *   Fill in the sequence and acknowledgment numbers, the ports, the receive
+ *   window and the urgent pointer of an outgoing TCP header, and start the
+ *   retransmission timer if there is unacknowledged data.
+ *
+ * Input Parameters:
+ *   dev  - The device driver structure to use in the send operation
+ *   conn - The TCP connection structure holding connection information
+ *   tcp  - The TCP header to fill in
+ *
+ * Returned Value:
+ *   None
+ *
+ * Assumptions:
+ *   Called with the network locked.
+ *
+ ****************************************************************************/
+
+void tcp_fill_header(FAR struct net_driver_s *dev,
+                     FAR struct tcp_conn_s *conn,
+                     FAR struct tcp_hdr_s *tcp);
 
 /****************************************************************************
  * Name: tcp_send
@@ -1976,7 +2004,7 @@ void tcp_wrbuffer_dump(FAR const char *msg, FAR struct tcp_wrbuffer_s *wrb,
  *
  ****************************************************************************/
 
-int tcp_pollsetup(FAR struct socket *psock, FAR struct pollfd *fds);
+int tcp_pollsetup(FAR struct socket *psock, FAR struct pollfd_s *fds);
 
 /****************************************************************************
  * Name: tcp_pollteardown
@@ -1994,7 +2022,7 @@ int tcp_pollsetup(FAR struct socket *psock, FAR struct pollfd *fds);
  *
  ****************************************************************************/
 
-int tcp_pollteardown(FAR struct socket *psock, FAR struct pollfd *fds);
+int tcp_pollteardown(FAR struct socket *psock, FAR struct pollfd_s *fds);
 
 /****************************************************************************
  * Name: tcp_readahead_notifier_setup

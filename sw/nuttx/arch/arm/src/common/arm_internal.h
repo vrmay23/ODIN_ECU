@@ -64,6 +64,9 @@
 #  elif defined(CONFIG_RPMSG_UART_CONSOLE)
 #    undef  USE_SERIALDRIVER
 #    undef  USE_EARLYSERIALINIT
+#  elif defined(CONFIG_RPMSG_UART_RAW_CONSOLE)
+#    undef  USE_SERIALDRIVER
+#    undef  USE_EARLYSERIALINIT
 #  else
 #    define USE_SERIALDRIVER 1
 #    define USE_EARLYSERIALINIT 1
@@ -80,25 +83,13 @@
 #  define USE_SERIALDRIVER 1
 #endif
 
-/* For use with EABI and floating point, the stack must be aligned to 8-byte
- * addresses.
- */
-
-#define STACK_ALIGNMENT     8
-
-/* Stack alignment macros */
-
-#define STACK_ALIGN_MASK    (STACK_ALIGNMENT - 1)
-#define STACK_ALIGN_DOWN(a) ((a) & ~STACK_ALIGN_MASK)
-#define STACK_ALIGN_UP(a)   (((a) + STACK_ALIGN_MASK) & ~STACK_ALIGN_MASK)
-
 /* Check if an interrupt stack size is configured */
 
 #ifndef CONFIG_ARCH_INTERRUPTSTACK
 #  define CONFIG_ARCH_INTERRUPTSTACK 0
 #endif
 
-#define INTSTACK_SIZE (CONFIG_ARCH_INTERRUPTSTACK & ~STACK_ALIGN_MASK)
+#define INTSTACK_SIZE (CONFIG_ARCH_INTERRUPTSTACK & ~STACKFRAME_ALIGN_MASK)
 
 /* Toolchain dependent, linker defined section addresses */
 
@@ -190,11 +181,8 @@ typedef void (*up_vector_t)(void);
 
 #ifndef __ASSEMBLY__
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /* This is the beginning of heap as provided from arm_head.S.
@@ -203,28 +191,28 @@ extern "C"
  * CONFIG_RAM_END
  */
 
-EXTERN const uintptr_t g_idle_topstack;
+extern const uintptr_t g_idle_topstack;
 
 /* Address of the saved user stack pointer */
 
 #if CONFIG_ARCH_INTERRUPTSTACK > 3
-EXTERN uint8_t g_intstackalloc[]; /* Allocated stack base */
-EXTERN uint8_t g_intstacktop[];   /* Initial top of interrupt stack */
+extern uint8_t g_intstackalloc[]; /* Allocated stack base */
+extern uint8_t g_intstacktop[];   /* Initial top of interrupt stack */
 #endif
 
 /* These symbols are setup by the linker script. */
 
-EXTERN uint8_t _stext[];           /* Start of .text */
-EXTERN uint8_t _etext[];           /* End_1 of .text + .rodata */
-EXTERN const uint8_t _eronly[];    /* End+1 of read only section (.text + .rodata) */
-EXTERN uint8_t _sdata[];           /* Start of .data */
-EXTERN uint8_t _edata[];           /* End+1 of .data */
-EXTERN uint8_t _sbss[];            /* Start of .bss */
-EXTERN uint8_t _ebss[];            /* End+1 of .bss */
-EXTERN uint8_t _stdata[];          /* Start of .tdata */
-EXTERN uint8_t _etdata[];          /* End+1 of .tdata */
-EXTERN uint8_t _stbss[];           /* Start of .tbss */
-EXTERN uint8_t _etbss[];           /* End+1 of .tbss */
+extern uint8_t _stext[];           /* Start of .text */
+extern uint8_t _etext[];           /* End_1 of .text + .rodata */
+extern const uint8_t _eronly[];    /* End+1 of read only section (.text + .rodata) */
+extern uint8_t _sdata[];           /* Start of .data */
+extern uint8_t _edata[];           /* End+1 of .data */
+extern uint8_t _sbss[];            /* Start of .bss */
+extern uint8_t _ebss[];            /* End+1 of .bss */
+extern uint8_t _stdata[];          /* Start of .tdata */
+extern uint8_t _etdata[];          /* End+1 of .tdata */
+extern uint8_t _stbss[];           /* Start of .tbss */
+extern uint8_t _etbss[];           /* End+1 of .tbss */
 
 /* Sometimes, functions must be executed from RAM.  In this case, the
  * following macro may be used (with GCC!) to specify a function that will
@@ -248,9 +236,9 @@ EXTERN uint8_t _etbss[];           /* End+1 of .tbss */
  * functions from flash to RAM.
  */
 
-EXTERN const uint8_t _framfuncs[]; /* Copy source address in FLASH */
-EXTERN uint8_t _sramfuncs[];       /* Copy destination start address in RAM */
-EXTERN uint8_t _eramfuncs[];       /* Copy destination end address in RAM */
+extern const uint8_t _framfuncs[]; /* Copy source address in FLASH */
+extern uint8_t _sramfuncs[];       /* Copy destination start address in RAM */
+extern uint8_t _eramfuncs[];       /* Copy destination end address in RAM */
 
 #else /* CONFIG_ARCH_RAMFUNCS */
 
@@ -323,9 +311,9 @@ uint32_t *arm_doirq(int irq, uint32_t *regs);
 #if defined(__ICCARM__)
 /* _vectors replaced on __vector_table for IAR C-SPY Simulator */
 
-EXTERN const void *__vector_table[];
+extern const void *__vector_table[];
 #else
-EXTERN const void * const _vectors[];
+extern const void * const _vectors[];
 #endif
 
 #ifdef CONFIG_LIB_SYSCALL
@@ -413,6 +401,14 @@ void arm_fpuconfig(void);
 #  define arm_fpuconfig()
 #endif
 
+/* Pointer Authentication and Branch Target Identification ******************/
+
+#ifdef CONFIG_ARM_PACBTI
+void arm_pacbticonfig(void);
+#else
+#  define arm_pacbticonfig()
+#endif
+
 /* Low level serial output **************************************************/
 
 void arm_lowputc(char ch);
@@ -482,6 +478,21 @@ void arm_netinitialize(void);
 void arm_timer_secondary_init(unsigned int freq);
 #endif
 
+/****************************************************************************
+ * Name: arm_perf_secondary_init
+ *
+ * Description:
+ *   Start the PMU cycle counter of a secondary CPU.
+ *
+ * Returned Value:
+ *   None
+ *
+ ****************************************************************************/
+
+#if defined(CONFIG_SMP) && defined(CONFIG_ARCH_PERF_EVENTS)
+void arm_perf_secondary_init(void);
+#endif
+
 /* USB **********************************************************************/
 
 #ifdef CONFIG_USBDEV
@@ -524,7 +535,6 @@ int arm_enable_dbgmonitor(void);
 int arm_dbgmonitor(int irq, void *context, void *arg);
 #endif
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

@@ -28,6 +28,7 @@
 #include <nuttx/kmalloc.h>
 #include <nuttx/list.h>
 #include <nuttx/mutex.h>
+#include <nuttx/nuttx.h>
 #include <nuttx/fs/fs.h>
 #include <nuttx/lib/lib.h>
 
@@ -35,7 +36,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <poll.h>
 #include <string.h>
 #include <search.h>
@@ -45,11 +46,10 @@
 #include "sched/sched.h"
 #include "fs_heap.h"
 
-/****************************************************************************
- * Pre-processor Definitions
- ****************************************************************************/
+/* Event classes a watch can register for, IN_UNMOUNT being the highest */
 
- #define ROUND_UP(x, y) (((x) + (y) - 1) / (y) * (y))
+#define INOTIFY_CLASSES (IN_ALL_EVENTS | IN_UNMOUNT)
+#define INOTIFY_NCLASS  14
 
 /****************************************************************************
  * Private Types
@@ -64,7 +64,7 @@ struct inotify_device_s
   int                count;       /* Reference count */
   uint32_t           event_size;  /* Size of the queue (bytes) */
   uint32_t           event_count; /* Number of pending events */
-  FAR struct pollfd *fds[CONFIG_FS_NOTIFY_FD_POLLWAITERS];
+  FAR struct pollfd_s *fds[CONFIG_FS_NOTIFY_FD_POLLWAITERS];
 };
 
 struct inotify_event_s
@@ -94,8 +94,10 @@ struct inotify_global_s
   mutex_t  lock;               /* Enforces global exclusive access */
   int      event_cookie;       /* Event cookie */
   int      watch_cookie;       /* Watch cookie */
-  uint32_t read_count;         /* Number of read events */
-  uint32_t write_count;        /* Number of write events */
+
+  /* Number of watches registered for each IN_* bit */
+
+  uint32_t count[INOTIFY_NCLASS];
   struct   hsearch_data hash;  /* Hash table for watch lists */
 };
 
@@ -107,7 +109,7 @@ static int     inotify_open(FAR struct file *filep);
 static int     inotify_close(FAR struct file *filep);
 static ssize_t inotify_read(FAR struct file *filep, FAR char *buffer,
                             size_t buflen);
-static int     inotify_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int     inotify_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                             bool setup);
 static int     inotify_ioctl(FAR struct file *filep, int cmd,
                              unsigned long arg);
@@ -160,8 +162,13 @@ static struct inotify_global_s g_inotify =
 
 static void inotify_add_count(uint32_t mask)
 {
-  g_inotify.read_count += (mask & IN_ACCESS) ? 1 : 0;
-  g_inotify.write_count += (mask & IN_MODIFY) ? 1 : 0;
+  int i;
+
+  mask &= INOTIFY_CLASSES;
+  for (i = 0; mask != 0; i++, mask >>= 1)
+    {
+      g_inotify.count[i] += mask & 1;
+    }
 }
 
 /****************************************************************************
@@ -174,23 +181,53 @@ static void inotify_add_count(uint32_t mask)
 
 static void inotify_sub_count(uint32_t mask)
 {
-  g_inotify.read_count -= (mask & IN_ACCESS) ? 1 : 0;
-  g_inotify.write_count -= (mask & IN_MODIFY) ? 1 : 0;
+  int i;
+
+  mask &= INOTIFY_CLASSES;
+  for (i = 0; mask != 0; i++, mask >>= 1)
+    {
+      g_inotify.count[i] -= mask & 1;
+    }
 }
 
 /****************************************************************************
  * Name: notify_check_mask
  *
  * Description:
- *   Check if the count is valid.
+ *   Return OK if some watch may receive an event of this mask, -EBADF if
+ *   none can.
  *
  ****************************************************************************/
 
 static int notify_check_mask(uint32_t mask)
 {
-  return (((mask & IN_ACCESS) && g_inotify.read_count == 0) ||
-          ((mask & IN_MODIFY) && g_inotify.write_count == 0)) ?
-          -EBADF : OK;
+  int i;
+
+  /* IN_MOVED_FROM also reaches IN_MOVE_SELF watches.  IN_DELETE frees
+   * the watch list of the deleted path whatever its watches asked for,
+   * so it matters as long as any watch exists.
+   */
+
+  if (mask & IN_MOVED_FROM)
+    {
+      mask |= IN_MOVE_SELF;
+    }
+
+  if (mask & IN_DELETE)
+    {
+      mask |= INOTIFY_CLASSES;
+    }
+
+  mask &= INOTIFY_CLASSES;
+  for (i = 0; mask != 0; i++, mask >>= 1)
+    {
+      if ((mask & 1) && g_inotify.count[i] != 0)
+        {
+          return OK;
+        }
+    }
+
+  return -EBADF;
 }
 
 /****************************************************************************
@@ -210,7 +247,7 @@ inotify_alloc_event(int wd, uint32_t mask, uint32_t cookie,
 
   if (name != NULL)
     {
-      len = ROUND_UP(strlen(name) + 1, sizeof(struct inotify_event));
+      len = ALIGN_UP(strlen(name) + 1, sizeof(struct inotify_event));
     }
 
   event = fs_heap_malloc(sizeof(struct inotify_event_s) + len);
@@ -319,6 +356,7 @@ inotify_remove_watch_no_event(FAR struct inotify_watch_s *watch)
   if (list_is_empty(&list->watches))
     {
       ENTRY item;
+
       item.key = list->path;
       hsearch_r(item, DELETE, NULL, &g_inotify.hash);
     }
@@ -408,7 +446,7 @@ static int inotify_open(FAR struct file *filep)
  *
  ****************************************************************************/
 
-static int inotify_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int inotify_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                         bool setup)
 {
   FAR struct inotify_device_s *dev = filep->f_priv;
@@ -418,7 +456,8 @@ static int inotify_poll(FAR struct file *filep, FAR struct pollfd *fds,
   nxmutex_lock(&dev->lock);
   if (!setup)
     {
-      FAR struct pollfd **slot = fds->priv;
+      FAR struct pollfd_s **slot = fds->priv;
+
       *slot = NULL;
       fds->priv = NULL;
       goto out;
@@ -469,6 +508,7 @@ static int inotify_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case FIONREAD:
         {
           FAR int *nbytes = (FAR int *)((uintptr_t)arg);
+
           if (nbytes)
             {
               *nbytes = dev->event_size;
@@ -525,6 +565,7 @@ static ssize_t inotify_read(FAR struct file *filp, FAR char *buffer,
             list_first_entry(&dev->events, struct inotify_event_s, node);
 
           size_t eventlen = sizeof(struct inotify_event) + event->event.len;
+
           if (len < eventlen)
             {
               break;
@@ -572,6 +613,7 @@ static int inotify_close(FAR struct file *filep)
   while (!list_is_empty(&dev->watches))
     {
       FAR struct inotify_watch_s *watch;
+
       watch = list_first_entry(&dev->watches, struct inotify_watch_s,
                                d_node);
       inotify_remove_watch_no_event(watch);
@@ -582,6 +624,7 @@ static int inotify_close(FAR struct file *filep)
   while (!list_is_empty(&dev->events))
     {
       FAR struct inotify_event_s *event;
+
       event = list_first_entry(&dev->events, struct inotify_event_s, node);
       inotify_remove_event(dev, event);
     }
@@ -884,6 +927,25 @@ static void notify_queue_path_event(FAR const char *path, uint32_t mask)
   FAR char *pathbuffer;
   uint32_t cookie = 0;
 
+  /* Advance the cookie even if nobody watches IN_MOVED_FROM, so that the
+   * IN_MOVED_TO of each rename still carries its own cookie.
+   */
+
+  if (mask & IN_MOVE)
+    {
+      if (mask & IN_MOVED_FROM)
+        {
+          ++g_inotify.event_cookie;
+        }
+
+      cookie = g_inotify.event_cookie;
+    }
+
+  if (notify_check_mask(mask) < 0)
+    {
+      return;
+    }
+
   pathbuffer = lib_get_pathbuffer();
   if (pathbuffer == NULL)
     {
@@ -895,16 +957,6 @@ static void notify_queue_path_event(FAR const char *path, uint32_t mask)
     {
       lib_put_pathbuffer(pathbuffer);
       return;
-    }
-
-  if (mask & IN_MOVE)
-    {
-      if (mask & IN_MOVED_FROM)
-        {
-          ++g_inotify.event_cookie;
-        }
-
-      cookie = g_inotify.event_cookie;
     }
 
   list = inotify_get_watch_list(abspath);
@@ -983,10 +1035,13 @@ static inline void notify_queue_filep_event(FAR struct file *filep,
       return;
     }
 
-  nxmutex_lock(&g_inotify.lock);
-  ret = notify_check_mask(mask);
-  nxmutex_unlock(&g_inotify.lock);
-  if (ret < 0)
+  /* Checked without g_inotify.lock so that readers and writers do not
+   * queue behind a path event holding it.  The counters are aligned
+   * uint32_t loads; racing a concurrent watch add/remove is the same
+   * race as the one between this check and the lock taken below.
+   */
+
+  if (notify_check_mask(mask) < 0)
     {
       return;
     }
@@ -1063,6 +1118,7 @@ int inotify_add_watch(int fd, FAR const char *pathname, uint32_t mask)
   FAR struct inotify_watch_s *old;
   FAR struct inotify_device_s *dev;
   FAR struct file *filep;
+  FAR char *tmpbuffer;
   FAR char *abspath;
   struct stat buf;
   int ret;
@@ -1080,11 +1136,21 @@ int inotify_add_watch(int fd, FAR const char *pathname, uint32_t mask)
       return ERROR;
     }
 
-  abspath = lib_realpath(pathname, NULL, mask & IN_DONT_FOLLOW);
-  if (abspath == NULL)
+  /* Allocate temporary buffer for realpath */
+
+  tmpbuffer = lib_get_tempbuffer(PATH_MAX);
+  if (tmpbuffer == NULL)
     {
       file_put(filep);
+      set_errno(ENOMEM);
       return ERROR;
+    }
+
+  abspath = lib_realpath(pathname, tmpbuffer, mask & IN_DONT_FOLLOW);
+  if (abspath == NULL)
+    {
+      ret = -get_errno();
+      goto out_free;
     }
 
   ret = nx_stat(abspath, &buf, 1);
@@ -1116,6 +1182,7 @@ int inotify_add_watch(int fd, FAR const char *pathname, uint32_t mask)
   if (old != NULL)
     {
       uint32_t tmpmask = old->mask;
+
       if (mask & IN_MASK_CREATE)
         {
           ret = -EEXIST;
@@ -1131,7 +1198,8 @@ int inotify_add_watch(int fd, FAR const char *pathname, uint32_t mask)
         }
 
       ret = old->wd;
-      inotify_add_count(tmpmask ^ old->mask);
+      inotify_add_count(old->mask);
+      inotify_sub_count(tmpmask);
     }
   else
     {
@@ -1139,6 +1207,7 @@ int inotify_add_watch(int fd, FAR const char *pathname, uint32_t mask)
       if (watch == NULL && list_is_empty(&list->watches))
         {
           ENTRY item;
+
           item.key = list->path;
           hsearch_r(item, DELETE, NULL, &g_inotify.hash);
           ret = -ENOMEM;
@@ -1155,7 +1224,7 @@ out:
 
 out_free:
   file_put(filep);
-  fs_heap_free(abspath);
+  lib_put_tempbuffer(tmpbuffer);
   if (ret < 0)
     {
       set_errno(-ret);
@@ -1255,7 +1324,7 @@ int inotify_init1(int flags)
       goto exit_set_errno;
     }
 
-  ret = file_allocate_from_inode(&g_inotify_inode, O_RDOK | flags,
+  ret = file_allocate_from_inode(&g_inotify_inode, O_RDONLY | flags,
                                  0, dev, 0);
   if (ret < 0)
     {
@@ -1349,7 +1418,7 @@ void notify_open(FAR const char *path, int oflags)
 
 void notify_close(FAR const char *path, int oflags)
 {
-  if (oflags & O_WROK)
+  if ((oflags & O_ACCMODE) != O_RDONLY)
     {
       notify_queue_path_event(path, IN_CLOSE_WRITE);
     }

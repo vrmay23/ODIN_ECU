@@ -28,15 +28,34 @@
 
 #include <stdlib.h>
 #include <unistd.h>
+#include <signal.h>
 #include <string.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <arpa/inet.h>
 
 #include "netutils/ftpc.h"
 
 #include "ftpc_internal.h"
+
+/****************************************************************************
+ * Private Functions
+ ****************************************************************************/
+
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
+/****************************************************************************
+ * Name: ftpc_wakeup
+ *
+ * Description:
+ *   An empty handler for CONFIG_FTP_SIGNAL.
+ *
+ ****************************************************************************/
+
+static void ftpc_wakeup(int signo)
+{
+}
+#endif
 
 /****************************************************************************
  * Public Functions
@@ -53,6 +72,9 @@
 SESSION ftpc_connect(FAR union ftpc_sockaddr_u *server)
 {
   FAR struct ftpc_session_s *session;
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
+  struct sigaction sa;
+#endif
   int ret;
 
   /* Allocate a session structure */
@@ -71,9 +93,20 @@ SESSION ftpc_connect(FAR union ftpc_sockaddr_u *server)
 
   session->flags      &= ~FTPC_FLAGS_CLEAR;
   session->flags      |= FTPC_FLAGS_SET;
-  session->replytimeo  = CONFIG_FTP_DEFTIMEO * CLOCKS_PER_SEC;
-  session->conntimeo   = CONFIG_FTP_DEFTIMEO * CLOCKS_PER_SEC;
+  session->replytimeo  = CONFIG_FTP_DEFTIMEO * CLK_TCK;
+  session->conntimeo   = CONFIG_FTP_DEFTIMEO * CLK_TCK;
   session->pid         = getpid();
+
+  /* ftpc_timeout() wakes this task with CONFIG_FTP_SIGNAL: install a
+   * handler, because an ignored signal need not interrupt a blocking call.
+   */
+
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
+  memset(&sa, 0, sizeof(sa));
+  sa.sa_handler = ftpc_wakeup;
+  sigemptyset(&sa.sa_mask);
+  sigaction(CONFIG_FTP_SIGNAL, &sa, NULL);
+#endif
 
   session->cmd.sd       = -1;
   session->data.sd      = -1;
@@ -108,6 +141,11 @@ SESSION ftpc_connect(FAR union ftpc_sockaddr_u *server)
    */
 
   session->homeldir = strdup(ftpc_lpwd());
+  if (session->homeldir == NULL)
+    {
+      nerr("ERROR: Failed to allocate local home directory\n");
+      goto errout_with_alloc;
+    }
 
   /* And (Re-)connect to the server */
 
@@ -148,8 +186,8 @@ int ftpc_reconnect(FAR struct ftpc_session_s *session)
 
   /* Re-initialize the session structure */
 
-  session->replytimeo = CONFIG_FTP_DEFTIMEO * CLOCKS_PER_SEC;
-  session->conntimeo  = CONFIG_FTP_DEFTIMEO * CLOCKS_PER_SEC;
+  session->replytimeo = CONFIG_FTP_DEFTIMEO * CLK_TCK;
+  session->conntimeo  = CONFIG_FTP_DEFTIMEO * CLK_TCK;
   session->xfrmode    = FTPC_XFRMODE_UNKNOWN;
 
   /* Set up a timer to prevent hangs */

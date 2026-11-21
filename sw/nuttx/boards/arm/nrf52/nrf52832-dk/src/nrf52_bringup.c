@@ -80,9 +80,6 @@
  *   CONFIG_BOARD_LATE_INITIALIZE=y :
  *     Called from board_late_initialize().
  *
- *   CONFIG_BOARD_LATE_INITIALIZE=n && CONFIG_BOARDCTL=y :
- *     Called from the NSH library
- *
  ****************************************************************************/
 
 int nrf52_bringup(void)
@@ -130,7 +127,7 @@ int nrf52_bringup(void)
     }
 #endif
 
-#if defined(CONFIG_TIMER) && defined(CONFIG_NRF52_TIMER)
+#if defined(CONFIG_TIMER) && defined(CONFIG_NRF52_TIMER1)
   /* Configure TIMER driver */
 
   ret = nrf52_timer_driver_setup("/dev/timer0", NRF52_TIMER);

@@ -114,9 +114,6 @@ static void nrf52_i2ctool(void)
  *   CONFIG_BOARD_LATE_INITIALIZE=y :
  *     Called from board_late_initialize().
  *
- *   CONFIG_BOARD_LATE_INITIALIZE=n && CONFIG_BOARDCTL=y :
- *     Called from the NSH library
- *
  ****************************************************************************/
 
 int nrf52_bringup(void)
@@ -161,6 +158,41 @@ int nrf52_bringup(void)
   if (ret < 0)
     {
       syslog(LOG_ERR, "ERROR: nrf52_sx1509_initialize() failed: %d\n", ret);
+    }
+#endif
+
+#if defined(CONFIG_RGBLED) && defined(CONFIG_IOEXPANDER_SX1509) && \
+    defined(CONFIG_IOEXPANDER_PWM)
+  /* Register the lightwell RGB LED (behind the SX1509 LED driver) */
+
+  ret = nrf52_rgbled_initialize();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: nrf52_rgbled_initialize() failed: %d\n", ret);
+    }
+#endif
+
+#ifdef CONFIG_NRF52_I2C0_MASTER
+  /* Initialize on-board sensors */
+
+  ret = nrf52_sensors_init();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR,
+             "ERROR: Failed to initialize sensors: %d\n",
+             ret);
+    }
+#endif
+
+#ifdef CONFIG_ADC
+  /* Register the ADC driver used for battery voltage measurement */
+
+  ret = nrf52_adc_setup();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR,
+             "ERROR: Failed to initialize ADC: %d\n",
+             ret);
     }
 #endif
 

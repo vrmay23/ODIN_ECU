@@ -81,14 +81,15 @@
  *   CONFIG_BOARD_LATE_INITIALIZE=y :
  *     Called from board_late_initialize().
  *
- *   CONFIG_BOARD_LATE_INITIALIZE=n && CONFIG_BOARDCTL=y :
- *     Called from the NSH library
- *
  ****************************************************************************/
 
 int nrf91_bringup(void)
 {
   int ret;
+
+#if defined(CONFIG_I2C) && defined(CONFIG_SYSTEM_I2CTOOL)
+  nrf91_i2ctool();
+#endif
 
 #ifdef CONFIG_FS_PROCFS
   /* Mount the procfs file system */
@@ -123,6 +124,16 @@ int nrf91_bringup(void)
     }
 #endif
 
+  /* Initialzie on-board sensors */
+
+  ret = nrf91_sensors_init();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR,
+             "ERROR: Failed to initialize sensors: %d\n",
+             ret);
+    }
+
 #ifdef CONFIG_NRF91_MODEM
   /* Initialize modem */
 
@@ -152,6 +163,19 @@ int nrf91_bringup(void)
       syslog(LOG_ERR, "ERROR: Failed to initialize MTD progmem: %d\n", ret);
     }
 #endif /* CONFIG_MTD */
+
+#ifdef CONFIG_RGBLED
+  /* Register the RGB LED (PWM0). Note: the LED is on the 3.3 V rail, which
+   * is controlled by the ADP5360 PMIC and must be enabled for the LED
+   * to light.
+   */
+
+  ret = nrf91_rgbled_initialize();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: Failed to initialize RGB LED: %d\n", ret);
+    }
+#endif
 
   UNUSED(ret);
   return OK;

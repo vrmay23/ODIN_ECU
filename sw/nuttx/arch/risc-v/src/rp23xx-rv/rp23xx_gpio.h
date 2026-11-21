@@ -31,7 +31,7 @@
 
 #include <stdint.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include "riscv_internal.h"
 #include "hardware/rp23xx_sio.h"
@@ -47,6 +47,10 @@
 #else
 #define RP23XX_GPIO_NUM    30       /* Number of GPIO pins */
 #endif
+
+/* Number of GPIO interrupt status registers */
+
+#define RP23XX_GPIO_NREGS  ((RP23XX_GPIO_NUM + 7) / 8)
 
 /* GPIO function types ******************************************************/
 
@@ -88,13 +92,9 @@
 
 #ifndef __ASSEMBLY__
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -357,7 +357,6 @@ void rp23xx_gpio_clear_interrupt(uint32_t gpio,
 
 void rp23xx_gpio_initialize(void);
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

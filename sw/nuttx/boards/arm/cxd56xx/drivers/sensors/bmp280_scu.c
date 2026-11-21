@@ -26,12 +26,13 @@
 
 #include <nuttx/config.h>
 
+#include <sys/param.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <fixedmath.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
@@ -119,10 +120,6 @@
 #define BMP280PRESS_ELEMENTSIZE     3
 #define BMP280TEMP_BYTESPERSAMPLE   3
 #define BMP280TEMP_ELEMENTSIZE      3
-
-#ifndef itemsof
-#  define itemsof(array) (sizeof(array)/sizeof(array[0]))
-#endif
 
 /****************************************************************************
  * Private Types
@@ -495,7 +492,7 @@ static int bmp280_seqinit_press(struct bmp280_dev_s *priv)
   /* Set instruction and sample data information to sequencer */
 
   seq_setinstruction(priv->seq, g_bmp280pressinst,
-                     itemsof(g_bmp280pressinst));
+                     nitems(g_bmp280pressinst));
   seq_setsample(priv->seq, BMP280PRESS_BYTESPERSAMPLE, 0,
                 BMP280PRESS_ELEMENTSIZE, false);
 
@@ -521,7 +518,7 @@ static int bmp280_seqinit_temp(struct bmp280_dev_s *priv)
   /* Set instruction and sample data information to sequencer */
 
   seq_setinstruction(priv->seq, g_bmp280tempinst,
-                     itemsof(g_bmp280tempinst));
+                     nitems(g_bmp280tempinst));
   seq_setsample(priv->seq, BMP280TEMP_BYTESPERSAMPLE, 0,
                 BMP280TEMP_ELEMENTSIZE, false);
 
@@ -931,7 +928,7 @@ int bmp280press_register(const char *devpath, int minor,
   /* Register the character driver */
 
   snprintf(path, sizeof(path), "%s%d", devpath, minor);
-  ret = register_driver(path, &g_bmp280pressfops, 0666, priv);
+  ret = register_driver(path, &g_bmp280pressfops, 0660, priv);
   if (ret < 0)
     {
       snerr("Failed to register driver: %d\n", ret);
@@ -982,7 +979,7 @@ int bmp280temp_register(const char *devpath, int minor,
   /* Register the character driver */
 
   snprintf(path, sizeof(path), "%s%d", devpath, minor);
-  ret = register_driver(path, &g_bmp280tempfops, 0666, priv);
+  ret = register_driver(path, &g_bmp280tempfops, 0660, priv);
   if (ret < 0)
     {
       snerr("Failed to register driver: %d\n", ret);

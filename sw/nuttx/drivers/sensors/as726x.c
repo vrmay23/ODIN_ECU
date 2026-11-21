@@ -35,6 +35,19 @@
  *
  ****************************************************************************/
 
+/* WARNING for developers:
+ *
+ * This driver uses the legacy style of writing sensor drivers for NuttX. The
+ * project has since decided to adopt a new sensor framework in order to
+ * have a consistent API and feature-set.
+ *
+ * Sensors which use the uORB framework are typically suffixed "_uorb". You
+ * can also visit the documentation about the new sensor framework to learn
+ * more.
+ */
+
+#warning "This is a deprecated legacy sensor driver."
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
@@ -43,7 +56,7 @@
 
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -132,6 +145,7 @@ static float as726x_getcalibrated(FAR struct as726x_dev_s *priv,
   uint8_t byte3 = as726x_read8(priv, regaddr + 3);
 
   uint32_t colourdata = ((uint32_t) byte0 << (8 * 3));
+
   colourdata |= ((uint32_t) byte1 << (8 * 2));
   colourdata |= ((uint32_t) byte2 << (8 * 1));
   colourdata |= ((uint32_t) byte3 << (8 * 0));
@@ -151,6 +165,7 @@ static int16_t as726x_getchannel(FAR struct as726x_dev_s *priv,
                                  uint8_t regaddr)
 {
   int16_t colourdata = as726x_read8(priv, regaddr) << 8;
+
   colourdata |= as726x_read8(priv, regaddr + 1);
   return colourdata;
 }
@@ -237,6 +252,7 @@ static uint8_t as726x_read8(FAR struct as726x_dev_s *priv, uint8_t regaddr)
     }
 
   uint8_t incoming = read_register(priv, AS72XX_SLAVE_READ_REG);
+
   return incoming;
 }
 
@@ -463,7 +479,7 @@ int as726x_register(FAR const char *devpath, FAR struct i2c_master_s *i2c)
 
   /* Register the character driver */
 
-  ret = register_driver(devpath, &g_as726x_fops, 0666, priv);
+  ret = register_driver(devpath, &g_as726x_fops, 0600, priv);
   if (ret < 0)
     {
       snerr("ERROR: Failed to register driver: %d\n", ret);

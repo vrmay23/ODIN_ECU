@@ -33,7 +33,7 @@
 #include <pthread.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/signal.h>
@@ -65,19 +65,25 @@
 void nx_pthread_exit(FAR void *exit_value)
 {
   FAR struct tcb_s *tcb = this_task();
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
   sigset_t set;
+#endif
   int status;
 
   sinfo("exit_value=%p\n", exit_value);
 
   DEBUGASSERT(tcb != NULL);
 
+  tcb->flags |= TCB_FLAG_EXIT_PROCESSING;
+
   /* Block any signal actions that would awaken us while were
    * are performing the JOIN handshake.
    */
 
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
   sigfillset(&set);
   nxsig_procmask(SIG_SETMASK, &set, NULL);
+#endif
 
   /* Complete pending join operations */
 
@@ -108,8 +114,6 @@ void nx_pthread_exit(FAR void *exit_value)
    * list and trying to execute code that depends on this_task() crashes at
    * once, or does something very naughty.
    */
-
-  tcb->flags |= TCB_FLAG_EXIT_PROCESSING;
 
   nxtask_exithook(tcb, status);
 

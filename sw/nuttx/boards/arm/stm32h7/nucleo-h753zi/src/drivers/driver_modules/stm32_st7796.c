@@ -51,48 +51,48 @@
 
 #ifdef CONFIG_NUCLEO_H753ZI_ST7796_SPI1
 #  define ST7796_SPI_PORTNO 1
-#  ifndef CONFIG_STM32H7_SPI1
-#    error "ST7796 configured for SPI1 but CONFIG_STM32H7_SPI1 not enabled"
+#  ifndef CONFIG_STM32_SPI1
+#    error "ST7796 configured for SPI1 but CONFIG_STM32_SPI1 not enabled"
 #  endif
 #  ifndef CONFIG_NUCLEO_H753ZI_SPI1_ENABLE
 #    error "ST7796 configured for SPI1 but board SPI1 not enabled"
 #  endif
 #elif defined(CONFIG_NUCLEO_H753ZI_ST7796_SPI2)
 #  define ST7796_SPI_PORTNO 2
-#  ifndef CONFIG_STM32H7_SPI2
-#    error "ST7796 configured for SPI2 but CONFIG_STM32H7_SPI2 not enabled"
+#  ifndef CONFIG_STM32_SPI2
+#    error "ST7796 configured for SPI2 but CONFIG_STM32_SPI2 not enabled"
 #  endif
 #  ifndef CONFIG_NUCLEO_H753ZI_SPI2_ENABLE
 #    error "ST7796 configured for SPI2 but board SPI2 not enabled"
 #  endif
 #elif defined(CONFIG_NUCLEO_H753ZI_ST7796_SPI3)
 #  define ST7796_SPI_PORTNO 3
-#  ifndef CONFIG_STM32H7_SPI3
-#    error "ST7796 configured for SPI3 but CONFIG_STM32H7_SPI3 not enabled"
+#  ifndef CONFIG_STM32_SPI3
+#    error "ST7796 configured for SPI3 but CONFIG_STM32_SPI3 not enabled"
 #  endif
 #  ifndef CONFIG_NUCLEO_H753ZI_SPI3_ENABLE
 #    error "ST7796 configured for SPI3 but board SPI3 not enabled"
 #  endif
 #elif defined(CONFIG_NUCLEO_H753ZI_ST7796_SPI4)
 #  define ST7796_SPI_PORTNO 4
-#  ifndef CONFIG_STM32H7_SPI4
-#    error "ST7796 configured for SPI4 but CONFIG_STM32H7_SPI4 not enabled"
+#  ifndef CONFIG_STM32_SPI4
+#    error "ST7796 configured for SPI4 but CONFIG_STM32_SPI4 not enabled"
 #  endif
 #  ifndef CONFIG_NUCLEO_H753ZI_SPI4_ENABLE
 #    error "ST7796 configured for SPI4 but board SPI4 not enabled"
 #  endif
 #elif defined(CONFIG_NUCLEO_H753ZI_ST7796_SPI5)
 #  define ST7796_SPI_PORTNO 5
-#  ifndef CONFIG_STM32H7_SPI5
-#    error "ST7796 configured for SPI5 but CONFIG_STM32H7_SPI5 not enabled"
+#  ifndef CONFIG_STM32_SPI5
+#    error "ST7796 configured for SPI5 but CONFIG_STM32_SPI5 not enabled"
 #  endif
 #  ifndef CONFIG_NUCLEO_H753ZI_SPI5_ENABLE
 #    error "ST7796 configured for SPI5 but board SPI5 not enabled"
 #  endif
 #elif defined(CONFIG_NUCLEO_H753ZI_ST7796_SPI6)
 #  define ST7796_SPI_PORTNO 6
-#  ifndef CONFIG_STM32H7_SPI6
-#    error "ST7796 configured for SPI6 but CONFIG_STM32H7_SPI6 not enabled"
+#  ifndef CONFIG_STM32_SPI6
+#    error "ST7796 configured for SPI6 but CONFIG_STM32_SPI6 not enabled"
 #  endif
 #  ifndef CONFIG_NUCLEO_H753ZI_SPI6_ENABLE
 #    error "ST7796 configured for SPI6 but board SPI6 not enabled"

@@ -55,6 +55,14 @@ if(CONFIG_IOEXPANDER)
     list(APPEND SRCS pca9538.c)
   endif()
 
+  if(CONFIG_IOEXPANDER_PI4IOE5V6408)
+    list(APPEND SRCS pi4ioe5v6408.c)
+  endif()
+
+  if(CONFIG_IOEXPANDER_CH422G)
+    list(APPEND SRCS ch422g.c)
+  endif()
+
   if(CONFIG_IOEXPANDER_PCA9557)
     list(APPEND SRCS pca9557.c)
   endif()
@@ -73,6 +81,10 @@ if(CONFIG_IOEXPANDER)
 
   if(CONFIG_IOEXPANDER_MCP23X08)
     list(APPEND SRCS mcp23x08.c)
+  endif()
+
+  if(CONFIG_IOEXPANDER_PL061)
+    list(APPEND SRCS pl061.c)
   endif()
 
   if(CONFIG_IOEXPANDER_MCP23X17)

@@ -7,6 +7,8 @@
 /gencromfs
 /initialconfig
 /mkconfig
+/ldnxflat
+/mknxflat
 /mkdeps
 /cnvwindeps
 /logparser
@@ -14,6 +16,7 @@
 /mksymtab
 /mksyscall
 /mkversion
+/mkpasswd
 /nxstyle
 /rmcr
 /incdir

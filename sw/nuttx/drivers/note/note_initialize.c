@@ -24,7 +24,7 @@
  * Included Files
  ****************************************************************************/
 
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/instrument.h>
 #include <nuttx/note/note_driver.h>
@@ -32,8 +32,7 @@
 #include <nuttx/note/notectl_driver.h>
 #include <nuttx/note/notesnap_driver.h>
 #include <nuttx/note/notestream_driver.h>
-#include <nuttx/segger/note_rtt.h>
-#include <nuttx/segger/sysview.h>
+#include <nuttx/rtt.h>
 
 #include "noterpmsg.h"
 

@@ -31,7 +31,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 
 #include <nuttx/arch.h>
@@ -56,7 +56,7 @@
 #include "stm32_rcc.h"
 #include "stm32_sdmmc.h"
 
-#if defined(CONFIG_STM32H7_SDMMC1) || defined(CONFIG_STM32H7_SDMMC2)
+#if defined(CONFIG_STM32_SDMMC1) || defined(CONFIG_STM32_SDMMC2)
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -101,14 +101,19 @@
  *   CONFIG_SDIO_MUXBUS - Setting this configuration enables some locking
  *     APIs to manage concurrent accesses on the SDMMC bus.  This is not
  *     needed for the simple case of a single SD card, for example.
- *   CONFIG_STM32H7_SDMMC_IDMA - Enable SDMMC IDMA.
+ *   CONFIG_STM32_SDMMC_IDMA - Enable SDMMC IDMA.
  *     DMA support for SDMMC. If disabled, the SDMMC will work in
  *     interrupt mode and still use the IDMA to a local buffer for data
  *     lengths less the 32 bytes due to the FIFO limitations.
+ *   CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER - Enable an IDMA-accessible
+ *     buffer for client memory that IDMA cannot reach or that does not meet
+ *     data-cache alignment requirements.
+ *   CONFIG_STM32_SDMMC_IDMA_BOUNCE_BLOCKS - Size of each bounce buffer in
+ *     512-byte blocks.
  *   CONFIG_SDMMC1/2_WIDTH_D1_ONLY - This may be selected to force the driver
  *     operate with only a single data line (the default is to use all
  *     4 SD data lines).
- *   CONFIG_STM32H7_SDMMC_XFRDEBUG - Enables some very low-level debug
+ *   CONFIG_STM32_SDMMC_XFRDEBUG - Enables some very low-level debug
  *     output This also requires CONFIG_DEBUG_FS and CONFIG_DEBUG_INFO
  *   CONFIG_SDMMC1/2_SDIO_MODE
  *     Build ins additional support needed only for SDIO cards (vs. SD memory
@@ -125,19 +130,28 @@
  * hence, if only SDMMC2 is defined it will be slot 0.
  */
 
-#if !defined(CONFIG_STM32H7_SDMMC1)
+#if !defined(CONFIG_STM32_SDMMC1)
 #  define SDMMC2_SLOT  0
 #else
 #  define SDMMC2_SLOT  1
 #endif
 
-#if !defined(CONFIG_STM32H7_SDMMC_IDMA)
+#if !defined(CONFIG_STM32_SDMMC_IDMA)
 #  warning "Large Non-DMA transfer may result in RX overrun failures"
-#elif defined(CONFIG_STM32H7_SDMMC1)
-#  define SRAM123_START STM32_SRAM123_BASE
-#  define SRAM123_END   (SRAM123_START + STM32H7_SRAM123_SIZE)
-#  define SRAM4_START   STM32_SRAM4_BASE
-#  define SRAM4_END     (SRAM4_START + STM32H7_SRAM4_SIZE)
+#else
+#  define AXISRAM_START  STM32_AXISRAM_BASE
+#  define AXISRAM_END    (AXISRAM_START + STM32_SRAM_SIZE)
+#  if defined(CONFIG_ARCH_CHIP_STM32H7_CORTEXM7) && \
+      !defined(CONFIG_STM32_STM32H72XXX_OR_STM32H73XXX) && \
+      (defined(CONFIG_STM32_STM32H7X0XX) || \
+       defined(CONFIG_STM32_STM32H7X3XX) || \
+       defined(CONFIG_STM32_STM32H7X5XX))
+#    define HAVE_SDMMC2_D2D3_IDMA 1
+#    define SRAM123_START STM32_SRAM123_BASE
+#    define SRAM123_END   (SRAM123_START + STM32_SRAM123_SIZE)
+#    define SRAM4_START   STM32_SRAM4_BASE
+#    define SRAM4_END     (SRAM4_START + STM32_SRAM4_SIZE)
+#  endif
 #endif
 
 #if !defined(CONFIG_SCHED_WORKQUEUE) || !defined(CONFIG_SCHED_HPWORK)
@@ -150,7 +164,7 @@
 #endif
 
 #if !defined(CONFIG_DEBUG_FS) || !defined(CONFIG_DEBUG_FEATURES)
-#  undef CONFIG_STM32H7_SDMMC_XFRDEBUG
+#  undef CONFIG_STM32_SDMMC_XFRDEBUG
 #endif
 
 #ifdef CONFIG_SDMMC1_SDIO_PULLUP
@@ -210,6 +224,10 @@
                                      STM32_SDMMC_CLKCR_EDGE       |     \
                                      STM32_SDMMC_CLKCR_PWRSAV     |     \
                                      STM32_SDMMC_CLKCR_WIDBUS_D1)
+#define STM32_SDMMC_CLKCR_MMCXFR4   (STM32_SDMMC_MMCXFR_CLKDIV    |     \
+                                     STM32_SDMMC_CLKCR_EDGE       |     \
+                                     STM32_SDMMC_CLKCR_PWRSAV     |     \
+                                     STM32_SDMMC_CLKCR_WIDBUS_D4)
 #define STM32_SDMMC_CLCKR_SDXFR     (STM32_SDMMC_SDXFR_CLKDIV     |     \
                                      STM32_SDMMC_CLKCR_EDGE       |     \
                                      STM32_SDMMC_CLKCR_PWRSAV     |     \
@@ -220,20 +238,27 @@
  * This condition breaks interrupts delivering mechanism over DAT[1]/IRQ
  * SDIO line to the host.
  */
-#  define STM32_SDMMC_CLCKR_SDWIDEXFR (STM32_SDMMC_SDXFR_CLKDIV     |     \
-                                       STM32_SDMMC_CLKCR_EDGE       |     \
+#  define STM32_SDMMC_CLCKR_SDWIDEXFR (STM32_SDMMC_SDXFR_CLKDIV       | \
+                                       STM32_SDMMC_CLKCR_EDGE         | \
                                        STM32_SDMMC_CLKCR_WIDBUS_D4)
+#  define STM32_SDMMC_CLCKR_SDWIDEXFR_HS (STM32_SDMMC_SDXFR_HS_CLKDIV | \
+                                          STM32_SDMMC_CLKCR_EDGE      | \
+                                          STM32_SDMMC_CLKCR_WIDBUS_D4)
 #else
-#  define STM32_SDMMC_CLCKR_SDWIDEXFR (STM32_SDMMC_SDXFR_CLKDIV     |     \
-                                       STM32_SDMMC_CLKCR_EDGE       |     \
-                                       STM32_SDMMC_CLKCR_PWRSAV     |     \
+#  define STM32_SDMMC_CLCKR_SDWIDEXFR (STM32_SDMMC_SDXFR_CLKDIV       | \
+                                       STM32_SDMMC_CLKCR_EDGE         | \
+                                       STM32_SDMMC_CLKCR_PWRSAV       | \
                                        STM32_SDMMC_CLKCR_WIDBUS_D4)
+#  define STM32_SDMMC_CLCKR_SDWIDEXFR_HS (STM32_SDMMC_SDXFR_HS_CLKDIV | \
+                                          STM32_SDMMC_CLKCR_EDGE      | \
+                                          STM32_SDMMC_CLKCR_PWRSAV    | \
+                                          STM32_SDMMC_CLKCR_WIDBUS_D4)
 #endif
 
 /* Timing */
 
-#define SDMMC_CMDTIMEOUT         (100000)
-#define SDMMC_LONGTIMEOUT        (0x7fffffff)
+#define SDMMC_CMDTIMEOUT_MS      (10)
+#define SDMMC_LONGTIMEOUT_MS     (250)
 
 /* DTIMER setting */
 
@@ -242,6 +267,13 @@
 /* Block size for multi-block transfers */
 
 #define SDMMC_MAX_BLOCK_SIZE          (512)
+
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+#  define SDMMC_IDMA_BUFFER_SIZE \
+    (CONFIG_STM32_SDMMC_IDMA_BOUNCE_BLOCKS * SDMMC_MAX_BLOCK_SIZE)
+#else
+#  define SDMMC_IDMA_BUFFER_SIZE SDMMC_MAX_BLOCK_SIZE
+#endif
 
 /* Data transfer interrupt mask bits */
 
@@ -301,6 +333,8 @@
                                    STM32_SDMMC_ICR_DTIMEOUTC |   \
                                    STM32_SDMMC_ICR_RXOVERRC  |   \
                                    STM32_SDMMC_ICR_TXUNDERRC |   \
+                                   STM32_SDMMC_ICR_IDMATEC   |   \
+                                   STM32_SDMMC_ICR_IDMABTCC  |   \
                                    STM32_SDMMC_ICR_DBCKENDC)
 
 #define STM32_SDMMC_WAITALL_ICR   (STM32_SDMMC_CMDDONE_ICR   |   \
@@ -316,7 +350,7 @@
 
 /* Register logging support */
 
-#if defined(CONFIG_STM32H7_SDMMC_XFRDEBUG)
+#if defined(CONFIG_STM32_SDMMC_XFRDEBUG)
 #  define SAMPLENDX_BEFORE_SETUP  0
 #  define SAMPLENDX_AFTER_SETUP   1
 #  define SAMPLENDX_END_TRANSFER  2
@@ -367,6 +401,7 @@ struct stm32_dev_s
 
   bool               widebus;         /* Required for DMA support */
   bool               onebit;          /* true: Only 1-bit transfers are supported */
+  bool               highspeed;       /* true: Support high-speed mode(CMD6) */
 
 #if defined(HAVE_SDMMC_SDIO_MODE)
   /* Interrupt at SDIO_D1 pin, only for SDIO cards */
@@ -381,23 +416,25 @@ struct stm32_dev_s
 
   uint32_t           blocksize;       /* Current block size */
   uint32_t           receivecnt;      /* Real count to receive */
-#if !defined(CONFIG_STM32H7_SDMMC_IDMA)
+#if !defined(CONFIG_STM32_SDMMC_IDMA)
   struct work_s      cbfifo;          /* Monitor for Lame FIFO */
 #endif
   uint8_t            rxfifo[FIFO_SIZE_IN_BYTES] /* To offload with IDMA and support un-alinged buffers */
                      aligned_data(ARMV7M_DCACHE_LINESIZE);
   bool               unaligned_rx; /* read buffer is not cache-line or 32 bit aligned */
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+  bool               bounce_rx;    /* Receive uses the IDMA bounce buffer */
+#endif
 
-  /* Input dma buffer for unaligned transfers */
-#if defined(CONFIG_STM32H7_SDMMC_IDMA)
-  uint8_t sdmmc_rxbuffer[SDMMC_MAX_BLOCK_SIZE]
-          aligned_data(ARMV7M_DCACHE_LINESIZE);
+  /* IDMA buffer for unaligned and inaccessible transfers */
+#if defined(CONFIG_STM32_SDMMC_IDMA)
+  uint8_t           *sdmmc_idmabuffer;
 #endif
 };
 
 /* Register logging support */
 
-#if defined(CONFIG_STM32H7_SDMMC_XFRDEBUG)
+#if defined(CONFIG_STM32_SDMMC_XFRDEBUG)
 struct stm32_sdioregs_s
 {
   uint8_t  power;
@@ -434,7 +471,7 @@ static void stm32_setpwrctrl(struct stm32_dev_s *priv, uint32_t pwrctrl);
 
 /* Debug Helpers ************************************************************/
 
-#if defined(CONFIG_STM32H7_SDMMC_XFRDEBUG)
+#if defined(CONFIG_STM32_SDMMC_XFRDEBUG)
 static void stm32_sampleinit(void);
 static void stm32_sdiosample(struct stm32_dev_s *priv,
                              struct stm32_sdioregs_s *regs);
@@ -453,10 +490,19 @@ static void stm32_dumpsamples(struct stm32_dev_s *priv);
 /* Data Transfer Helpers ****************************************************/
 
 static uint8_t stm32_log2(uint16_t value);
+#if defined(CONFIG_STM32_SDMMC_IDMA)
+static bool stm32_idma_accessible(struct stm32_dev_s *priv,
+                                  const uint8_t *buffer, size_t buflen);
+#endif
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+static bool stm32_idma_bounce_required(struct stm32_dev_s *priv,
+                                       const uint8_t *buffer, size_t buflen);
+#endif
 static void stm32_dataconfig(struct stm32_dev_s *priv, uint32_t timeout,
                              uint32_t dlen, bool receive);
 static void stm32_datadisable(struct stm32_dev_s *priv);
-#ifndef CONFIG_STM32H7_SDMMC_IDMA
+static void stm32_datastop(struct stm32_dev_s *priv);
+#ifndef CONFIG_STM32_SDMMC_IDMA
 static void stm32_sendfifo(struct stm32_dev_s *priv);
 static void stm32_recvfifo(struct stm32_dev_s *priv);
 #else
@@ -487,6 +533,9 @@ static int stm32_lock(struct sdio_dev_s *dev, bool lock);
 
 static void stm32_reset(struct sdio_dev_s *dev);
 static sdio_capset_t stm32_capabilities(struct sdio_dev_s *dev);
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+static size_t stm32_maxrequest(struct sdio_dev_s *dev);
+#endif
 static sdio_statset_t stm32_status(struct sdio_dev_s *dev);
 static void stm32_widebus(struct sdio_dev_s *dev, bool enable);
 static void stm32_clock(struct sdio_dev_s *dev,
@@ -499,7 +548,7 @@ static int  stm32_sendcmd(struct sdio_dev_s *dev, uint32_t cmd,
                           uint32_t arg);
 static void stm32_blocksetup(struct sdio_dev_s *dev,
               unsigned int blocksize, unsigned int nblocks);
-#ifndef CONFIG_STM32H7_SDMMC_IDMA
+#ifndef CONFIG_STM32_SDMMC_IDMA
 static int  stm32_recvsetup(struct sdio_dev_s *dev, uint8_t *buffer,
                             size_t nbytes);
 static int  stm32_sendsetup(struct sdio_dev_s *dev,
@@ -527,11 +576,9 @@ static int  stm32_registercallback(struct sdio_dev_s *dev,
 
 /* DMA */
 
-#if defined(CONFIG_STM32H7_SDMMC_IDMA)
-#  if defined(CONFIG_ARCH_HAVE_SDIO_PREFLIGHT)
+#if defined(CONFIG_STM32_SDMMC_IDMA)
 static int  stm32_dmapreflight(struct sdio_dev_s *dev,
                                const uint8_t *buffer, size_t buflen);
-#  endif
 static int  stm32_dmarecvsetup(struct sdio_dev_s *dev,
                                uint8_t *buffer, size_t buflen);
 static int  stm32_dmasendsetup(struct sdio_dev_s *dev,
@@ -546,7 +593,12 @@ static void stm32_default(struct stm32_dev_s *priv);
 /****************************************************************************
  * Private Data
  ****************************************************************************/
-#if defined(CONFIG_STM32H7_SDMMC1)
+#if defined(CONFIG_STM32_SDMMC_IDMA) && defined(CONFIG_STM32_SDMMC1)
+static uint8_t g_sdmmc1_idmabuffer[SDMMC_IDMA_BUFFER_SIZE]
+               aligned_data(ARMV7M_DCACHE_LINESIZE);
+#endif
+
+#if defined(CONFIG_STM32_SDMMC1)
 struct stm32_dev_s g_sdmmcdev1 =
 {
   .dev =
@@ -556,13 +608,16 @@ struct stm32_dev_s g_sdmmcdev1 =
 #endif
     .reset            = stm32_reset,
     .capabilities     = stm32_capabilities,
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+    .maxrequest       = stm32_maxrequest,
+#endif
     .status           = stm32_status,
     .widebus          = stm32_widebus,
     .clock            = stm32_clock,
     .attach           = stm32_attach,
     .sendcmd          = stm32_sendcmd,
     .blocksetup       = stm32_blocksetup,
-#if defined(CONFIG_STM32H7_SDMMC_IDMA)
+#if defined(CONFIG_STM32_SDMMC_IDMA)
     .recvsetup        = stm32_dmarecvsetup,
     .sendsetup        = stm32_dmasendsetup,
 #else
@@ -582,7 +637,7 @@ struct stm32_dev_s g_sdmmcdev1 =
     .eventwait        = stm32_eventwait,
     .callbackenable   = stm32_callbackenable,
     .registercallback = stm32_registercallback,
-#if defined(CONFIG_STM32H7_SDMMC_IDMA)
+#if defined(CONFIG_STM32_SDMMC_IDMA)
 #  if defined(CONFIG_ARCH_HAVE_SDIO_PREFLIGHT)
     .dmapreflight     = stm32_dmapreflight,
 #  endif
@@ -599,9 +654,18 @@ struct stm32_dev_s g_sdmmcdev1 =
 #if defined(HAVE_SDMMC_SDIO_MODE) && defined(CONFIG_SDMMC1_SDIO_MODE)
   .sdiomode           = true,
 #endif
+#if defined(CONFIG_STM32_SDMMC_IDMA)
+  .sdmmc_idmabuffer   = g_sdmmc1_idmabuffer,
+#endif
 };
 #endif
-#if defined(CONFIG_STM32H7_SDMMC2)
+
+#if defined(CONFIG_STM32_SDMMC_IDMA) && defined(CONFIG_STM32_SDMMC2)
+static uint8_t g_sdmmc2_idmabuffer[SDMMC_IDMA_BUFFER_SIZE]
+               aligned_data(ARMV7M_DCACHE_LINESIZE);
+#endif
+
+#if defined(CONFIG_STM32_SDMMC2)
 struct stm32_dev_s g_sdmmcdev2 =
 {
   .dev =
@@ -611,13 +675,16 @@ struct stm32_dev_s g_sdmmcdev2 =
 #endif
     .reset            = stm32_reset,
     .capabilities     = stm32_capabilities,
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+    .maxrequest       = stm32_maxrequest,
+#endif
     .status           = stm32_status,
     .widebus          = stm32_widebus,
     .clock            = stm32_clock,
     .attach           = stm32_attach,
     .sendcmd          = stm32_sendcmd,
     .blocksetup       = stm32_blocksetup,
-#if defined(CONFIG_STM32H7_SDMMC_IDMA)
+#if defined(CONFIG_STM32_SDMMC_IDMA)
     .recvsetup        = stm32_dmarecvsetup,
     .sendsetup        = stm32_dmasendsetup,
 #else
@@ -637,7 +704,7 @@ struct stm32_dev_s g_sdmmcdev2 =
     .eventwait        = stm32_eventwait,
     .callbackenable   = stm32_callbackenable,
     .registercallback = stm32_registercallback,
-#if defined(CONFIG_STM32H7_SDMMC_IDMA)
+#if defined(CONFIG_STM32_SDMMC_IDMA)
 #  if defined(CONFIG_ARCH_HAVE_SDIO_PREFLIGHT)
     .dmapreflight     = stm32_dmapreflight,
 #  endif
@@ -654,11 +721,14 @@ struct stm32_dev_s g_sdmmcdev2 =
 #if defined(HAVE_SDMMC_SDIO_MODE) && defined(CONFIG_SDMMC2_SDIO_MODE)
   .sdiomode           = true,
 #endif
+#if defined(CONFIG_STM32_SDMMC_IDMA)
+  .sdmmc_idmabuffer   = g_sdmmc2_idmabuffer,
+#endif
 };
 #endif
 /* Register logging support */
 
-#if defined(CONFIG_STM32H7_SDMMC_XFRDEBUG)
+#if defined(CONFIG_STM32_SDMMC_XFRDEBUG)
 static struct stm32_sampleregs_s g_sampleregs[DEBUG_NSAMPLES];
 #endif
 
@@ -899,7 +969,7 @@ static void stm32_setpwrctrl(struct stm32_dev_s *priv, uint32_t pwrctrl)
  *
  ****************************************************************************/
 
-#if defined(CONFIG_STM32H7_SDMMC_XFRDEBUG)
+#if defined(CONFIG_STM32_SDMMC_XFRDEBUG)
 static void stm32_sampleinit(void)
 {
   memset(g_sampleregs, 0xff, DEBUG_NSAMPLES *
@@ -915,7 +985,7 @@ static void stm32_sampleinit(void)
  *
  ****************************************************************************/
 
-#if defined(CONFIG_STM32H7_SDMMC_XFRDEBUG)
+#if defined(CONFIG_STM32_SDMMC_XFRDEBUG)
 static void stm32_sdiosample(struct stm32_dev_s *priv,
                              struct stm32_sdioregs_s *regs)
 {
@@ -938,10 +1008,11 @@ static void stm32_sdiosample(struct stm32_dev_s *priv,
  *
  ****************************************************************************/
 
-#if defined(CONFIG_STM32H7_SDMMC_XFRDEBUG)
+#if defined(CONFIG_STM32_SDMMC_XFRDEBUG)
 static void stm32_sample(struct stm32_dev_s *priv, int index)
 {
   struct stm32_sampleregs_s *regs = &g_sampleregs[index];
+
   stm32_sdiosample(priv, &regs->sdio);
 }
 #endif
@@ -954,7 +1025,7 @@ static void stm32_sample(struct stm32_dev_s *priv, int index)
  *
  ****************************************************************************/
 
-#if defined(CONFIG_STM32H7_SDMMC_XFRDEBUG)
+#if defined(CONFIG_STM32_SDMMC_XFRDEBUG)
 static void stm32_sdiodump(struct stm32_sdioregs_s *regs, const char *msg)
 {
   mcinfo("SDIO Registers: %s\n", msg);
@@ -985,7 +1056,7 @@ static void stm32_sdiodump(struct stm32_sdioregs_s *regs, const char *msg)
  *
  ****************************************************************************/
 
-#if defined(CONFIG_STM32H7_SDMMC_XFRDEBUG)
+#if defined(CONFIG_STM32_SDMMC_XFRDEBUG)
 static void stm32_dumpsample(struct stm32_dev_s *priv,
                              struct stm32_sampleregs_s *regs,
                              const char *msg)
@@ -1002,7 +1073,7 @@ static void stm32_dumpsample(struct stm32_dev_s *priv,
  *
  ****************************************************************************/
 
-#if defined(CONFIG_STM32H7_SDMMC_XFRDEBUG)
+#if defined(CONFIG_STM32_SDMMC_XFRDEBUG)
 static void stm32_dumpsamples(struct stm32_dev_s *priv)
 {
   stm32_dumpsample(priv, &g_sampleregs[SAMPLENDX_BEFORE_SETUP],
@@ -1104,14 +1175,14 @@ static void stm32_dataconfig(struct stm32_dev_s *priv, uint32_t timeout,
     {
       DEBUGASSERT((dlen % priv->blocksize) == 0);
 
-#if defined(CONFIG_STM32H7_SDMMC_IDMA)
+#if defined(CONFIG_STM32_SDMMC_IDMA)
       /* If this is an unaligned receive, then receive one block at a
        * time to the internal buffer
        */
 
       if (priv->unaligned_rx)
         {
-          DEBUGASSERT(priv->blocksize <= sizeof(priv->sdmmc_rxbuffer));
+          DEBUGASSERT(priv->blocksize <= SDMMC_IDMA_BUFFER_SIZE);
           dlen = priv->blocksize;
         }
 #endif
@@ -1189,6 +1260,60 @@ static void stm32_datadisable(struct stm32_dev_s *priv)
 }
 
 /****************************************************************************
+ * Name: stm32_datastop
+ *
+ * Description:
+ *   Stop data access before releasing a buffer.  IDMAEN is writable only
+ *   while DPSMACT is clear (RM0433).  Reset the host if an aborted transfer
+ *   is still active; preserve the bus settings so the MMC/SD layer can send
+ *   STOP_TRANSMISSION or reinitialize the card.  The caller excludes IRQs.
+ *
+ ****************************************************************************/
+
+static void stm32_datastop(struct stm32_dev_s *priv)
+{
+  if ((sdmmc_getreg32(priv, STM32_SDMMC_STA_OFFSET) &
+       STM32_SDMMC_STA_DPSMACT) != 0)
+    {
+      uint32_t clkcr = sdmmc_getreg32(priv, STM32_SDMMC_CLKCR_OFFSET);
+      uint32_t power = sdmmc_getreg32(priv, STM32_SDMMC_POWER_OFFSET);
+      uint32_t mask = sdmmc_getreg32(priv, STM32_SDMMC_MASK_OFFSET);
+      uint32_t dctrl = sdmmc_getreg32(priv, STM32_SDMMC_DCTRL_OFFSET) &
+                       STM32_SDMMC_DCTRL_SDIOEN;
+      uint32_t regaddress = 0;
+      uint32_t rstbit = 0;
+
+#if defined(CONFIG_STM32_SDMMC1)
+      if (priv->base == STM32_SDMMC1_BASE)
+        {
+          regaddress = STM32_RCC_AHB3RSTR;
+          rstbit = RCC_AHB3RSTR_SDMMC1RST;
+        }
+
+#endif
+#if defined(CONFIG_STM32_SDMMC2)
+      if (priv->base == STM32_SDMMC2_BASE)
+        {
+          regaddress = STM32_RCC_AHB2RSTR;
+          rstbit = RCC_AHB2RSTR_SDMMC2RST;
+        }
+#endif
+
+      DEBUGASSERT(rstbit != 0);
+      modifyreg32(regaddress, 0, rstbit);
+      up_udelay(2);
+      modifyreg32(regaddress, rstbit, 0);
+
+      sdmmc_putreg32(priv, power, STM32_SDMMC_POWER_OFFSET);
+      sdmmc_putreg32(priv, clkcr, STM32_SDMMC_CLKCR_OFFSET);
+      sdmmc_putreg32(priv, dctrl, STM32_SDMMC_DCTRL_OFFSET);
+      sdmmc_putreg32(priv, mask, STM32_SDMMC_MASK_OFFSET);
+    }
+
+  stm32_datadisable(priv);
+}
+
+/****************************************************************************
  * Name: stm32_sendfifo
  *
  * Description:
@@ -1202,7 +1327,7 @@ static void stm32_datadisable(struct stm32_dev_s *priv)
  *
  ****************************************************************************/
 
-#if !defined(CONFIG_STM32H7_SDMMC_IDMA)
+#if !defined(CONFIG_STM32_SDMMC_IDMA)
 static void stm32_sendfifo(struct stm32_dev_s *priv)
 {
   union
@@ -1232,7 +1357,7 @@ static void stm32_sendfifo(struct stm32_dev_s *priv)
            * padding with zero as necessary to extend to a full word.
            */
 
-          uint8_t *ptr = (uint8_t *)priv->remaining;
+          uint8_t *ptr = (uint8_t *)priv->buffer;
           int i;
 
           data.w = 0;
@@ -1267,7 +1392,7 @@ static void stm32_sendfifo(struct stm32_dev_s *priv)
  *
  ****************************************************************************/
 
-#if !defined(CONFIG_STM32H7_SDMMC_IDMA)
+#if !defined(CONFIG_STM32_SDMMC_IDMA)
 static void stm32_recvfifo(struct stm32_dev_s *priv)
 {
   union
@@ -1328,7 +1453,7 @@ static void stm32_recvfifo(struct stm32_dev_s *priv)
  *
  ****************************************************************************/
 
-#if defined (CONFIG_STM32H7_SDMMC_IDMA)
+#if defined (CONFIG_STM32_SDMMC_IDMA)
 static void stm32_recvdma(struct stm32_dev_s *priv)
 {
   uint32_t dctrl;
@@ -1341,12 +1466,12 @@ static void stm32_recvdma(struct stm32_dev_s *priv)
 
       /* Copy the received data to client buffer */
 
-      memcpy(priv->buffer, priv->sdmmc_rxbuffer, priv->blocksize);
+      memcpy(priv->buffer, priv->sdmmc_idmabuffer, priv->blocksize);
 
       /* Invalidate the cache before receiving next block */
 
-      up_invalidate_dcache((uintptr_t)priv->sdmmc_rxbuffer,
-                           (uintptr_t)priv->sdmmc_rxbuffer +
+      up_invalidate_dcache((uintptr_t)priv->sdmmc_idmabuffer,
+                           (uintptr_t)priv->sdmmc_idmabuffer +
                            priv->blocksize);
 
       /* Update how much there is left to receive */
@@ -1355,7 +1480,31 @@ static void stm32_recvdma(struct stm32_dev_s *priv)
     }
   else
     {
-      /* In an aligned case, we have always received all blocks */
+      /* In an aligned case, we have always received all blocks.
+       *
+       * The destination buffer was invalidated before the DMA in
+       * stm32_dmarecvsetup(), but on the Cortex-M7 the cache can
+       * speculatively prefetch into this (cacheable) buffer between that
+       * point and DMA completion, leaving stale lines that shadow the
+       * data just written by the IDMA.  Invalidate again now that the
+       * transfer is complete, before the buffer is consumed, so the CPU
+       * reads the freshly received data instead of a previously cached
+       * sector.  The buffer and length are cache-line aligned here (that
+       * is why this aligned path was taken), so no adjacent memory is
+       * affected.
+       */
+
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+      if (!priv->bounce_rx)
+#endif
+        {
+          up_invalidate_dcache((uintptr_t)priv->buffer,
+                               (uintptr_t)priv->buffer + priv->receivecnt);
+        }
+
+      /* Bounced RX invalidates the aligned IDMA buffer in eventwait.
+       * Its client buffer may share cache lines with unrelated data.
+       */
 
       priv->remaining = 0;
     }
@@ -1426,12 +1575,20 @@ static void stm32_eventtimeout(wdparm_t arg)
     {
       /* Yes.. wake up any waiting threads */
 
+      if ((priv->waitevents & SDIOWAIT_TRANSFERDONE) != 0)
+        {
+          stm32_endtransfer(priv, SDIOWAIT_TIMEOUT);
+        }
+      else
+        {
 #ifdef CONFIG_MMCSD_SDIOWAIT_WRCOMPLETE
-      stm32_endwait(priv, SDIOWAIT_TIMEOUT |
-                    (priv->waitevents & SDIOWAIT_WRCOMPLETE));
+          stm32_endwait(priv, SDIOWAIT_TIMEOUT |
+                        (priv->waitevents & SDIOWAIT_WRCOMPLETE));
 #else
-      stm32_endwait(priv, SDIOWAIT_TIMEOUT);
+          stm32_endwait(priv, SDIOWAIT_TIMEOUT);
 #endif
+        }
+
       mcerr("Timeout: remaining: %zu\n", priv->remaining);
     }
 }
@@ -1514,6 +1671,12 @@ static void stm32_endtransfer(struct stm32_dev_s *priv,
 
   sdmmc_putreg32(priv, STM32_SDMMC_XFRDONE_ICR, STM32_SDMMC_ICR_OFFSET);
 
+  /* Release IDMA ownership before waking the thread that consumes the
+   * receive buffer.  DATAEND includes completion of the IDMA transfer.
+   */
+
+  stm32_datastop(priv);
+
   /* DMA debug instrumentation */
 
   stm32_sample(priv, SAMPLENDX_END_TRANSFER);
@@ -1547,7 +1710,7 @@ static void stm32_endtransfer(struct stm32_dev_s *priv,
  *
  ****************************************************************************/
 
-#if !defined(CONFIG_STM32H7_SDMMC_IDMA)
+#if !defined(CONFIG_STM32_SDMMC_IDMA)
 static void stm32_sdmmc_fifo_monitor(void *arg)
 {
   struct stm32_dev_s *priv = (struct stm32_dev_s *)arg;
@@ -1643,7 +1806,7 @@ static int stm32_sdmmc_interrupt(int irq, void *context, void *arg)
       pending  = enabled & priv->xfrmask;
       if (pending != 0)
         {
-#ifndef CONFIG_STM32H7_SDMMC_IDMA
+#ifndef CONFIG_STM32_SDMMC_IDMA
           /* Is the RX FIFO half full or more?  Is so then we must be
            * processing a receive transaction.
            */
@@ -1682,14 +1845,24 @@ static int stm32_sdmmc_interrupt(int irq, void *context, void *arg)
 
           /* Handle data end events */
 
-          if ((pending & STM32_SDMMC_STA_DATAEND) != 0)
+          if ((sdmmc_getreg32(priv, STM32_SDMMC_STA_OFFSET) &
+               STM32_SDMMC_STA_IDMATE) != 0)
+            {
+              stm32_endtransfer(priv, SDIOWAIT_TRANSFERDONE |
+                                      SDIOWAIT_ERROR);
+            }
+          else if ((pending & STM32_SDMMC_STA_DATAEND) != 0 &&
+              (pending & (STM32_SDMMC_STA_DCRCFAIL |
+                          STM32_SDMMC_STA_DTIMEOUT |
+                          STM32_SDMMC_STA_RXOVERR |
+                          STM32_SDMMC_STA_TXUNDERR)) == 0)
             {
               /* Handle any data remaining the RX FIFO.  If the RX FIFO is
                * less than half full at the end of the transfer, then no
                * half-full interrupt will be received.
                */
 
-#ifndef CONFIG_STM32H7_SDMMC_IDMA
+#ifndef CONFIG_STM32_SDMMC_IDMA
 
               /* If the transfer would not trigger fifo half full
                * we used IDMA to manage the lame fifo
@@ -1799,7 +1972,7 @@ static int stm32_sdmmc_interrupt(int irq, void *context, void *arg)
                 {
                   /* Yes.. wake the thread up */
 
-                   stm32_endwait(priv, SDIOWAIT_RESPONSEDONE);
+                  stm32_endwait(priv, SDIOWAIT_RESPONSEDONE);
                 }
             }
 
@@ -1909,7 +2082,7 @@ static void stm32_reset(struct sdio_dev_s *dev)
 
   flags = enter_critical_section();
 
-#if defined(CONFIG_STM32H7_SDMMC1)
+#if defined(CONFIG_STM32_SDMMC1)
   if (priv->base == STM32_SDMMC1_BASE)
     {
       regaddress = STM32_RCC_AHB3RSTR;
@@ -1917,7 +2090,7 @@ static void stm32_reset(struct sdio_dev_s *dev)
     }
 #endif
 
-#if defined CONFIG_STM32H7_SDMMC2
+#if defined CONFIG_STM32_SDMMC2
   if (priv->base == STM32_SDMMC2_BASE)
     {
       regaddress = STM32_RCC_AHB2RSTR;
@@ -1950,6 +2123,9 @@ static void stm32_reset(struct sdio_dev_s *dev)
   priv->buffer     = 0;      /* Address of current R/W buffer */
   priv->remaining  = 0;      /* Number of bytes remaining in the transfer */
   priv->xfrmask    = 0;      /* Interrupt enables for data transfer */
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+  priv->bounce_rx  = false;  /* No pending receive copy */
+#endif
 
 #ifdef HAVE_SDMMC_SDIO_MODE
   priv->sdiointmask = 0;     /* SDIO card in-band interrupt mask */
@@ -1995,15 +2171,42 @@ static sdio_capset_t stm32_capabilities(struct sdio_dev_s *dev)
     {
       caps |= SDIO_CAPS_1BIT_ONLY;
     }
+  else
+    {
+      caps |= SDIO_CAPS_4BIT;
+    }
+
+  if (priv->highspeed)
+    {
+      caps |= SDIO_CAPS_SD_HS_MODE;
+    }
 
   caps |= SDIO_CAPS_DMABEFOREWRITE;
 
-#if defined(CONFIG_STM32H7_SDMMC_IDMA)
+#if defined(CONFIG_STM32_SDMMC_IDMA)
   caps |= SDIO_CAPS_DMASUPPORTED;
 #endif
 
   return caps;
 }
+
+/****************************************************************************
+ * Name: stm32_maxrequest
+ *
+ * Description:
+ *   Return the largest request that can always be handled, including when
+ *   the client buffer requires the IDMA bounce buffer.
+ *
+ ****************************************************************************/
+
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+static size_t stm32_maxrequest(struct sdio_dev_s *dev)
+{
+  DEBUGASSERT(dev != NULL);
+  UNUSED(dev);
+  return SDMMC_IDMA_BUFFER_SIZE;
+}
+#endif
 
 /****************************************************************************
  * Name: stm32_status
@@ -2022,6 +2225,7 @@ static sdio_capset_t stm32_capabilities(struct sdio_dev_s *dev)
 static sdio_statset_t stm32_status(struct sdio_dev_s *dev)
 {
   struct stm32_dev_s *priv = (struct stm32_dev_s *)dev;
+
   return priv->cdstatus;
 }
 
@@ -2045,7 +2249,24 @@ static sdio_statset_t stm32_status(struct sdio_dev_s *dev)
 static void stm32_widebus(struct sdio_dev_s *dev, bool wide)
 {
   struct stm32_dev_s *priv = (struct stm32_dev_s *)dev;
+  uint32_t regval;
+
   priv->widebus = wide;
+
+  regval  = sdmmc_getreg32(priv, STM32_SDMMC_CLKCR_OFFSET);
+  regval &= ~STM32_SDMMC_CLKCR_WIDBUS_MASK;
+
+  if (wide)
+    {
+      regval |= STM32_SDMMC_CLKCR_WIDBUS_D4;
+      regval &= ~STM32_SDMMC_CLKCR_PWRSAV;
+    }
+  else
+    {
+      regval |= STM32_SDMMC_CLKCR_WIDBUS_D1;
+    }
+
+  sdmmc_putreg32(priv, regval, STM32_SDMMC_CLKCR_OFFSET);
 }
 
 /****************************************************************************
@@ -2069,41 +2290,57 @@ static void stm32_clock(struct sdio_dev_s *dev, enum sdio_clock_e rate)
   uint32_t clckr;
 
   switch (rate)
-  {
-    /* Disable clocking (with default ID mode divisor) */
+    {
+      /* Disable clocking (with default ID mode divisor) */
 
-    default:
-    case CLOCK_SDIO_DISABLED:
-      clckr = STM32_CLCKCR_INIT;
-      break;
+      default:
+      case CLOCK_SDIO_DISABLED:
+        clckr = STM32_CLCKCR_INIT;
+        break;
 
-    /* Enable in initial ID mode clocking (<400KHz) */
+      /* Enable in initial ID mode clocking (<400KHz) */
 
-    case CLOCK_IDMODE:
-      clckr = STM32_CLCKCR_INIT;
-      break;
+      case CLOCK_IDMODE:
+        clckr = STM32_CLCKCR_INIT;
+        break;
 
-    /* Enable in MMC normal operation clocking */
+      /* Enable in MMC normal operation clocking */
 
-    case CLOCK_MMC_TRANSFER:
-      clckr = STM32_SDMMC_CLKCR_MMCXFR;
-      break;
+      case CLOCK_MMC_TRANSFER:
+        clckr = STM32_SDMMC_CLKCR_MMCXFR;
+        break;
 
-    /* SD normal operation clocking (wide 4-bit mode) */
+      /* Enable in MMC wide (4-bit) operation clocking */
 
-    case CLOCK_SD_TRANSFER_4BIT:
-      if (!priv->onebit)
-        {
-          clckr = STM32_SDMMC_CLCKR_SDWIDEXFR;
-          break;
-        }
+      case CLOCK_MMC_TRANSFER_4BIT:
+        clckr = STM32_SDMMC_CLKCR_MMCXFR4;
+        break;
 
-    /* SD normal operation clocking (narrow 1-bit mode) */
+      /* SD normal operation clocking (wide 4-bit mode) */
 
-    case CLOCK_SD_TRANSFER_1BIT:
-      clckr = STM32_SDMMC_CLCKR_SDXFR;
-      break;
-  }
+      case CLOCK_SD_TRANSFER_4BIT:
+        if (!priv->onebit)
+          {
+            clckr = STM32_SDMMC_CLCKR_SDWIDEXFR;
+            break;
+          }
+
+      /* SD normal operation clocking (narrow 1-bit mode) */
+
+      case CLOCK_SD_TRANSFER_1BIT:
+        clckr = STM32_SDMMC_CLCKR_SDXFR;
+        break;
+
+      /* SD high speed */
+
+      case CLOCK_SD_TRANSFER_4BIT_HS:
+#if defined(CONFIG_SDMMC1_SD_HS_MODE) || defined(CONFIG_SDMMC2_SD_HS_MODE)
+        clckr = STM32_SDMMC_CLCKR_SDWIDEXFR_HS;
+#else
+        clckr = STM32_SDMMC_CLCKR_SDXFR;
+#endif
+        break;
+    }
 
   /* Set the new clock frequency along with the clock enable/disable bit */
 
@@ -2228,20 +2465,20 @@ static int stm32_sendcmd(struct sdio_dev_s *dev, uint32_t cmd,
 
   switch (cmd & MMCSD_DATAXFR_MASK)
     {
-    case MMCSD_RDDATAXFR: /* Read block transfer */
-    case MMCSD_WRDATAXFR: /* Write block transfer */
-    case MMCSD_RDSTREAM:  /* MMC Read stream */
-    case MMCSD_WRSTREAM:  /* MMC Write stream */
+      case MMCSD_RDDATAXFR: /* Read block transfer */
+      case MMCSD_WRDATAXFR: /* Write block transfer */
+      case MMCSD_RDSTREAM:  /* MMC Read stream */
+      case MMCSD_WRSTREAM:  /* MMC Write stream */
         regval |= STM32_SDMMC_CMD_CMDTRANS;
         break;
 
-    case MMCSD_NODATAXFR:
-    default:
-      if ((cmd & MMCSD_STOPXFR) != 0)
-        {
-          regval |= STM32_SDMMC_CMD_CMDSTOP;
-        }
-      break;
+      case MMCSD_NODATAXFR:
+      default:
+        if ((cmd & MMCSD_STOPXFR) != 0)
+          {
+            regval |= STM32_SDMMC_CMD_CMDSTOP;
+          }
+        break;
     }
 
   /* Clear interrupts */
@@ -2305,7 +2542,7 @@ static void stm32_blocksetup(struct sdio_dev_s *dev,
  *
  ****************************************************************************/
 
-#ifndef CONFIG_STM32H7_SDMMC_IDMA
+#ifndef CONFIG_STM32_SDMMC_IDMA
 static int stm32_recvsetup(struct sdio_dev_s *dev, uint8_t *buffer,
                            size_t nbytes)
 {
@@ -2381,7 +2618,7 @@ static int stm32_recvsetup(struct sdio_dev_s *dev, uint8_t *buffer,
  *
  ****************************************************************************/
 
-#ifndef CONFIG_STM32H7_SDMMC_IDMA
+#ifndef CONFIG_STM32_SDMMC_IDMA
 static int stm32_sendsetup(struct sdio_dev_s *dev, const
                            uint8_t *buffer, size_t nbytes)
 {
@@ -2437,6 +2674,7 @@ static int stm32_sendsetup(struct sdio_dev_s *dev, const
 static int stm32_cancel(struct sdio_dev_s *dev)
 {
   struct stm32_dev_s *priv = (struct stm32_dev_s *)dev;
+  irqstate_t flags = enter_critical_section();
 
   /* Disable all transfer- and event- related interrupts */
 
@@ -2448,15 +2686,15 @@ static int stm32_cancel(struct sdio_dev_s *dev)
   sdmmc_putreg32(priv, STM32_SDMMC_CMD_CMDSTOP,
                  STM32_SDMMC_CMD_OFFSET);
 
-  /* If this was a IDMA transfer, make sure that IDMA is stopped */
-
-  sdmmc_putreg32(priv, 0, STM32_SDMMC_IDMACTRLR_OFFSET);
-
   /* Clearing pending interrupt status on all transfer- and event- related
    * interrupts
    */
 
   sdmmc_putreg32(priv, STM32_SDMMC_WAITALL_ICR, STM32_SDMMC_ICR_OFFSET);
+
+  /* Stop IDMA after acknowledging the transfer status. */
+
+  stm32_datastop(priv);
 
   /* Cancel any watchdog timeout */
 
@@ -2465,6 +2703,13 @@ static int stm32_cancel(struct sdio_dev_s *dev)
   /* Mark no transfer in progress */
 
   priv->remaining = 0;
+  priv->receivecnt = 0;
+  priv->unaligned_rx = false;
+  nxsem_reset(&priv->waitsem, 0);
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+  priv->bounce_rx = false;
+#endif
+  leave_critical_section(flags);
   return OK;
 }
 
@@ -2486,14 +2731,15 @@ static int stm32_cancel(struct sdio_dev_s *dev)
 static int stm32_waitresponse(struct sdio_dev_s *dev, uint32_t cmd)
 {
   struct stm32_dev_s *priv = (struct stm32_dev_s *)dev;
-  int32_t timeout;
+  clock_t timeout;
+  clock_t start;
   uint32_t events;
 
   switch (cmd & MMCSD_RESPONSE_MASK)
     {
       case MMCSD_NO_RESPONSE:
         events  = STM32_SDMMC_CMDDONE_STA;
-        timeout = SDMMC_CMDTIMEOUT;
+        timeout = MSEC2TICK(SDMMC_CMDTIMEOUT_MS);
         break;
 
       case MMCSD_R1_RESPONSE:
@@ -2503,13 +2749,13 @@ static int stm32_waitresponse(struct sdio_dev_s *dev, uint32_t cmd)
       case MMCSD_R5_RESPONSE:
       case MMCSD_R6_RESPONSE:
         events  = STM32_SDMMC_RESPDONE_STA;
-        timeout = SDMMC_LONGTIMEOUT;
+        timeout = MSEC2TICK(SDMMC_LONGTIMEOUT_MS);
         break;
 
       case MMCSD_R3_RESPONSE:
       case MMCSD_R7_RESPONSE:
         events  = STM32_SDMMC_RESPDONE_STA;
-        timeout = SDMMC_CMDTIMEOUT;
+        timeout = MSEC2TICK(SDMMC_CMDTIMEOUT_MS);
         break;
 
       default:
@@ -2518,9 +2764,11 @@ static int stm32_waitresponse(struct sdio_dev_s *dev, uint32_t cmd)
 
   /* Then wait for the response (or timeout) */
 
+  start = clock_systime_ticks();
+
   while ((sdmmc_getreg32(priv, STM32_SDMMC_STA_OFFSET) & events) == 0)
     {
-      if (--timeout <= 0)
+      if (clock_systime_ticks() - start > timeout)
         {
           mcerr("ERROR: Timeout cmd: %08" PRIx32 " events: %08" PRIx32
                 " STA: %08" PRIx32 "\n",
@@ -2622,7 +2870,7 @@ static int stm32_recvshortcrc(struct sdio_dev_s *dev, uint32_t cmd,
           ret = -EIO;
         }
 #if defined(CONFIG_DEBUG_FEATURES)
-    else
+      else
         {
           /* Check response received is of desired command */
 
@@ -2785,8 +3033,10 @@ static void stm32_waitenable(struct sdio_dev_s *dev,
 {
   struct stm32_dev_s *priv = (struct stm32_dev_s *)dev;
   uint32_t waitmask = 0;
+  irqstate_t flags;
 
   DEBUGASSERT(priv != NULL);
+  flags = enter_critical_section();
 
   /* Disable event-related interrupts */
 
@@ -2844,7 +3094,8 @@ static void stm32_waitenable(struct sdio_dev_s *dev,
 
       if (!timeout)
         {
-          priv->wkupevent = SDIOWAIT_TIMEOUT;
+          stm32_endwait(priv, SDIOWAIT_TIMEOUT);
+          leave_critical_section(flags);
           return;
         }
 
@@ -2856,8 +3107,11 @@ static void stm32_waitenable(struct sdio_dev_s *dev,
       if (ret < OK)
         {
           mcerr("ERROR: wd_start failed: %d\n", ret);
+          stm32_endwait(priv, SDIOWAIT_ERROR);
         }
     }
+
+  leave_critical_section(flags);
 }
 
 /****************************************************************************
@@ -2970,9 +3224,42 @@ static sdio_eventset_t stm32_eventwait(struct sdio_dev_s *dev)
   /* Disable event-related interrupts */
 
 errout_with_waitints:
-  stm32_configwaitints(priv, 0, 0, 0);
+  if ((wkupevent & (SDIOWAIT_TIMEOUT | SDIOWAIT_ERROR)) != 0)
+    {
+      stm32_cancel(dev);
+    }
+  else
+    {
+      stm32_configwaitints(priv, 0, 0, 0);
+    }
 
   leave_critical_section(flags);
+
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+  if (priv->bounce_rx)
+    {
+      /* stm32_endtransfer disabled IDMA before releasing this thread.
+       * Complete a successful bounced receive here rather than copying a
+       * multi-block transfer in interrupt context.
+       */
+
+      if ((wkupevent & SDIOWAIT_TRANSFERDONE) != 0 &&
+          (wkupevent & ~SDIOWAIT_TRANSFERDONE) == 0)
+        {
+          DEBUGASSERT(priv->receivecnt <= SDMMC_IDMA_BUFFER_SIZE);
+
+#  if defined(CONFIG_ARMV7M_DCACHE)
+          up_invalidate_dcache((uintptr_t)priv->sdmmc_idmabuffer,
+                               (uintptr_t)priv->sdmmc_idmabuffer +
+                               priv->receivecnt);
+#  endif
+          memcpy(priv->buffer, priv->sdmmc_idmabuffer, priv->receivecnt);
+        }
+
+      priv->bounce_rx = false;
+    }
+#endif
+
   stm32_dumpsamples(priv);
   return wkupevent;
 }
@@ -3050,6 +3337,82 @@ static int stm32_registercallback(struct sdio_dev_s *dev,
 }
 
 /****************************************************************************
+ * Name: stm32_idma_accessible
+ *
+ * Description:
+ *   Return true only when the complete client buffer is in RAM that the
+ *   selected SDMMC instance can access directly through IDMA.  Keep this as
+ *   a positive allow-list: addresses not explicitly covered must bounce or
+ *   be rejected.
+ ****************************************************************************/
+
+#if defined(CONFIG_STM32_SDMMC_IDMA)
+static bool stm32_idma_accessible(struct stm32_dev_s *priv,
+                                  const uint8_t *buffer, size_t buflen)
+{
+  uintptr_t start = (uintptr_t)buffer;
+  uintptr_t end   = start + buflen;
+
+  if (buflen == 0 || end < start)
+    {
+      return false;
+    }
+
+  /* All STM32H7 SDMMC instances can reach D1 AXI SRAM. */
+
+  if (start >= AXISRAM_START && end <= AXISRAM_END)
+    {
+      return true;
+    }
+
+  /* On the STM32H74x/H75x family, SDMMC2 can also reach the D2 SRAM1/2/3
+   * and D3 SRAM4 regions.  Other families remain conservatively limited to
+   * AXI SRAM until their bus matrix has an explicit allow-list.  Cortex-M4
+   * uses a private 0x100... alias for SRAM123, which must not be exposed to
+   * an IDMA bus master.
+   */
+
+#if defined(CONFIG_STM32_SDMMC2) && defined(HAVE_SDMMC2_D2D3_IDMA)
+  if (priv->base == STM32_SDMMC2_BASE &&
+      ((start >= SRAM123_START && end <= SRAM123_END) ||
+       (start >= SRAM4_START && end <= SRAM4_END)))
+    {
+      return true;
+    }
+#endif
+
+  return false;
+}
+#endif
+
+/****************************************************************************
+ * Name: stm32_idma_bounce_required
+ *
+ * Description:
+ *   Return true when IDMA cannot safely access a client buffer directly.
+ ****************************************************************************/
+
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+static bool stm32_idma_bounce_required(struct stm32_dev_s *priv,
+                                       const uint8_t *buffer, size_t buflen)
+{
+  uintptr_t start = (uintptr_t)buffer;
+
+  if (!stm32_idma_accessible(priv, buffer, buflen))
+    {
+      return true;
+    }
+
+#if defined(CONFIG_ARMV7M_DCACHE)
+  return (start & (ARMV7M_DCACHE_LINESIZE - 1)) != 0 ||
+         (buflen & (ARMV7M_DCACHE_LINESIZE - 1)) != 0;
+#else
+  return (start & 3) != 0;
+#endif
+}
+#endif
+
+/****************************************************************************
  * Name: stm32_dmapreflight
  *
  * Description:
@@ -3065,32 +3428,41 @@ static int stm32_registercallback(struct sdio_dev_s *dev,
  *   OK on success; a negated errno on failure
  ****************************************************************************/
 
-#if defined(CONFIG_STM32H7_SDMMC_IDMA) && defined(CONFIG_ARCH_HAVE_SDIO_PREFLIGHT)
+#if defined(CONFIG_STM32_SDMMC_IDMA)
 static int stm32_dmapreflight(struct sdio_dev_s *dev,
                               const uint8_t *buffer, size_t buflen)
 {
   struct stm32_dev_s *priv = (struct stm32_dev_s *)dev;
-  DEBUGASSERT(priv != NULL && buffer != NULL && buflen > 0);
 
-  /* IDMA must be possible to the buffer */
+  DEBUGASSERT(priv != NULL);
 
-#if defined(CONFIG_STM32H7_SDMMC1)
-  if (priv->base == STM32_SDMMC1_BASE)
+  if (buffer == NULL || buflen == 0 ||
+      buflen > UINTPTR_MAX - (uintptr_t)buffer)
     {
-      /* For SDMMC1, IDMA cannot access SRAM123 or SRAM4. */
+      return -EINVAL;
+    }
 
-      if (((uintptr_t)buffer >= SRAM123_START &&
-          (uintptr_t)buffer + buflen <= SRAM123_END) ||
-          ((uintptr_t)buffer >= SRAM4_START &&
-          (uintptr_t)buffer + buflen <= SRAM4_END))
-        {
-          mcerr("invalid IDMA address "
-                "buffer:0x%08" PRIxPTR " end:0x%08" PRIxPTR "\n",
-                (uintptr_t)buffer, (uintptr_t)(buffer + buflen - 1));
-          return -EFAULT;
-        }
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+  if (buflen > SDMMC_IDMA_BUFFER_SIZE)
+    {
+      return -E2BIG;
+    }
+
+  if (stm32_idma_bounce_required(priv, buffer, buflen))
+    {
+      return OK;
     }
 #endif
+
+  /* IDMA must be able to access the complete buffer directly. */
+
+  if (!stm32_idma_accessible(priv, buffer, buflen))
+    {
+      mcerr("invalid IDMA address "
+            "buffer:0x%08" PRIxPTR " end:0x%08" PRIxPTR "\n",
+            (uintptr_t)buffer, (uintptr_t)(buffer + buflen - 1));
+      return -EFAULT;
+    }
 
 #if defined(CONFIG_ARMV7M_DCACHE) && !defined(CONFIG_ARMV7M_DCACHE_WRITETHROUGH)
   /* buffer alignment is required for DMA transfers with dcache in buffered
@@ -3134,49 +3506,61 @@ static int stm32_dmapreflight(struct sdio_dev_s *dev,
  *
  ****************************************************************************/
 
-#if defined(CONFIG_STM32H7_SDMMC_IDMA)
+#if defined(CONFIG_STM32_SDMMC_IDMA)
 static int stm32_dmarecvsetup(struct sdio_dev_s *dev,
                               uint8_t *buffer, size_t buflen)
 {
   struct stm32_dev_s *priv = (struct stm32_dev_s *)dev;
+  int ret;
 
-  DEBUGASSERT(priv != NULL && buffer != NULL && buflen > 0);
-#if defined(CONFIG_ARCH_HAVE_SDIO_PREFLIGHT)
-  DEBUGASSERT(stm32_dmapreflight(dev, buffer, buflen) == 0);
-#endif
-
-#if defined(CONFIG_ARMV7M_DCACHE)
-  if (((uintptr_t)buffer & (ARMV7M_DCACHE_LINESIZE - 1)) != 0 ||
-       (buflen & (ARMV7M_DCACHE_LINESIZE - 1)) != 0)
+  ret = stm32_dmapreflight(dev, buffer, buflen);
+  if (ret < 0)
     {
-      /* The read buffer is not cache-line aligned. Read to an internal
-       * buffer instead.
+      return ret;
+    }
+
+  /* Stop the previous data path before touching receive buffers. */
+
+  stm32_datadisable(priv);
+
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+  priv->bounce_rx = stm32_idma_bounce_required(priv, buffer, buflen);
+  priv->unaligned_rx = false;
+
+#  if defined(CONFIG_ARMV7M_DCACHE)
+  if (priv->bounce_rx)
+    {
+      up_invalidate_dcache((uintptr_t)priv->sdmmc_idmabuffer,
+                           (uintptr_t)priv->sdmmc_idmabuffer + buflen);
+    }
+  else
+    {
+      up_invalidate_dcache((uintptr_t)buffer, (uintptr_t)buffer + buflen);
+    }
+#  endif
+#else
+#  if defined(CONFIG_ARMV7M_DCACHE)
+  if (((uintptr_t)buffer & (ARMV7M_DCACHE_LINESIZE - 1)) != 0 ||
+      (buflen & (ARMV7M_DCACHE_LINESIZE - 1)) != 0)
+    {
+      /* Preserve the legacy single-block bounce path when the new
+       * multi-block bounce buffer is disabled.
        */
 
-      up_invalidate_dcache((uintptr_t)priv->sdmmc_rxbuffer,
-                           (uintptr_t)priv->sdmmc_rxbuffer +
+      up_invalidate_dcache((uintptr_t)priv->sdmmc_idmabuffer,
+                           (uintptr_t)priv->sdmmc_idmabuffer +
                            priv->blocksize);
-
       priv->unaligned_rx = true;
     }
   else
     {
-      up_invalidate_dcache((uintptr_t)buffer,
-                           (uintptr_t)buffer + buflen);
-
+      up_invalidate_dcache((uintptr_t)buffer, (uintptr_t)buffer + buflen);
       priv->unaligned_rx = false;
     }
-#else
-
-  /* IDMA access must be 32 bit aligned */
-
-  priv->unaligned_rx = ((uintptr_t)buffer & 0x3) != 0;
-
+#  else
+  priv->unaligned_rx = ((uintptr_t)buffer & 3) != 0;
+#  endif
 #endif
-
-  /* Reset the DPSM configuration */
-
-  stm32_datadisable(priv);
 
   /* Initialize register sampling */
 
@@ -3197,9 +3581,17 @@ static int stm32_dmarecvsetup(struct sdio_dev_s *dev,
 
   /* Configure the RX DMA */
 
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+  if (priv->bounce_rx)
+    {
+      sdmmc_putreg32(priv, (uintptr_t)priv->sdmmc_idmabuffer,
+                     STM32_SDMMC_IDMABASE0R_OFFSET);
+    }
+  else
+#endif
   if (priv->unaligned_rx)
     {
-      sdmmc_putreg32(priv, (uintptr_t)priv->sdmmc_rxbuffer,
+      sdmmc_putreg32(priv, (uintptr_t)priv->sdmmc_idmabuffer,
                      STM32_SDMMC_IDMABASE0R_OFFSET);
     }
   else
@@ -3239,18 +3631,24 @@ static int stm32_dmarecvsetup(struct sdio_dev_s *dev,
  *
  ****************************************************************************/
 
-#if defined(CONFIG_STM32H7_SDMMC_IDMA)
+#if defined(CONFIG_STM32_SDMMC_IDMA)
 static int stm32_dmasendsetup(struct sdio_dev_s *dev,
                               const uint8_t *buffer, size_t buflen)
 {
   struct stm32_dev_s *priv = (struct stm32_dev_s *)dev;
+  const uint8_t *dma_buffer = buffer;
+  int ret;
 
-  DEBUGASSERT(priv != NULL && buffer != NULL && buflen > 0);
-#if defined(CONFIG_ARCH_HAVE_SDIO_PREFLIGHT)
-  DEBUGASSERT(stm32_dmapreflight(dev, buffer, buflen) == 0);
-#endif
+  ret = stm32_dmapreflight(dev, buffer, buflen);
+  if (ret < 0)
+    {
+      return ret;
+    }
 
   priv->unaligned_rx = false;
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+  priv->bounce_rx = false;
+#endif
 
   /* Reset the DPSM configuration */
 
@@ -3261,20 +3659,29 @@ static int stm32_dmasendsetup(struct sdio_dev_s *dev,
   stm32_sampleinit();
   stm32_sample(priv, SAMPLENDX_BEFORE_SETUP);
 
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+  if (stm32_idma_bounce_required(priv, buffer, buflen))
+    {
+      memcpy(priv->sdmmc_idmabuffer, buffer, buflen);
+      dma_buffer = priv->sdmmc_idmabuffer;
+    }
+#endif
+
   /* Flush cache to physical memory when not in DTCM memory */
 
 #if defined(CONFIG_ARMV7M_DCACHE) && \
       !defined(CONFIG_ARMV7M_DCACHE_WRITETHROUGH)
-  if ((uintptr_t)buffer < DTCM_START ||
-      (uintptr_t)buffer + buflen > DTCM_END)
+  if ((uintptr_t)dma_buffer < DTCM_START ||
+      (uintptr_t)dma_buffer + buflen > DTCM_END)
     {
-      up_clean_dcache((uintptr_t)buffer, (uintptr_t)buffer + buflen);
+      up_clean_dcache((uintptr_t)dma_buffer,
+                      (uintptr_t)dma_buffer + buflen);
     }
 #endif
 
   /* Save the source buffer information for use by the interrupt handler */
 
-  priv->buffer     = (uint32_t *)buffer;
+  priv->buffer     = (uint32_t *)dma_buffer;
   priv->remaining  = buflen;
   priv->receivecnt = 0;
 
@@ -3423,18 +3830,24 @@ struct sdio_dev_s *sdio_initialize(int slotno)
 {
   struct stm32_dev_s *priv = NULL;
 
-#if defined(CONFIG_STM32H7_SDMMC1)
+#if defined(CONFIG_STM32_SDMMC1)
   if (slotno == 0)
     {
       /* Select SDMMC 1 */
 
       priv = &g_sdmmcdev1;
 
-#if defined(CONFIG_SDMMC1_WIDTH_D1_ONLY)
+#  if defined(CONFIG_SDMMC1_WIDTH_D1_ONLY)
       priv->onebit = true;
-#else
+#  else
       priv->onebit = false;
-#endif
+#  endif
+
+#  if defined(CONFIG_SDMMC1_SD_HS_MODE)
+      priv->highspeed = true;
+#  else
+      priv->highspeed = false;
+#  endif
 
       /* Configure GPIOs for 4-bit, wide-bus operation (the chip is capable
        * of 8-bit wide bus operation but D4-D7 are not configured).
@@ -3443,20 +3856,20 @@ struct sdio_dev_s *sdio_initialize(int slotno)
        * utility in the scope of the board support package.
        */
 
-#ifndef CONFIG_SDIO_MUXBUS
+#  ifndef CONFIG_SDIO_MUXBUS
       stm32_configgpio(SDMMC1_SDIO_PULL(GPIO_SDMMC1_D0));
-#  ifndef CONFIG_SDMMC1_WIDTH_D1_ONLY
+#    ifndef CONFIG_SDMMC1_WIDTH_D1_ONLY
       stm32_configgpio(SDMMC1_SDIO_PULL(GPIO_SDMMC1_D1));
       stm32_configgpio(SDMMC1_SDIO_PULL(GPIO_SDMMC1_D2));
       stm32_configgpio(SDMMC1_SDIO_PULL(GPIO_SDMMC1_D3));
-#  endif
+#    endif
       stm32_configgpio(GPIO_SDMMC1_CK);
       stm32_configgpio(SDMMC1_SDIO_PULL(GPIO_SDMMC1_CMD));
-#endif
+#  endif
     }
   else
 #endif
-#if defined(CONFIG_STM32H7_SDMMC2)
+#if defined(CONFIG_STM32_SDMMC2)
   if (slotno == SDMMC2_SLOT)
     {
       /* Select SDMMC 2 */
@@ -3467,6 +3880,12 @@ struct sdio_dev_s *sdio_initialize(int slotno)
       priv->onebit = true;
 #  else
       priv->onebit = false;
+#  endif
+
+#  if defined(CONFIG_SDMMC2_SD_HS_MODE)
+      priv->highspeed = true;
+#  else
+      priv->highspeed = false;
 #  endif
 
       /* Configure GPIOs for 4-bit, wide-bus operation (the chip is capable
@@ -3493,6 +3912,15 @@ struct sdio_dev_s *sdio_initialize(int slotno)
       mcerr("ERROR: Unsupported SDMMC slot: %d\n", slotno);
       return NULL;
     }
+
+#if defined(CONFIG_STM32_SDMMC_IDMA_BOUNCE_BUFFER)
+  if (stm32_idma_bounce_required(priv, priv->sdmmc_idmabuffer,
+                                 SDMMC_IDMA_BUFFER_SIZE))
+    {
+      mcerr("ERROR: SDMMC IDMA bounce buffer is not DMA accessible\n");
+      return NULL;
+    }
+#endif
 
   /* Reset the card and assure that it is in the initial, unconfigured
    * state.
@@ -3629,4 +4057,4 @@ void sdio_set_sdio_card_isr(struct sdio_dev_s *dev,
 }
 #endif
 
-#endif /* CONFIG_STM32H7_SDMMC1 || CONFIG_STM32H7_SDMMC2 */
+#endif /* CONFIG_STM32_SDMMC1 || CONFIG_STM32_SDMMC2 */

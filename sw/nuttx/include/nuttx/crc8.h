@@ -43,11 +43,8 @@
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -107,6 +104,30 @@ uint8_t crc8ccitt(FAR const uint8_t *src, size_t len);
 uint8_t crc8ccittpart(FAR const uint8_t *src, size_t len, uint8_t crc8val);
 
 /****************************************************************************
+ * Name: crc8smbuspart
+ *
+ * Description:
+ *   Continue an SMBus packet error code (PEC) calculation with polynomial
+ *   0x07, no reflection and no final XOR.  Pass zero for the first buffer
+ *   and the previous result for subsequent buffers.  An empty buffer returns
+ *   crc8val unchanged.
+ *
+ ****************************************************************************/
+
+uint8_t crc8smbuspart(FAR const uint8_t *src, size_t len, uint8_t crc8val);
+
+/****************************************************************************
+ * Name: crc8smbus
+ *
+ * Description:
+ *   Calculate an SMBus PEC using polynomial 0x07, initial value zero,
+ *   no reflection and no final XOR.  An empty buffer returns zero.
+ *
+ ****************************************************************************/
+
+uint8_t crc8smbus(FAR const uint8_t *src, size_t len);
+
+/****************************************************************************
  * Name: crc8rohcpart
  ****************************************************************************/
 
@@ -124,7 +145,50 @@ uint8_t crc8rohc(FAR const uint8_t *src, size_t len);
 
 uint8_t crc8rohcincr(uint8_t data_byte, uint8_t crc8val);
 
-#undef EXTERN
+/****************************************************************************
+ * Name: crc8h1d_part
+ *
+ * Description:
+ *   Continue CRC calculation on a part of the buffer
+ *   using the 0x1D polynomial.
+ *
+ ****************************************************************************/
+
+uint8_t crc8h1d_part(FAR const uint8_t *src, size_t len, uint8_t crc8val);
+
+/****************************************************************************
+ * Name: crc8h1d
+ *
+ * Description:
+ *   Return a 8-bit CRC of the contents of the 'src' buffer, length 'len'
+ *   using the 0x1D polynomial.
+ *
+ ****************************************************************************/
+
+uint8_t crc8h1d(FAR const uint8_t *src, size_t len);
+
+/****************************************************************************
+ * Name: crc8h2f_part
+ *
+ * Description:
+ *   Continue CRC calculation on a part of the buffer
+ *   using the 0x2F polynomial.
+ *
+ ****************************************************************************/
+
+uint8_t crc8h2f_part(FAR const uint8_t *src, size_t len, uint8_t crc8val);
+
+/****************************************************************************
+ * Name: crc8h2f
+ *
+ * Description:
+ *   Return a 8-bit CRC of the contents of the 'src' buffer, length 'len'
+ *   using the 0x2F polynomial.
+ *
+ ****************************************************************************/
+
+uint8_t crc8h2f(FAR const uint8_t *src, size_t len);
+
 #ifdef __cplusplus
 }
 #endif

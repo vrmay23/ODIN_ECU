@@ -27,10 +27,12 @@
 #include <nuttx/config.h>
 
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
+#include <math.h>
 #include <sched.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -98,9 +100,12 @@ int nxplayer_getmp3subformat(int fd);
 #ifdef CONFIG_AUDIO_FORMAT_SBC
 int nxplayer_getsbcsubformat(int fd);
 #endif
-/****************************************************************************
- * Private Data
- ****************************************************************************/
+
+static int nxplayer_playfile_impl(FAR struct nxplayer_s *pplayer,
+                                  FAR const char *pfilename, int filefmt,
+                                  int subfmt, uint8_t nchannels,
+                                  uint8_t bpsamp, uint32_t samprate,
+                                  uint32_t chmap, bool file_playback);
 
 #ifdef CONFIG_NXPLAYER_FMT_FROM_EXT
 static const struct nxplayer_ext_fmt_s g_known_ext[] =
@@ -134,6 +139,7 @@ static const struct nxplayer_ext_fmt_s g_known_ext[] =
 
 static const int g_known_ext_count = sizeof(g_known_ext) /
                     sizeof(struct nxplayer_ext_fmt_s);
+#endif /* CONFIG_NXPLAYER_FMT_FROM_EXT */
 
 static const struct nxplayer_dec_ops_s g_dec_ops[] =
 {
@@ -153,8 +159,6 @@ static const struct nxplayer_dec_ops_s g_dec_ops[] =
     nxplayer_fill_common
   }
 };
-
-#endif /* CONFIG_NXPLAYER_FMT_FROM_EXT */
 
 /****************************************************************************
  * Private Functions
@@ -216,10 +220,12 @@ static int _open_with_http(const char *fullurl)
   setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(struct timeval));
 
   struct sockaddr_in server;
+
   server.sin_family = AF_INET;
   server.sin_port   = htons(port);
 
   FAR struct hostent *he;
+
   he = gethostbyname(hostname);
 
   memcpy(&server.sin_addr.s_addr,
@@ -324,6 +330,7 @@ static int nxplayer_opendevice(FAR struct nxplayer_s *pplayer, int format,
       if (pplayer->dev_fd == -1)
         {
           int errcode = errno;
+
           DEBUGASSERT(errcode > 0);
 
           auderr("ERROR: Failed to open %s: %d\n",
@@ -366,6 +373,7 @@ static int nxplayer_opendevice(FAR struct nxplayer_s *pplayer, int format,
       if (dirp == NULL)
         {
           int errcode = errno;
+
           DEBUGASSERT(errcode > 0);
 
           auderr("ERROR: Failed to open /dev/audio: %d\n", -errcode);
@@ -652,6 +660,49 @@ static int nxplayer_mediasearch(FAR struct nxplayer_s *pplayer,
 #endif
 
 /****************************************************************************
+ * Name: nxplayer_filltone
+ *
+ *  Fill the generated tone data into the specified
+ *  buffer.
+ *
+ ****************************************************************************/
+
+static int nxplayer_filltone(FAR struct nxplayer_tone_s *tone,
+                             FAR struct ap_buffer_s *apb)
+{
+  FAR uint16_t *samples;
+  float value;
+  size_t i;
+
+  apb->nbytes = 0;
+  apb->curbyte = 0;
+  samples = (FAR uint16_t *)apb->samp;
+
+  if (tone->cur_samps >= tone->total_samps)
+    {
+      return -ENODATA;
+    }
+
+  for (i = 0; i < apb->nmaxbytes / 4; i++)
+    {
+      value = sinf(2 * M_PI * tone->pitch_freq *
+                   tone->cur_samps / tone->sample_rate);
+      samples[i * 2 + 1] = samples[i * 2] = (uint16_t)(value * 10000);
+
+      tone->cur_samps++;
+      apb->nbytes += 4;
+
+      if (tone->cur_samps >= tone->total_samps)
+        {
+          apb->flags |= AUDIO_APB_FINAL;
+          break;
+        }
+    }
+
+  return 0;
+}
+
+/****************************************************************************
  * Name: nxplayer_readbuffer
  *
  *  Read the next block of data from the media file into the specified
@@ -678,7 +729,7 @@ static int nxplayer_readbuffer(FAR struct nxplayer_s *pplayer,
       return -ENODATA;
     }
 
-  ret = pplayer->ops->fill_data(pplayer->fd, apb);
+  ret = pplayer->ops->fill_data(pplayer, pplayer->fd, apb);
   if (ret < 0)
     {
       /* End of file or read error.. We are finished with this file in any
@@ -735,6 +786,7 @@ static int nxplayer_enqueuebuffer(FAR struct nxplayer_s *pplayer,
   if (ret < 0)
     {
       int errcode = errno;
+
       DEBUGASSERT(errcode > 0);
 
       auderr("ERROR: AUDIOIOC_ENQUEUEBUFFER ioctl failed: %d\n", errcode);
@@ -795,6 +847,7 @@ static FAR void *nxplayer_playthread(pthread_addr_t pvarg)
   bool                    running = true;
   bool                    streaming = true;
   bool                    failed = false;
+  int                     wav_error;
   struct ap_buffer_info_s buf_info;
   unsigned int            prio;
 #ifdef CONFIG_DEBUG_FEATURES
@@ -853,7 +906,19 @@ static FAR void *nxplayer_playthread(pthread_addr_t pvarg)
     {
       /* Read the next buffer of data */
 
-      ret = nxplayer_readbuffer(pplayer, buffers[x]);
+      if (pplayer->tone.sample_rate)
+        {
+          /* Fill the generated tone data into apb  */
+
+          ret = nxplayer_filltone(&pplayer->tone, buffers[x]);
+        }
+      else
+        {
+          /* Fill the audio data of the file into apb */
+
+          ret = nxplayer_readbuffer(pplayer, buffers[x]);
+        }
+
       if (ret != OK)
         {
           /* nxplayer_readbuffer will return an error if there is no further
@@ -906,9 +971,9 @@ static FAR void *nxplayer_playthread(pthread_addr_t pvarg)
                * been returned.
                */
 
-               streaming = false;
-               failed = true;
-               break;
+              streaming = false;
+              failed = true;
+              break;
             }
 #ifdef CONFIG_DEBUG_FEATURES
           else
@@ -1031,7 +1096,19 @@ static FAR void *nxplayer_playthread(pthread_addr_t pvarg)
               {
                 /* Read the next buffer of data */
 
-                ret = nxplayer_readbuffer(pplayer, msg.u.ptr);
+                if (pplayer->tone.sample_rate)
+                  {
+                    /* Fill the generated tone data into apb  */
+
+                    ret = nxplayer_filltone(&pplayer->tone, msg.u.ptr);
+                  }
+                else
+                  {
+                    /* Fill the audio data of the file into apb */
+
+                    ret = nxplayer_readbuffer(pplayer, msg.u.ptr);
+                  }
+
                 if (ret != OK)
                   {
                     /* Out of data.  Stay in the loop until the device sends
@@ -1162,6 +1239,8 @@ err_out:
 
   pthread_mutex_lock(&pplayer->mutex);
 
+  wav_error = pplayer->wav_error;
+
   /* Close the files */
 
   if (0 < pplayer->fd)
@@ -1172,12 +1251,30 @@ err_out:
 
   close(pplayer->dev_fd);                 /* Close the device */
   pplayer->dev_fd = -1;                   /* Mark device as closed */
-  mq_close(pplayer->mq);                  /* Close the message queue */
+  DEBUGVERIFY(mq_close(pplayer->mq));     /* Close the message queue */
   mq_unlink(pplayer->mqname);             /* Unlink the message queue */
   pplayer->ops   = NULL;                  /* Clear offload parser */
+
+  /* Clear the tone and WAV fields */
+
+  memset(&pplayer->tone, 0, sizeof(pplayer->tone));
+  pplayer->wav_playback = false;
+  pplayer->wav_data_remaining = 0;
+  pplayer->wav_file_remaining = 0;
+  pplayer->wav_header_size = 0;
+  pplayer->wav_block_align = 0;
+  pplayer->wav_error = 0;
+  pplayer->wav_passthrough = false;
+  pplayer->wav_fallback_ready = false;
+
   pplayer->state = NXPLAYER_STATE_IDLE;   /* Go to IDLE */
 
   pthread_mutex_unlock(&pplayer->mutex);
+
+  if (wav_error < 0)
+    {
+      printf("ERROR: WAV playback read failed: %d\n", -wav_error);
+    }
 
   /* The playthread is done with the context.  Release it, which may
    * actually cause the context to be freed if the creator has already
@@ -1232,6 +1329,7 @@ int nxplayer_setvolume(FAR struct nxplayer_s *pplayer, uint16_t volume)
       if (ret < 0)
         {
           int errcode = errno;
+
           DEBUGASSERT(errcode > 0);
 
           auderr("ERROR: AUDIOIOC_CONFIGURE ioctl failed: %d\n", errcode);
@@ -1509,8 +1607,7 @@ int nxplayer_fforward(FAR struct nxplayer_s *pplayer, uint8_t subsample)
   struct audio_caps_desc_s cap_desc;
   int ret;
 
-  DEBUGASSERT(pplayer && subsample >= AUDIO_SUBSAMPLE_NONE &&
-              subsample <= AUDIO_SUBSAMPLE_MAX);
+  DEBUGASSERT(pplayer && subsample <= AUDIO_SUBSAMPLE_MAX);
 
   /* Send a CONFIGURE ioctl to the device to set the forward rate */
 
@@ -1528,6 +1625,7 @@ int nxplayer_fforward(FAR struct nxplayer_s *pplayer, uint8_t subsample)
   if (ret < 0)
     {
       int errcode = errno;
+
       DEBUGASSERT(errcode > 0);
 
       auderr("ERROR: ioctl AUDIOIOC_CONFIGURE failed: %d\n", errcode);
@@ -1586,6 +1684,7 @@ int nxplayer_rewind(FAR struct nxplayer_s *pplayer, uint8_t subsample)
   if (ret < 0)
     {
       int errcode = errno;
+
       DEBUGASSERT(errcode > 0);
 
       auderr("ERROR: ioctl AUDIOIOC_CONFIGURE failed: %d\n", errcode);
@@ -1756,8 +1855,9 @@ int nxplayer_stop(FAR struct nxplayer_s *pplayer)
  *
  * Input:
  *   pplayer    Pointer to the initialized MPlayer context
- *   pfilename  Pointer to the filename to play
  *   filefmt    Format of the file or AUD_FMT_UNDEF if unknown / to be
+ *              determined by nxplayer_playfile()
+ *   subfmt     Sub-Format of the file or AUD_FMT_UNDEF if unknown / to be
  *              determined by nxplayer_playfile()
  *   nchannels  channels num (raw data playback needed)
  *   bpsamp     bits pre sample (raw data playback needed)
@@ -1775,24 +1875,343 @@ int nxplayer_stop(FAR struct nxplayer_s *pplayer)
  ****************************************************************************/
 
 static int nxplayer_playinternal(FAR struct nxplayer_s *pplayer,
-                                 FAR const char *pfilename, int filefmt,
-                                 int subfmt, uint8_t nchannels,
-                                 uint8_t bpsamp, uint32_t samprate,
-                                 uint8_t chmap)
+                                 int filefmt, int subfmt,
+                                 uint8_t nchannels, uint8_t bpsamp,
+                                 uint32_t samprate, uint32_t chmap)
 {
   struct mq_attr      attr;
   struct sched_param  sparam;
   pthread_attr_t      tattr;
-  struct audio_caps_desc_s cap_desc;
+  struct audio_caps_desc_s cap_desc =
+    {
+      0
+    };
+
   struct ap_buffer_info_s  buf_info;
   struct audio_caps_s      caps;
   int                      min_channels;
-#ifdef CONFIG_NXPLAYER_INCLUDE_MEDIADIR
-  char                path[PATH_MAX];
+#if defined(CONFIG_AUDIO_FORMAT_PCM) && \
+    defined(CONFIG_NXPLAYER_FMT_FROM_EXT)
+  int                      index;
 #endif
-  int                 tmpsubfmt = AUDIO_FMT_UNDEF;
+  bool                     reserved = false;
+#if defined(CONFIG_AUDIO_FORMAT_PCM) && \
+    defined(CONFIG_NXPLAYER_FMT_FROM_EXT)
+  bool                     supported;
+#endif
   int                 ret;
-  int                 c;
+
+  /* Try to open the device */
+
+#if defined(CONFIG_AUDIO_FORMAT_PCM) && \
+    defined(CONFIG_NXPLAYER_FMT_FROM_EXT)
+  pplayer->wav_passthrough = pplayer->wav_playback;
+  ret = nxplayer_opendevice(pplayer, filefmt, subfmt);
+  if (ret < 0 && pplayer->wav_playback)
+    {
+      ret = nxplayer_opendevice(pplayer, filefmt, AUDIO_FMT_UNDEF);
+    }
+#else
+  ret = nxplayer_opendevice(pplayer, filefmt, subfmt);
+#endif
+  if (ret < 0)
+    {
+      /* Error opening the device */
+
+      auderr("ERROR: nxplayer_opendevice failed: %d\n", ret);
+      return ret;
+    }
+
+  /* Try to reserve the device */
+
+#ifdef CONFIG_AUDIO_MULTI_SESSION
+  ret = ioctl(pplayer->dev_fd, AUDIOIOC_RESERVE,
+              (unsigned long)&pplayer->session);
+#else
+  ret = ioctl(pplayer->dev_fd, AUDIOIOC_RESERVE, 0);
+#endif
+  if (ret < 0)
+    {
+      /* Device is busy or error */
+
+      auderr("ERROR: Failed to reserve device: %d\n", ret);
+      ret = -errno;
+      goto err_out;
+    }
+
+  reserved = true;
+
+  caps.ac_len = sizeof(caps);
+  caps.ac_type = AUDIO_TYPE_OUTPUT;
+  caps.ac_subtype = AUDIO_TYPE_QUERY;
+
+  if (ioctl(pplayer->dev_fd, AUDIOIOC_GETCAPS,
+      (unsigned long)&caps) == caps.ac_len)
+    {
+      min_channels = caps.ac_channels >> 4;
+
+      if (min_channels != 0 && nchannels < min_channels)
+        {
+          ret = -EINVAL;
+          goto err_out;
+        }
+
+#if defined(CONFIG_AUDIO_FORMAT_PCM) && \
+    defined(CONFIG_NXPLAYER_FMT_FROM_EXT)
+      if (pplayer->wav_playback)
+        {
+          caps.ac_len = sizeof(caps);
+          caps.ac_type = AUDIO_TYPE_QUERY;
+          caps.ac_subtype = filefmt;
+          caps.ac_format.b[0] = 0;
+          supported = false;
+          if (ioctl(pplayer->dev_fd, AUDIOIOC_GETCAPS,
+                    (unsigned long)&caps) == caps.ac_len)
+            {
+              for (index = 0; index < sizeof(caps.ac_controls.b); index++)
+                {
+                  if (caps.ac_controls.b[index] == subfmt)
+                    {
+                      supported = true;
+                      break;
+                    }
+
+                  if (caps.ac_controls.b[index] == AUDIO_SUBFMT_END)
+                    {
+                      break;
+                    }
+                }
+            }
+
+          pplayer->wav_passthrough = !supported;
+        }
+#endif
+    }
+
+#if defined(CONFIG_AUDIO_FORMAT_PCM) && \
+    defined(CONFIG_NXPLAYER_FMT_FROM_EXT)
+  else if (pplayer->wav_playback)
+    {
+      pplayer->wav_passthrough = true;
+    }
+#endif
+
+  if (pplayer->wav_passthrough)
+    {
+      if (lseek(pplayer->fd, 0, SEEK_SET) != 0)
+        {
+          ret = errno > 0 ? -errno : -EIO;
+          auderr("ERROR: Failed to rewind WAV file: %d\n", ret);
+          goto err_out;
+        }
+    }
+
+  if (nchannels && samprate && bpsamp)
+    {
+#ifdef CONFIG_AUDIO_MULTI_SESSION
+      cap_desc.session = pplayer->session;
+#endif
+      cap_desc.caps.ac_len            = sizeof(struct audio_caps_s);
+      cap_desc.caps.ac_type           = AUDIO_TYPE_OUTPUT;
+      cap_desc.caps.ac_channels       = nchannels;
+      cap_desc.caps.ac_chmap          = chmap;
+      cap_desc.caps.ac_controls.hw[0] = samprate;
+      cap_desc.caps.ac_controls.b[3]  = samprate >> 16;
+      cap_desc.caps.ac_controls.b[2]  = bpsamp;
+#if defined(CONFIG_AUDIO_FORMAT_PCM) && \
+    defined(CONFIG_NXPLAYER_FMT_FROM_EXT)
+      if (pplayer->wav_playback && !pplayer->wav_passthrough)
+        {
+          cap_desc.caps.ac_format.b[0] = subfmt;
+        }
+
+#endif
+      cap_desc.caps.ac_subtype        = filefmt;
+
+      ret = ioctl(pplayer->dev_fd, AUDIOIOC_CONFIGURE,
+                  (unsigned long)&cap_desc);
+#if defined(CONFIG_AUDIO_FORMAT_PCM) && \
+    defined(CONFIG_NXPLAYER_FMT_FROM_EXT)
+      if (pplayer->wav_playback && ret < 0)
+        {
+          ret = -errno;
+          auderr("ERROR: Failed to configure WAV audio format: %d\n", ret);
+          goto err_out;
+        }
+#endif
+    }
+
+  /* Query the audio device for its preferred buffer count */
+
+  if (ioctl(pplayer->dev_fd, AUDIOIOC_GETBUFFERINFO,
+            (unsigned long)&buf_info) != OK)
+    {
+      /* Driver doesn't report its buffer size.  Use our default. */
+
+      buf_info.nbuffers = CONFIG_AUDIO_NUM_BUFFERS;
+    }
+
+  /* Create a message queue for the playthread */
+
+  attr.mq_maxmsg  = buf_info.nbuffers + 8;
+  attr.mq_msgsize = sizeof(struct audio_msg_s);
+  attr.mq_curmsgs = 0;
+  attr.mq_flags   = 0;
+
+  snprintf(pplayer->mqname, sizeof(pplayer->mqname), "/tmp/%0lx",
+           (unsigned long)((uintptr_t)pplayer));
+
+  pplayer->mq = mq_open(pplayer->mqname, O_RDWR | O_CREAT, 0644, &attr);
+  if (pplayer->mq == (mqd_t) -1)
+    {
+      /* Unable to open message queue! */
+
+      ret = -errno;
+      auderr("ERROR: mq_open failed: %d\n", ret);
+      goto err_out;
+    }
+
+  /* Register our message queue with the audio device */
+
+  ioctl(pplayer->dev_fd, AUDIOIOC_REGISTERMQ, (unsigned long)pplayer->mq);
+
+  /* Check if there was a previous thread and join it if there was
+   * to perform clean-up.
+   */
+
+  nxplayer_jointhread(pplayer);
+
+  /* Start the playfile thread to stream the media file to the
+   * audio device.
+   */
+
+  ret = pthread_attr_init(&tattr);
+  if (ret != OK)
+    {
+      auderr("ERROR: Failed to init playthread: %d\n", ret);
+      goto err_out;
+    }
+
+  sparam.sched_priority = sched_get_priority_max(SCHED_FIFO) - 9;
+  pthread_attr_setschedparam(&tattr, &sparam);
+  pthread_attr_setstacksize(&tattr,
+                            CONFIG_NXPLAYER_PLAYTHREAD_STACKSIZE);
+
+  /* Add a reference count to the player for the thread and start the
+   * thread.  We increment for the thread to avoid thread start-up
+   * race conditions.
+   */
+
+  nxplayer_reference(pplayer);
+  ret = pthread_create(&pplayer->play_id, &tattr, nxplayer_playthread,
+                       (pthread_addr_t) pplayer);
+  pthread_attr_destroy(&tattr);
+  if (ret != OK)
+    {
+      auderr("ERROR: Failed to create playthread: %d\n", ret);
+      goto err_out;
+    }
+
+  /* Name the thread */
+
+  pthread_setname_np(pplayer->play_id, "playthread");
+  return OK;
+
+err_out:
+  if (reserved)
+    {
+#ifdef CONFIG_AUDIO_MULTI_SESSION
+      ioctl(pplayer->dev_fd, AUDIOIOC_RELEASE,
+            (unsigned long)pplayer->session);
+#else
+      ioctl(pplayer->dev_fd, AUDIOIOC_RELEASE, 0);
+#endif
+    }
+
+  close(pplayer->dev_fd);
+  pplayer->dev_fd = -1;
+
+  return ret;
+}
+
+/****************************************************************************
+ * Name: nxplayer_playfile
+ *
+ *   nxplayer_playfile() tries to play the specified file using the Audio
+ *   system.  If a preferred device is specified, it will try to use that
+ *   device otherwise it will perform a search of the Audio device files
+ *   to find a suitable device.
+ *
+ * Input:
+ *   pplayer    Pointer to the initialized MPlayer context
+ *   pfilename  Pointer to the filename to play
+ *   filefmt    Format of the file or AUD_FMT_UNDEF if unknown / to be
+ *              determined by nxplayer_playfile()
+ *   subfmt     Sub-Format of audio in filename if known, AUDIO_FMT_UNDEF
+ *              to let nxplayer_playfile() determine automatically
+ *
+ * Returns:
+ *   OK         File is being played
+ *   -EBUSY     The media device is busy
+ *   -ENOSYS    The media file is an unsupported type
+ *   -ENODEV    No audio device suitable to play the media type
+ *   -ENOENT    The media file was not found
+ *
+ ****************************************************************************/
+
+int nxplayer_playfile(FAR struct nxplayer_s *pplayer,
+                      FAR const char *pfilename, int filefmt, int subfmt)
+{
+  return nxplayer_playfile_impl(pplayer, pfilename, filefmt, subfmt,
+                                0, 0, 0, 0, true);
+}
+
+/****************************************************************************
+ * Name: nxplayer_playfile_impl
+ *
+ *   Open and configure a file or raw PCM stream for playback.
+ *
+ * Input:
+ *   pplayer    Pointer to the initialized MPlayer context
+ *   pfilename  Pointer to the filename to play
+ *   filefmt   - Format of audio in filename if known, AUDIO_FMT_UNDEF
+ *               to determine automatically.
+ *   subfmt    - Sub-Format of audio in filename if known, AUDIO_FMT_UNDEF
+ *               to determine automatically.
+ *   nchannels  channel num
+ *   bpsampe    bit width
+ *   samprate   sample rate
+ *   chmap      channel map
+ *
+ * Returns:
+ *   OK         File is being played
+ *   -EBUSY     The media device is busy
+ *   -ENOSYS    The media file is an unsupported type
+ *   -ENODEV    No audio device suitable to play the media type
+ *   -ENOENT    The media file was not found
+ *
+ ****************************************************************************/
+
+static int nxplayer_playfile_impl(FAR struct nxplayer_s *pplayer,
+                                  FAR const char *pfilename,
+                                  int filefmt, int subfmt,
+                                  uint8_t nchannels, uint8_t bpsamp,
+                                  uint32_t samprate, uint32_t chmap,
+                                  bool file_playback)
+{
+#ifdef CONFIG_NXPLAYER_INCLUDE_MEDIADIR
+  char path[PATH_MAX];
+#endif
+  int  tmpsubfmt = AUDIO_FMT_UNDEF;
+  int  ret;
+  int  c;
+#if defined(CONFIG_AUDIO_FORMAT_PCM) && \
+    defined(CONFIG_NXPLAYER_FMT_FROM_EXT)
+  uint32_t original_samprate;
+  uint8_t  original_nchannels;
+  uint8_t  original_bpsamp;
+  int      original_subfmt;
+#endif
 
   DEBUGASSERT(pplayer != NULL);
   DEBUGASSERT(pfilename != NULL);
@@ -1801,6 +2220,15 @@ static int nxplayer_playinternal(FAR struct nxplayer_s *pplayer,
     {
       return -EBUSY;
     }
+
+  pplayer->wav_playback = false;
+  pplayer->wav_data_remaining = 0;
+  pplayer->wav_file_remaining = 0;
+  pplayer->wav_header_size = 0;
+  pplayer->wav_block_align = 0;
+  pplayer->wav_error = 0;
+  pplayer->wav_passthrough = false;
+  pplayer->wav_fallback_ready = false;
 
   audinfo("==============================\n");
   audinfo("Playing file %s\n", pfilename);
@@ -1869,7 +2297,7 @@ static int nxplayer_playinternal(FAR struct nxplayer_s *pplayer,
 
       auderr("ERROR: Unsupported format: %d\n", filefmt);
       ret = -ENOSYS;
-      goto err_out_nodev;
+      goto err_out;
     }
 
   /* Test if we have a sub format assignment from above */
@@ -1879,229 +2307,92 @@ static int nxplayer_playinternal(FAR struct nxplayer_s *pplayer,
       subfmt = tmpsubfmt;
     }
 
-  /* Try to open the device */
+  pplayer->ops = NULL;
 
-  ret = nxplayer_opendevice(pplayer, filefmt, subfmt);
-  if (ret < 0)
+#if defined(CONFIG_NXPLAYER_FMT_FROM_EXT) && \
+    defined(CONFIG_AUDIO_FORMAT_PCM)
+  if (file_playback && filefmt == AUDIO_FMT_PCM &&
+      nxplayer_is_wav_file(pfilename))
     {
-      /* Error opening the device */
-
-      auderr("ERROR: nxplayer_opendevice failed: %d\n", ret);
-      goto err_out_nodev;
+      pplayer->ops = &g_wav_dec_ops;
     }
-
-  for (c = 0; c < nitems(g_dec_ops); c++)
+  else
+#endif
     {
-      if (g_dec_ops[c].format == filefmt)
+      for (c = 0; c < nitems(g_dec_ops); c++)
         {
-          pplayer->ops = &g_dec_ops[c];
-          break;
+          if (g_dec_ops[c].format == filefmt)
+            {
+              pplayer->ops = &g_dec_ops[c];
+              break;
+            }
         }
     }
 
   if (!pplayer->ops)
     {
+      ret = -ENOSYS;
       goto err_out;
     }
 
   if (pplayer->ops->pre_parse)
     {
-      ret = pplayer->ops->pre_parse(pplayer->fd, &samprate,
-                                    &nchannels, &bpsamp);
-    }
-
-  /* Try to reserve the device */
-
-#ifdef CONFIG_AUDIO_MULTI_SESSION
-  ret = ioctl(pplayer->dev_fd, AUDIOIOC_RESERVE,
-              (unsigned long)&pplayer->session);
-#else
-  ret = ioctl(pplayer->dev_fd, AUDIOIOC_RESERVE, 0);
+#if defined(CONFIG_AUDIO_FORMAT_PCM) && \
+    defined(CONFIG_NXPLAYER_FMT_FROM_EXT)
+      original_samprate = samprate;
+      original_nchannels = nchannels;
+      original_bpsamp = bpsamp;
+      original_subfmt = subfmt;
 #endif
-  if (ret < 0)
-    {
-      /* Device is busy or error */
 
-      auderr("ERROR: Failed to reserve device: %d\n", ret);
-      ret = -errno;
-      goto err_out;
-    }
-
-  caps.ac_len = sizeof(caps);
-  caps.ac_type = AUDIO_TYPE_OUTPUT;
-  caps.ac_subtype = AUDIO_TYPE_QUERY;
-
-  if (ioctl(pplayer->dev_fd, AUDIOIOC_GETCAPS,
-      (unsigned long)&caps) == caps.ac_len)
-    {
-      min_channels = caps.ac_channels >> 4;
-
-      if (min_channels != 0 && nchannels < min_channels)
+      ret = pplayer->ops->pre_parse(pplayer, pplayer->fd, &samprate,
+                                    &nchannels, &bpsamp, &subfmt);
+      if (ret < 0)
         {
-          ret = -EINVAL;
-          goto err_out;
+#if defined(CONFIG_AUDIO_FORMAT_PCM) && \
+    defined(CONFIG_NXPLAYER_FMT_FROM_EXT)
+          if (pplayer->ops == &g_wav_dec_ops &&
+              pplayer->wav_fallback_ready)
+            {
+              pplayer->ops = NULL;
+              for (c = 0; c < nitems(g_dec_ops); c++)
+                {
+                  if (g_dec_ops[c].format == AUDIO_FMT_PCM)
+                    {
+                      pplayer->ops = &g_dec_ops[c];
+                      break;
+                    }
+                }
+
+              if (!pplayer->ops)
+                {
+                  goto err_out;
+                }
+
+              samprate = original_samprate;
+              nchannels = original_nchannels;
+              bpsamp = original_bpsamp;
+              subfmt = original_subfmt;
+              pplayer->wav_playback = false;
+              pplayer->wav_data_remaining = 0;
+              pplayer->wav_file_remaining = 0;
+              pplayer->wav_header_size = 0;
+              pplayer->wav_block_align = 0;
+              pplayer->wav_error = 0;
+              pplayer->wav_passthrough = false;
+              pplayer->wav_fallback_ready = false;
+
+              audinfo("WAV parsing failed; using PCM decoder\n");
+              ret = OK;
+            }
+          else
+#endif
+            {
+              goto err_out;
+            }
         }
     }
 
-  if (nchannels && samprate && bpsamp)
-    {
-#ifdef CONFIG_AUDIO_MULTI_SESSION
-      cap_desc.session = pplayer->session;
-#endif
-      cap_desc.caps.ac_len            = sizeof(struct audio_caps_s);
-      cap_desc.caps.ac_type           = AUDIO_TYPE_OUTPUT;
-      cap_desc.caps.ac_channels       = nchannels;
-      cap_desc.caps.ac_chmap          = chmap;
-      cap_desc.caps.ac_controls.hw[0] = samprate;
-      cap_desc.caps.ac_controls.b[3]  = samprate >> 16;
-      cap_desc.caps.ac_controls.b[2]  = bpsamp;
-      cap_desc.caps.ac_subtype        = filefmt;
-
-      ioctl(pplayer->dev_fd, AUDIOIOC_CONFIGURE, (unsigned long)&cap_desc);
-    }
-
-  /* Query the audio device for its preferred buffer count */
-
-  if (ioctl(pplayer->dev_fd, AUDIOIOC_GETBUFFERINFO,
-            (unsigned long)&buf_info) != OK)
-    {
-      /* Driver doesn't report its buffer size.  Use our default. */
-
-      buf_info.nbuffers = CONFIG_AUDIO_NUM_BUFFERS;
-    }
-
-  /* Create a message queue for the playthread */
-
-  attr.mq_maxmsg  = buf_info.nbuffers + 8;
-  attr.mq_msgsize = sizeof(struct audio_msg_s);
-  attr.mq_curmsgs = 0;
-  attr.mq_flags   = 0;
-
-  snprintf(pplayer->mqname, sizeof(pplayer->mqname), "/tmp/%0lx",
-           (unsigned long)((uintptr_t)pplayer));
-
-  pplayer->mq = mq_open(pplayer->mqname, O_RDWR | O_CREAT, 0644, &attr);
-  if (pplayer->mq == (mqd_t) -1)
-    {
-      /* Unable to open message queue! */
-
-      ret = -errno;
-      auderr("ERROR: mq_open failed: %d\n", ret);
-      goto err_out;
-    }
-
-  /* Register our message queue with the audio device */
-
-  ioctl(pplayer->dev_fd, AUDIOIOC_REGISTERMQ, (unsigned long)pplayer->mq);
-
-  /* Check if there was a previous thread and join it if there was
-   * to perform clean-up.
-   */
-
-  nxplayer_jointhread(pplayer);
-
-  /* Start the playfile thread to stream the media file to the
-   * audio device.
-   */
-
-  pthread_attr_init(&tattr);
-  sparam.sched_priority = sched_get_priority_max(SCHED_FIFO) - 9;
-  pthread_attr_setschedparam(&tattr, &sparam);
-  pthread_attr_setstacksize(&tattr,
-                            CONFIG_NXPLAYER_PLAYTHREAD_STACKSIZE);
-
-  /* Add a reference count to the player for the thread and start the
-   * thread.  We increment for the thread to avoid thread start-up
-   * race conditions.
-   */
-
-  nxplayer_reference(pplayer);
-  ret = pthread_create(&pplayer->play_id, &tattr, nxplayer_playthread,
-                       (pthread_addr_t) pplayer);
-  if (ret != OK)
-    {
-      auderr("ERROR: Failed to create playthread: %d\n", ret);
-      goto err_out;
-    }
-
-  /* Name the thread */
-
-  pthread_setname_np(pplayer->play_id, "playthread");
-  return OK;
-
-err_out:
-  close(pplayer->dev_fd);
-  pplayer->dev_fd = -1;
-
-err_out_nodev:
-  if (0 < pplayer->fd)
-    {
-      close(pplayer->fd);
-      pplayer->fd = -1;
-    }
-
-  return ret;
-}
-
-/****************************************************************************
- * Name: nxplayer_playfile
- *
- *   nxplayer_playfile() tries to play the specified file using the Audio
- *   system.  If a preferred device is specified, it will try to use that
- *   device otherwise it will perform a search of the Audio device files
- *   to find a suitable device.
- *
- * Input:
- *   pplayer    Pointer to the initialized MPlayer context
- *   pfilename  Pointer to the filename to play
- *   filefmt    Format of the file or AUD_FMT_UNDEF if unknown / to be
- *              determined by nxplayer_playfile()
- *
- * Returns:
- *   OK         File is being played
- *   -EBUSY     The media device is busy
- *   -ENOSYS    The media file is an unsupported type
- *   -ENODEV    No audio device suitable to play the media type
- *   -ENOENT    The media file was not found
- *
- ****************************************************************************/
-
-int nxplayer_playfile(FAR struct nxplayer_s *pplayer,
-                      FAR const char *pfilename, int filefmt, int subfmt)
-{
-  return nxplayer_playinternal(pplayer, pfilename, filefmt,
-                               subfmt, 0, 0, 0, 0);
-}
-
-/****************************************************************************
- * Name: nxplayer_playraw
- *
- *   nxplayer_playraw() tries to play the raw data file using the Audio
- *   system.  If a preferred device is specified, it will try to use that
- *   device otherwise it will perform a search of the Audio device files
- *   to find a suitable device.
- *
- * Input:
- *   pplayer    Pointer to the initialized MPlayer context
- *   pfilename  Pointer to the filename to play
- *   nchannels  channel num
- *   bpsampe    bit width
- *   samprate   sample rate
- *   chmap      channel map
- *
- * Returns:
- *   OK         File is being played
- *   -EBUSY     The media device is busy
- *   -ENOSYS    The media file is an unsupported type
- *   -ENODEV    No audio device suitable to play the media type
- *   -ENOENT    The media file was not found
- *
- ****************************************************************************/
-
-int nxplayer_playraw(FAR struct nxplayer_s *pplayer,
-                     FAR const char *pfilename, uint8_t nchannels,
-                     uint8_t bpsamp, uint32_t samprate, uint8_t chmap)
-{
   if (nchannels == 0)
     {
       nchannels = 2;
@@ -2117,8 +2408,90 @@ int nxplayer_playraw(FAR struct nxplayer_s *pplayer,
       samprate = 48000;
     }
 
-  return nxplayer_playinternal(pplayer, pfilename, AUDIO_FMT_PCM, 0,
-                               nchannels, bpsamp, samprate, chmap);
+  ret = nxplayer_playinternal(pplayer, filefmt, subfmt,
+                              nchannels, bpsamp, samprate, chmap);
+  if (ret < 0)
+    {
+      goto err_out;
+    }
+
+  return OK;
+
+err_out:
+  close(pplayer->fd);
+  pplayer->fd = -1;
+  pplayer->wav_playback = false;
+  pplayer->wav_data_remaining = 0;
+  pplayer->wav_file_remaining = 0;
+  pplayer->wav_header_size = 0;
+  pplayer->wav_block_align = 0;
+  pplayer->wav_error = 0;
+  pplayer->wav_passthrough = false;
+  pplayer->wav_fallback_ready = false;
+
+  return ret;
+}
+
+/****************************************************************************
+ * Name: nxplayer_playraw
+ *
+ *   Play a raw media stream using the supplied format parameters.
+ *
+ ****************************************************************************/
+
+int nxplayer_playraw(FAR struct nxplayer_s *pplayer,
+                     FAR const char *pfilename,
+                     int filefmt, int subfmt, uint8_t nchannels,
+                     uint8_t bpsamp, uint32_t samprate, uint32_t chmap)
+{
+  return nxplayer_playfile_impl(pplayer, pfilename, filefmt, subfmt,
+                                nchannels, bpsamp, samprate, chmap, false);
+}
+
+/****************************************************************************
+ * Name: nxplayer_playtone
+ *
+ *   Plays the generated tone data using the Audio system.
+ *   If a preferred device has been set, that device will be used for
+ *   the playback, otherwise the first suitable device found in
+ *   the /dev/audio directory will be used.
+ *
+ * Input Parameters:
+ *   pplayer   - Pointer to the context to initialize
+ *   samprate  - sample rate
+ *   pitchfreq - pitch frequency‌
+ *   duration  - duration of the generated tone
+ *
+ *
+ * Returned Value:
+ *   OK if device found, and playback started.
+ *
+ ****************************************************************************/
+
+int nxplayer_playtone(FAR struct nxplayer_s *pplayer, uint32_t samprate,
+                      uint32_t pitchfreq, uint32_t duration)
+{
+  DEBUGASSERT(pplayer != NULL);
+
+  if (pplayer->state != NXPLAYER_STATE_IDLE)
+    {
+      return -EBUSY;
+    }
+
+  pplayer->tone.sample_rate = samprate ? samprate : 48000;
+  pplayer->tone.pitch_freq  = pitchfreq ? pitchfreq : 440;
+  pplayer->tone.total_samps = (duration ? duration : 10) *
+                               pplayer->tone.sample_rate;
+
+  audinfo("==============================\n");
+  audinfo("Playing tone : samprate:%" PRIu32 " HZ pitchfreq:%" PRIu32 " HZ \
+          duration:%" PRIu32 " s\n",
+          pplayer->tone.sample_rate, pplayer->tone.pitch_freq,
+          pplayer->tone.total_samps / pplayer->tone.sample_rate);
+  audinfo("==============================\n");
+
+  return nxplayer_playinternal(pplayer, AUDIO_FMT_PCM, AUDIO_FMT_UNDEF,
+                               2, 16, pplayer->tone.sample_rate, 0);
 }
 
 /****************************************************************************
@@ -2167,6 +2540,14 @@ FAR struct nxplayer_s *nxplayer_create(void)
   pplayer->state = NXPLAYER_STATE_IDLE;
   pplayer->dev_fd = -1;
   pplayer->fd = -1;
+  pplayer->wav_playback = false;
+  pplayer->wav_data_remaining = 0;
+  pplayer->wav_file_remaining = 0;
+  pplayer->wav_header_size = 0;
+  pplayer->wav_block_align = 0;
+  pplayer->wav_error = 0;
+  pplayer->wav_passthrough = false;
+  pplayer->wav_fallback_ready = false;
 #ifdef CONFIG_NXPLAYER_INCLUDE_PREFERRED_DEVICE
   pplayer->prefdevice[0] = '\0';
   pplayer->prefformat = 0;
@@ -2191,6 +2572,8 @@ FAR struct nxplayer_s *nxplayer_create(void)
 #ifdef CONFIG_AUDIO_MULTI_SESSION
   pplayer->session = NULL;
 #endif
+
+  memset(&pplayer->tone, 0, sizeof(pplayer->tone));
 
 #ifdef CONFIG_NXPLAYER_INCLUDE_MEDIADIR
   strlcpy(pplayer->mediadir, CONFIG_NXPLAYER_DEFAULT_MEDIADIR,

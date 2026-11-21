@@ -26,6 +26,7 @@
 
 #include <nuttx/config.h>
 #include <nuttx/audio/audio.h>
+#include <nuttx/lib/lib.h>
 
 #include <sys/types.h>
 #include <stdio.h>
@@ -202,10 +203,12 @@ static int nxlooper_cmd_loopback(FAR struct nxlooper_s *plooper, char *parg)
   int channels = 0;
   int bpsamp = 0;
   int samprate = 0;
-  int chmap = 0;
+  char chmap[16] = "";
 
-  sscanf(parg, "%d %d %d %d %d", &channels, &bpsamp,
-                                &samprate, &chmap, &format);
+  /* chmap is read as text so that hex masks and bit 31 both fit */
+
+  sscanf(parg, "%d %d %d %15s %d", &channels, &bpsamp,
+                                  &samprate, chmap, &format);
 
   if (format == AUDIO_FMT_UNDEF)
     {
@@ -215,7 +218,7 @@ static int nxlooper_cmd_loopback(FAR struct nxlooper_s *plooper, char *parg)
   /* Try to loopback raw data with settings specified */
 
   ret = nxlooper_loopback(plooper, format, channels, bpsamp,
-                          samprate, chmap);
+                          samprate, strtoul(chmap, NULL, 0));
 
   /* nxlooper_loopraw returned values:
    *
@@ -502,7 +505,7 @@ static int nxlooper_cmd_help(FAR struct nxlooper_s *plooper, char *parg)
 
 int main(int argc, FAR char *argv[])
 {
-  char                  buffer[LINE_MAX];
+  FAR char             *buffer;
   int                   len;
   int                   x;
   int                   running;
@@ -523,6 +526,14 @@ int main(int argc, FAR char *argv[])
       return -ENOMEM;
     }
 
+  buffer = lib_get_tempbuffer(LINE_MAX);
+  if (buffer == NULL)
+    {
+      nxlooper_release(plooper);
+      printf("Error: lib_get_tempbuffer failed\n");
+      return -ENOMEM;
+    }
+
   /* Loop until the user exits */
 
   running = TRUE;
@@ -535,7 +546,7 @@ int main(int argc, FAR char *argv[])
 
       /* Read a line from the terminal */
 
-      len = readline_stream(buffer, sizeof(buffer),
+      len = readline_stream(buffer, LINE_MAX,
                             stdin, stdout);
       if (len > 0)
         {
@@ -597,6 +608,7 @@ int main(int argc, FAR char *argv[])
   /* Release the NxLooper context */
 
   nxlooper_release(plooper);
+  lib_put_tempbuffer(buffer);
 
   return OK;
 }

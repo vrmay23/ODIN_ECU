@@ -8,28 +8,29 @@ C Coding Standard
 NuttX follows a specific coding style which needs to be followed at all times
 a contribution to be accepted. Please read this document before working on
 new code so that you can follow the style from the start. To check your code
-for conformance to the coding style, you should use the checkpatch.sh script
-(that calls the `nxstyle <#nxstyle>`_ tool) included under ``tools/`` in the
-main NuttX repository, or enable the pre-commit functionality described in
-`pre-commit <#precommit>`__.
+for conformance to the coding style, you should use the :ref:`checkpatch.sh`
+script (that calls the `nxstyle <#nxstyle>`_ tool) included under ``tools/``
+in the main NuttX repository, or enable the pre-commit functionality
+described in `pre-commit <#precommit>`__.
 
 **************************
 Quick Check for Compliance
 **************************
 
-You should check for coding style issues before submitting your Pull Request.
-There is a script that you can run to check for coding styles issue:
+Please verify formatting of your git commits before a Pull Request is
+submitted/updated. Use :ref:`checkpatch.sh` script that will verify the coding
+style, encoding, and spelling issues:
 
   .. code-block:: bash
 
-    ./tools/checkpatch.sh -g HEAD~...HEAD
+    ./tools/checkpatch.sh -c -u -m -g HEAD~...HEAD
 
 Alternatevily you can run this script passing the .c file or .h header you
-want to check:
+want to check using ``-f`` switch:
 
   .. code-block:: bash
 
-    ./tools/checkpatch.sh -f path/to/your/file.c
+    ./tools/checkpatch.sh -c -u -m -f path/to/your/file.c
 
 *******************
 General Conventions
@@ -166,6 +167,8 @@ content of a file may require that the lines exceed this limit.
 This often occurs in header files with naturally long definitions.
 If the line width must extend 78 lines, then some wider line width
 may be used in the file provided that it is used consistently.
+A line with an SPDX tag (for example ``SPDX-FileCopyrightText``) may
+be longer: its copyright notice is kept as it is.
 
 **Line Wrapping**.
 
@@ -1996,7 +1999,7 @@ different.
    brace of the ``if``-``else`` must be followed by a blank line in most
    cases (the exception given below). This may be the final brace of the
    ``if`` compound statement if the ``else`` keyword is not present. Or
-   it may be the the final brace of the ``else`` compound statement if
+   it may be the final brace of the ``else`` compound statement if
    present. A blank line never follows the right brace closing the
    ``if`` compound statement if the ``else`` keyword is present. Use of
    braces must follow all other standard rules for `braces and
@@ -2640,15 +2643,14 @@ C Header File Structure
   ****************************************************************************/
 
   #ifdef __cplusplus
-  #define EXTERN extern "C"
   extern "C"
   {
-  #else
-  #define EXTERN extern
   #endif
 
 *All data declarations with global scope appear here, preceded by the
-definition* ``EXTERN``.
+keyword* ``extern``.  *They are inside the* ``extern "C"`` *block, so they
+have C linkage also in C++.  Do not define a macro such as* ``EXTERN``
+*for them: a header must not change a name that a program can use.*
 
 .. code-block:: c
 
@@ -2704,12 +2706,10 @@ preceded by a function header similar to the above.*
   ****************************************************************************/
 
 *All global functions in the file are prototyped here. The keyword*
-``extern`` *or the definition* ``EXTERN`` *are never used with function
-prototypes.*
+``extern`` *is never used with function prototypes.*
 
 .. code-block:: c
 
-   #undef EXTERN
    #ifdef __cplusplus
    }
    #endif

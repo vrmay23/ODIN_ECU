@@ -24,12 +24,27 @@
 
 ifeq ($(CONFIG_WATCHDOG),y)
   CSRCS += watchdog.c
+  ifeq ($(CONFIG_WATCHDOG_WDOG),y)
+    CSRCS += watchdog_wdog.c
+  endif
+  TMRDEPPATH = --dep-path timers
+  TMRVPATH = :timers
+endif
+
+ifeq ($(CONFIG_WATCHDOG_CMSDK),y)
+  CSRCS += cmsdk_wdt.c
   TMRDEPPATH = --dep-path timers
   TMRVPATH = :timers
 endif
 
 ifeq ($(CONFIG_TIMER),y)
   CSRCS += timer.c
+  TMRDEPPATH = --dep-path timers
+  TMRVPATH = :timers
+endif
+
+ifeq ($(CONFIG_TIMER_WDOG),y)
+  CSRCS += timer_wdog.c
   TMRDEPPATH = --dep-path timers
   TMRVPATH = :timers
 endif
@@ -60,6 +75,21 @@ endif
 
 ifeq ($(CONFIG_RTC_PCF85263),y)
   CSRCS += pcf85263.c
+  TMRDEPPATH = --dep-path timers
+  TMRVPATH = :timers
+endif
+
+ifeq ($(CONFIG_RTC_PCF8563),y)
+  CSRCS += pcf8563.c
+  TMRDEPPATH = --dep-path timers
+  TMRVPATH = :timers
+endif
+
+ifeq ($(CONFIG_TIMER_SP804),y)
+  CSRCS += sp804_oneshot.c
+ifeq ($(CONFIG_TIMER),y)
+  CSRCS += sp804_timer.c
+endif
   TMRDEPPATH = --dep-path timers
   TMRVPATH = :timers
 endif
@@ -112,6 +142,18 @@ ifeq ($(CONFIG_PWM),y)
   TMRVPATH = :timers
 endif
 
+ifeq ($(CONFIG_PULSECOUNT),y)
+  CSRCS += pulsecount.c
+  TMRDEPPATH = --dep-path timers
+  TMRVPATH = :timers
+endif
+
+ifeq ($(CONFIG_DSHOT),y)
+  CSRCS += dshot.c
+  TMRDEPPATH = --dep-path timers
+  TMRVPATH = :timers
+endif
+
 ifeq ($(CONFIG_CAPTURE),y)
   CSRCS += capture.c
 
@@ -131,10 +173,14 @@ endif
 
 ifeq ($(CONFIG_PTP_CLOCK),y)
   CSRCS += ptp_clock.c
+  TMRDEPPATH = --dep-path timers
+  TMRVPATH = :timers
 endif
 
 ifeq ($(CONFIG_PTP_CLOCK_DUMMY),y)
   CSRCS += ptp_clock_dummy.c
+  TMRDEPPATH = --dep-path timers
+  TMRVPATH = :timers
 endif
 
 # Include timer build support (if any were selected)

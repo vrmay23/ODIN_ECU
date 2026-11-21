@@ -31,20 +31,14 @@
 
 #ifndef __ASSEMBLY__
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
  * Public Function Prototypes
  ****************************************************************************/
-
-#ifdef CONFIG_I2C_DRIVER
 
 /****************************************************************************
  * Name: esp32_i2c_register
@@ -60,9 +54,6 @@ extern "C"
 
 int esp32_i2c_register(int bus);
 
-#endif /* CONFIG_I2C_DRIVER */
-
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

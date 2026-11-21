@@ -36,10 +36,13 @@
 #include <nuttx/arch.h>
 #include <nuttx/board.h>
 #include <nuttx/cache.h>
+#include <nuttx/init.h>
 #include <nuttx/lib/elf.h>
 #include <nuttx/binfmt/symtab.h>
 #include <nuttx/drivers/ramdisk.h>
 #include <nuttx/reboot_notifier.h>
+#include <nuttx/sched.h>
+#include <nuttx/trace.h>
 
 #ifdef CONFIG_NX
 #  include <nuttx/nx/nxmu.h>
@@ -54,6 +57,7 @@
 #  include <nuttx/usb/cdcacm.h>
 #  include <nuttx/usb/pl2303.h>
 #  include <nuttx/usb/usbmsc.h>
+#  include <nuttx/usb/uvc.h>
 #  include <nuttx/usb/composite.h>
 #endif
 
@@ -194,6 +198,44 @@ static inline int
               {
                 DEBUGASSERT(ctrl->handle != NULL && *ctrl->handle != NULL);
                 usbmsc_uninitialize(*ctrl->handle);
+              }
+              break;
+
+            default:
+              ret = -EINVAL;
+              break;
+          }
+        break;
+#endif
+
+#if defined(CONFIG_USBUVC) && !defined(CONFIG_USBUVC_COMPOSITE)
+      case BOARDIOC_USBDEV_UVC:              /* UVC class */
+        switch (ctrl->action)
+          {
+            case BOARDIOC_USBDEV_INITIALIZE: /* Initialize UVC device */
+              break;
+
+            case BOARDIOC_USBDEV_CONNECT:    /* Connect the UVC device */
+              {
+                FAR const struct uvc_params_s *params;
+
+                DEBUGASSERT(ctrl->handle != NULL);
+
+                /* Application passes video params via *handle */
+
+                params = (FAR const struct uvc_params_s *)*ctrl->handle;
+                *ctrl->handle = usbdev_uvc_initialize(params);
+                if (*ctrl->handle == NULL)
+                  {
+                    ret = -EIO;
+                  }
+              }
+              break;
+
+            case BOARDIOC_USBDEV_DISCONNECT: /* Disconnect the UVC device */
+              {
+                DEBUGASSERT(ctrl->handle != NULL && *ctrl->handle != NULL);
+                usbdev_uvc_uninitialize(*ctrl->handle);
               }
               break;
 
@@ -346,29 +388,6 @@ int boardctl(unsigned int cmd, uintptr_t arg)
 
   switch (cmd)
     {
-      /* CMD:           BOARDIOC_INIT
-       * DESCRIPTION:   Perform one-time application initialization.
-       * ARG:           The boardctl() argument is passed to the
-       *                board_app_initialize() implementation without
-       *                modification.  The argument has no meaning to NuttX;
-       *                the meaning of the argument is a contract between
-       *                the board-specific initialization logic and the
-       *                matching application logic.  The value cold be such
-       *                things as a mode enumeration value, a set of DIP
-       *                switch switch settings, a pointer to configuration
-       *                data read from a file or serial FLASH, or whatever
-       *                you would like to do with it.  Every implementation
-       *                should accept zero/NULL as a default configuration.
-       * CONFIGURATION: CONFIG_BOARDCTL
-       * DEPENDENCIES:  Board logic must provide board_app_initialization
-       */
-
-      case BOARDIOC_INIT:
-        {
-          ret = board_app_initialize(arg);
-        }
-        break;
-
 #ifdef CONFIG_BOARDCTL_FINALINIT
       /* CMD:           BOARDIOC_FINALINIT
        * DESCRIPTION:   Perform one-time application initialization after
@@ -395,6 +414,12 @@ int boardctl(unsigned int cmd, uintptr_t arg)
 
       case BOARDIOC_POWEROFF:
         {
+          if (!nxsched_capable(PR_CAP_ADMIN))
+            {
+              ret = -EPERM;
+              break;
+            }
+
           reboot_notifier_call_chain(SYS_POWER_OFF, (FAR void *)arg);
           up_flush_dcache_all();
           ret = board_power_off((int)arg);
@@ -412,6 +437,14 @@ int boardctl(unsigned int cmd, uintptr_t arg)
 
       case BOARDIOC_RESET:
         {
+          if (!nxsched_capable(PR_CAP_ADMIN))
+            {
+              ret = -EPERM;
+              break;
+            }
+
+          g_nx_initstate = OSINIT_RESET;
+          sched_trace_mark("RESET");
           reboot_notifier_call_chain(SYS_RESTART, (FAR void *)arg);
           up_flush_dcache_all();
           ret = board_reset((int)arg);
@@ -584,8 +617,8 @@ int boardctl(unsigned int cmd, uintptr_t arg)
           FAR const struct boardioc_symtab_s *symdesc =
             (FAR const struct boardioc_symtab_s *)arg;
 
-         DEBUGASSERT(symdesc != NULL);
-         exec_setsymtab(symdesc->symtab, symdesc->nsymbols);
+          DEBUGASSERT(symdesc != NULL);
+          exec_setsymtab(symdesc->symtab, symdesc->nsymbols);
         }
         break;
 #endif
@@ -605,42 +638,8 @@ int boardctl(unsigned int cmd, uintptr_t arg)
           FAR const struct boardioc_symtab_s *symdesc =
             (FAR const struct boardioc_symtab_s *)arg;
 
-         DEBUGASSERT(symdesc != NULL);
-         libelf_setsymtab(symdesc->symtab, symdesc->nsymbols);
-        }
-        break;
-#endif
-
-#ifdef CONFIG_BUILTIN
-      /* CMD:           BOARDIOC_BUILTINS
-       * DESCRIPTION:   Provide the user-space list of built-in applications
-       *                for use by BINFS in protected mode.  Normally this
-       *                is small set of globals provided by user-space
-       *                logic.  It provides name-value pairs for associating
-       *                built-in application names with user-space entry
-       *                point addresses.  These globals are only needed for
-       *                use by BINFS which executes built-in applications
-       *                from kernel-space in PROTECTED mode. In the FLAT
-       *                build, the user space globals are readily
-       *                available.  (BINFS is not supportable in KERNEL mode
-       *                since user-space address have no general meaning
-       *                that configuration).
-       * ARG:           A pointer to an instance of struct boardioc_builtin_s
-       * CONFIGURATION: This BOARDIOC command is always available when
-       *                CONFIG_BUILTIN is enabled, but does nothing unless
-       *                CONFIG_BUILD_KERNEL is selected.
-       * DEPENDENCIES:  None
-       */
-
-      case BOARDIOC_BUILTINS:
-        {
-#if defined(CONFIG_BUILD_PROTECTED)
-          FAR const struct boardioc_builtin_s *builtin =
-            (FAR const struct boardioc_builtin_s *)arg;
-
-         DEBUGASSERT(builtin != NULL);
-         builtin_setlist(builtin->builtins, builtin->count);
-#endif
+          DEBUGASSERT(symdesc != NULL);
+          libelf_setsymtab(symdesc->symtab, symdesc->nsymbols);
         }
         break;
 #endif
@@ -786,70 +785,6 @@ int boardctl(unsigned int cmd, uintptr_t arg)
 
 #endif /* CONFIG_NXTERM */
 
-#ifdef CONFIG_BOARDCTL_SPINLOCK
-      /* CMD:           BOARDIOC_SPINLOCK
-       * DESCRIPTION:   Access spinlock specific operation
-       * ARG:           A pointer to a write-able boardioc_spinlock_s
-       *                object.
-       * CONFIGURATION: CONFIG_BOARDCTL_SPINLOCK
-       * DEPENDENCIES:  spinlock specific logic
-       */
-
-      case BOARDIOC_SPINLOCK:
-        {
-          FAR struct boardioc_spinlock_s *spinlock =
-            (FAR struct boardioc_spinlock_s *)arg;
-          FAR volatile spinlock_t *lock = spinlock->lock;
-          FAR irqstate_t *flags = spinlock->flags;
-
-          if (spinlock->action == BOARDIOC_SPINLOCK_LOCK)
-            {
-              if (flags != NULL)
-                {
-                  *flags = up_irq_save();
-                }
-
-              if (lock != NULL)
-                {
-                  spin_lock(lock);
-                }
-            }
-          else if (spinlock->action == BOARDIOC_SPINLOCK_TRYLOCK)
-            {
-              if (flags != NULL)
-                {
-                  *flags = up_irq_save();
-                }
-
-              if (!spin_trylock(lock))
-                {
-                  ret = -EBUSY;
-                  if (flags != NULL)
-                    {
-                      up_irq_restore(*flags);
-                    }
-                }
-            }
-          else if (spinlock->action == BOARDIOC_SPINLOCK_UNLOCK)
-            {
-              if (flags != NULL)
-                {
-                  up_irq_restore(*flags);
-                }
-
-              if (lock != NULL)
-                {
-                  spin_unlock(lock);
-                }
-            }
-          else
-            {
-              ret = -EINVAL;
-            }
-        }
-        break;
-#endif
-
 #ifdef CONFIG_BOARDCTL_RESET_CAUSE
       /* CMD:           BOARDIOC_RESET_CAUSE
        * DESCRIPTION:   Get the cause of last-time board reset
@@ -875,8 +810,8 @@ int boardctl(unsigned int cmd, uintptr_t arg)
       /* CMD:           BOARDIOC_IRQ_AFFINITY
        * DESCRIPTION:   Set an IRQ affinity by software.
        * ARG:           Integer array:
-                        member 0 is the interrupt number
-                        member 1 is the CPU index
+       *                member 0 is the interrupt number
+       *                member 1 is the CPU index
        * CONFIGURATION: CONFIG_BOARDCTL_IRQ_AFFINITY
        * DEPENDENCIES:  Bound Multi-Processing (CONFIG_BMP)
        */
@@ -884,6 +819,7 @@ int boardctl(unsigned int cmd, uintptr_t arg)
       case BOARDIOC_IRQ_AFFINITY:
         {
           FAR unsigned int *affinity = (FAR unsigned int *)arg;
+
           up_affinity_irq(affinity[0], affinity[1]);
           ret = OK;
         }
@@ -906,21 +842,40 @@ int boardctl(unsigned int cmd, uintptr_t arg)
         break;
 #endif
 
-       default:
-         {
-#ifdef CONFIG_BOARDCTL_IOCTL
-           /* Boards may also select CONFIG_BOARDCTL_IOCTL=y to enable
-            * board-specific commands.  In this case, all commands not
-            * recognized by boardctl() will be forwarded to the board-
-            * provided board_ioctl() function.
-            */
+#ifdef CONFIG_BOARDCTL_MACADDR
+      /* CMD:           BOARDIOC_MACADDR
+       * DESCRIPTION:   Get the network driver mac address.
+       * ARG:           A pointer to an instance of struct
+       *                boardioc_macaddr_s.
+       * CONFIGURATION: CONFIG_BOARDCTL_MACADDR
+       * DEPENDENCIES:  Board logic must provide board_macaddr()
+       */
 
-           ret = board_ioctl(cmd, arg);
-#else
-           ret = -ENOTTY;
+      case BOARDIOC_MACADDR:
+        {
+          FAR struct boardioc_macaddr_s *req =
+            (FAR struct boardioc_macaddr_s *)arg;
+
+          ret = board_macaddr(req->ifname, req->macaddr);
+        }
+        break;
 #endif
-         }
-         break;
+
+      default:
+        {
+#ifdef CONFIG_BOARDCTL_IOCTL
+          /* Boards may also select CONFIG_BOARDCTL_IOCTL=y to enable
+           * board-specific commands.  In this case, all commands not
+           * recognized by boardctl() will be forwarded to the board-
+           * provided board_ioctl() function.
+           */
+
+          ret = board_ioctl(cmd, arg);
+#else
+          ret = -ENOTTY;
+#endif
+        }
+        break;
     }
 
   /* Set the errno value on any errors */

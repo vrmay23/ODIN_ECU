@@ -24,16 +24,25 @@
  * Included Files
  ****************************************************************************/
 
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <stdio.h>
 #include <fcntl.h>
 #include <assert.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <poll.h>
 
+#include <sys/param.h>
+#include <nuttx/kmalloc.h>
 #include <nuttx/mutex.h>
+#include <nuttx/poll.h>
+#include <nuttx/spinlock.h>
 #include <nuttx/video/v4l2_cap.h>
 #include <nuttx/video/video.h>
+#ifdef CONFIG_DMA_SHARED_BUFFER
+#  include <nuttx/dma-buf.h>
+#  include <nuttx/cache.h>
+#endif
 
 #include "video_framebuff.h"
 
@@ -81,6 +90,7 @@ struct video_format_s
   uint16_t width;
   uint16_t height;
   uint32_t pixelformat;
+  uint32_t sizeimage;
 };
 
 typedef struct video_format_s video_format_t;
@@ -97,6 +107,15 @@ struct capture_wait_capture_s
 
 typedef struct capture_wait_capture_s capture_wait_capture_t;
 
+#ifdef CONFIG_DMA_SHARED_BUFFER
+struct capture_dmabuf_s
+{
+  FAR struct dma_buf            *dmabuf;
+  FAR struct dma_buf_attachment *attachment;
+  uintptr_t                      dmaaddr;
+};
+#endif
+
 struct capture_type_inf_s
 {
   mutex_t                lock_state;
@@ -109,8 +128,11 @@ struct capture_type_inf_s
   struct v4l2_fract      frame_interval;
   video_framebuff_t      bufinf;
   FAR uint8_t            *bufheap;   /* for V4L2_MEMORY_MMAP buffers */
-  FAR struct pollfd      *fds;
+  FAR struct pollfd_s    *fds;
   uint32_t               seqnum;
+#ifdef CONFIG_DMA_SHARED_BUFFER
+  struct capture_dmabuf_s dmabufinf[V4L2_REQBUFS_COUNT_MAX];
+#endif
 };
 
 typedef struct capture_type_inf_s capture_type_inf_t;
@@ -172,7 +194,6 @@ struct capture_mng_s
 
   /* Parameter of capture_initialize() */
 
-  mutex_t                lock_open_num;
   uint8_t                open_num;
   capture_type_inf_t     capture_inf;
   capture_type_inf_t     still_inf;
@@ -181,6 +202,8 @@ struct capture_mng_s
   enum v4l2_scene_mode   capture_scene_mode;
   uint8_t                capture_scence_num;
   FAR capture_scene_params_t *capture_scene_param[V4L2_SCENE_MODE_MAX];
+  spinlock_t             lock;
+  mutex_t                mutex;
 #ifndef CONFIG_DISABLE_PSEUDOFS_OPERATIONS
   bool                   unlinked;
 #endif
@@ -197,8 +220,8 @@ get_capture_type_inf(FAR capture_mng_t *cmng, uint8_t type);
 static enum capture_state_e
 estimate_next_capture_state(FAR capture_mng_t *cmng,
                             enum capture_state_cause_e cause);
-static void change_capture_state(FAR capture_mng_t *cmng,
-                                 enum capture_state_e next_state);
+static int change_capture_state(FAR capture_mng_t *cmng,
+                                enum capture_state_e next_state);
 static bool is_taking_still_picture(FAR capture_mng_t *cmng);
 static bool is_bufsize_sufficient(FAR capture_mng_t *cmng, uint32_t bufsize);
 static void cleanup_resources(FAR capture_mng_t *cmng);
@@ -287,6 +310,10 @@ static int capture_enum_frminterval(FAR struct file *filep,
                                     FAR struct v4l2_frmivalenum *f);
 static int capture_enum_frmsize(FAR struct file *filep,
                                 FAR struct v4l2_frmsizeenum *f);
+#ifdef CONFIG_DMA_SHARED_BUFFER
+static int capture_expbuf(FAR struct file *filep,
+                          FAR struct v4l2_exportbuffer *ebuf);
+#endif
 
 /* File operations function */
 
@@ -295,14 +322,47 @@ static int capture_close(FAR struct file *filep);
 static int capture_mmap(FAR struct file *filep,
                         FAR struct mm_map_entry_s *map);
 static int capture_poll(FAR struct file *filep,
-                        FAR struct pollfd *fds, bool setup);
+                        FAR struct pollfd_s *fds, bool setup);
 #ifndef CONFIG_DISABLE_PSEUDOFS_OPERATIONS
 static int capture_unlink(FAR struct inode *inode);
+#endif
+#ifdef CONFIG_DMA_SHARED_BUFFER
+static int capture_dma_attach(FAR struct dma_buf *dmabuf,
+                              FAR struct dma_buf_attachment *attachment);
+static void capture_dma_detach(FAR struct dma_buf *dmabuf,
+                               FAR struct dma_buf_attachment *attachment);
+static uintptr_t
+capture_dma_map_buf(FAR struct dma_buf_attachment *attachment,
+                    enum dma_data_direction direction);
+static void capture_dma_unmap_buf(FAR struct dma_buf_attachment *attachment,
+                                  uintptr_t buf,
+                                  enum dma_data_direction direction);
+static void capture_dma_release(FAR struct dma_buf *dmabuf);
+static int capture_dma_begin_cpu_access(FAR struct dma_buf *dmabuf,
+                                        enum dma_data_direction direction);
+static int capture_dma_end_cpu_access(FAR struct dma_buf *dmabuf,
+                                      enum dma_data_direction direction);
+static int capture_dma_mmap(FAR struct dma_buf *dmabuf,
+                            FAR struct mm_map_entry_s *vma);
 #endif
 
 /****************************************************************************
  * Private Data
  ****************************************************************************/
+
+#ifdef CONFIG_DMA_SHARED_BUFFER
+static struct dma_buf_ops g_capture_dma_buf_ops =
+{
+  .attach = capture_dma_attach,
+  .detach = capture_dma_detach,
+  .map_dma_buf = capture_dma_map_buf,
+  .unmap_dma_buf = capture_dma_unmap_buf,
+  .release = capture_dma_release,
+  .begin_cpu_access = capture_dma_begin_cpu_access,
+  .end_cpu_access = capture_dma_end_cpu_access,
+  .mmap = capture_dma_mmap,
+};
+#endif
 
 static const struct v4l2_ops_s g_capture_vops =
 {
@@ -339,7 +399,15 @@ static const struct v4l2_ops_s g_capture_vops =
   capture_s_ext_ctrls_scene,          /* s_ext_ctrls_scene */
   capture_enum_fmt,                   /* enum_fmt */
   capture_enum_frminterval,           /* enum_frminterval */
-  capture_enum_frmsize                /* enum_frmsize */
+  capture_enum_frmsize,               /* enum_frmsize */
+  NULL,                               /* cropcap */
+  NULL,                               /* dqevent */
+  NULL,                               /* subscribe_event */
+  NULL,                               /* decoder_cmd */
+  NULL,                               /* encoder_cmd */
+#ifdef CONFIG_DMA_SHARED_BUFFER
+  capture_expbuf,                     /* expbuf */
+#endif
 };
 
 static const struct file_operations g_capture_fops =
@@ -543,6 +611,123 @@ static FAR struct imgdata_s *g_capture_data = NULL;
  * Private Functions
  ****************************************************************************/
 
+#ifdef CONFIG_DMA_SHARED_BUFFER
+static int capture_dma_attach(FAR struct dma_buf *dmabuf,
+                              FAR struct dma_buf_attachment *attachment)
+{
+  attachment->priv = dmabuf->priv;
+  return 0;
+}
+
+static void capture_dma_detach(FAR struct dma_buf *dmabuf,
+                               FAR struct dma_buf_attachment *attachment)
+{
+}
+
+static uintptr_t
+capture_dma_map_buf(FAR struct dma_buf_attachment *attachment,
+                    enum dma_data_direction direction)
+{
+  FAR v4l2_buffer_t *buf = (FAR v4l2_buffer_t *)attachment->priv;
+
+  return (uintptr_t)buf->m.vaddr;
+}
+
+static void capture_dma_unmap_buf(FAR struct dma_buf_attachment *attachment,
+                                  uintptr_t buf,
+                                  enum dma_data_direction direction)
+{
+}
+
+static void capture_dma_release(FAR struct dma_buf *dmabuf)
+{
+  FAR v4l2_buffer_t *buf = (FAR v4l2_buffer_t *)dmabuf->priv;
+
+  if (buf)
+    {
+      kmm_free(buf);
+      dmabuf->priv = NULL;
+    }
+}
+
+#ifdef CONFIG_DMA_SHARED_BUFFER
+static void capture_dmabuf_release(FAR capture_type_inf_t *type_inf,
+                                   uint32_t index)
+{
+  FAR struct capture_dmabuf_s *db = &type_inf->dmabufinf[index];
+
+  if (db->dmabuf != NULL && db->attachment != NULL)
+    {
+      dma_buf_end_cpu_access(db->dmabuf, DMA_BIDIRECTIONAL);
+      dma_buf_unmap_attachment(db->attachment, db->dmaaddr,
+                               DMA_BIDIRECTIONAL);
+      dma_buf_detach(db->dmabuf, db->attachment);
+      dma_buf_put(db->dmabuf);
+    }
+
+  memset(db, 0, sizeof(*db));
+}
+
+static void capture_dmabuf_clear(FAR capture_type_inf_t *type_inf)
+{
+  int i;
+
+  for (i = 0; i < V4L2_REQBUFS_COUNT_MAX; i++)
+    {
+      capture_dmabuf_release(type_inf, i);
+    }
+}
+#endif
+
+static int capture_dma_begin_cpu_access(FAR struct dma_buf *dmabuf,
+                                        enum dma_data_direction direction)
+{
+  FAR v4l2_buffer_t *buf = (FAR v4l2_buffer_t *)dmabuf->priv;
+
+  if (buf == NULL)
+    {
+      return -EINVAL;
+    }
+
+  if (direction == DMA_FROM_DEVICE || direction == DMA_BIDIRECTIONAL)
+    {
+      up_invalidate_dcache((uintptr_t)buf->m.vaddr,
+                           (uintptr_t)(buf->m.vaddr + buf->length));
+    }
+
+  return 0;
+}
+
+static int capture_dma_end_cpu_access(FAR struct dma_buf *dmabuf,
+                                      enum dma_data_direction direction)
+{
+  FAR v4l2_buffer_t *buf = (FAR v4l2_buffer_t *)dmabuf->priv;
+
+  if (buf == NULL)
+    {
+      return -EINVAL;
+    }
+
+  if (direction == DMA_TO_DEVICE || direction == DMA_BIDIRECTIONAL)
+    {
+      up_clean_dcache((uintptr_t)buf->m.vaddr,
+                      (uintptr_t)(buf->m.vaddr + buf->length));
+    }
+
+  return 0;
+}
+
+static int capture_dma_mmap(FAR struct dma_buf *dmabuf,
+                            FAR struct mm_map_entry_s *vma)
+{
+  FAR v4l2_buffer_t *buf = (FAR v4l2_buffer_t *)dmabuf->priv;
+
+  vma->length = buf->length;
+  vma->vaddr = buf->m.vaddr;
+  return 0;
+}
+#endif
+
 static FAR capture_type_inf_t *
 get_capture_type_inf(FAR capture_mng_t *cmng, uint8_t type)
 {
@@ -652,8 +837,16 @@ static void convert_to_imgdatafmt(FAR video_format_t *video,
         data->pixelformat = IMGDATA_PIX_FMT_RGB565;
         break;
 
+      case V4L2_PIX_FMT_RGB565X:
+        data->pixelformat = IMGDATA_PIX_FMT_RGB565X;
+        break;
+
       case V4L2_PIX_FMT_JPEG:
         data->pixelformat = IMGDATA_PIX_FMT_JPEG;
+        break;
+
+      case V4L2_PIX_FMT_ENTROPY:
+        data->pixelformat = IMGDATA_PIX_FMT_ENTROPY;
         break;
 
       default: /* V4L2_PIX_FMT_JPEG_WITH_SUBIMG */
@@ -691,8 +884,16 @@ static void convert_to_imgsensorfmt(FAR video_format_t *video,
         sensor->pixelformat = IMGSENSOR_PIX_FMT_RGB565;
         break;
 
+      case V4L2_PIX_FMT_RGB565X:
+        sensor->pixelformat = IMGSENSOR_PIX_FMT_RGB565X;
+        break;
+
       case V4L2_PIX_FMT_JPEG:
         sensor->pixelformat = IMGSENSOR_PIX_FMT_JPEG;
+        break;
+
+      case V4L2_PIX_FMT_ENTROPY:
+        sensor->pixelformat = IMGSENSOR_PIX_FMT_ENTROPY;
         break;
 
       default: /* V4L2_PIX_FMT_JPEG_WITH_SUBIMG */
@@ -782,11 +983,25 @@ static int start_capture(FAR struct capture_mng_s *cmng,
                          FAR struct v4l2_fract *interval,
                          uintptr_t bufaddr, uint32_t bufsize)
 {
-  video_format_t c_fmt[MAX_CAPTURE_FMT];
-  imgdata_format_t df[MAX_CAPTURE_FMT];
-  imgsensor_format_t sf[MAX_CAPTURE_FMT];
+  video_format_t c_fmt[MAX_CAPTURE_FMT] =
+    {
+      0
+    };
+
+  imgdata_format_t df[MAX_CAPTURE_FMT] =
+    {
+      0
+    };
+
+  imgsensor_format_t sf[MAX_CAPTURE_FMT] =
+    {
+      0
+    };
+
   imgdata_interval_t di;
   imgsensor_interval_t si;
+  imgsensor_stream_type_t stream_type;
+  int ret;
 
   ASSERT(fmt && interval && cmng->imgsensor && cmng->imgdata);
 
@@ -799,15 +1014,39 @@ static int start_capture(FAR struct capture_mng_s *cmng,
   convert_to_imgsensorfmt(&fmt[CAPTURE_FMT_SUB], &sf[IMGSENSOR_FMT_SUB]);
   convert_to_imgsensorinterval(interval, &si);
 
-  IMGDATA_SET_BUF(cmng->imgdata,
-     nr_fmt, df, (FAR uint8_t *)bufaddr, bufsize);
-  IMGDATA_START_CAPTURE(cmng->imgdata,
-     nr_fmt, df, &di, complete_capture, cmng);
-  IMGSENSOR_START_CAPTURE(cmng->imgsensor,
-     type == V4L2_BUF_TYPE_VIDEO_CAPTURE ?
-     IMGSENSOR_STREAM_TYPE_VIDEO : IMGSENSOR_STREAM_TYPE_STILL,
-     nr_fmt, sf, &si);
-  return OK;
+  stream_type = type == V4L2_BUF_TYPE_VIDEO_CAPTURE ?
+                IMGSENSOR_STREAM_TYPE_VIDEO :
+                IMGSENSOR_STREAM_TYPE_STILL;
+
+  ret = IMGDATA_SET_BUF(cmng->imgdata, nr_fmt, df,
+                        (FAR uint8_t *)bufaddr, bufsize);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  ret = IMGDATA_START_CAPTURE(cmng->imgdata, nr_fmt, df, &di,
+                              complete_capture, cmng);
+  if (ret < 0)
+    {
+      /* Nothing started, so there is nothing to unwind. */
+
+      return ret;
+    }
+
+  ret = IMGSENSOR_START_CAPTURE(cmng->imgsensor, stream_type,
+                                nr_fmt, sf, &si);
+  if (ret < 0)
+    {
+      /* The sensor never started, so only the data half is rolled back.
+       * Calling the sensor's stop here would ask it to tear down a stream
+       * it never opened.
+       */
+
+      IMGDATA_STOP_CAPTURE(cmng->imgdata);
+    }
+
+  return ret;
 }
 
 static void stop_capture(FAR struct capture_mng_s *cmng,
@@ -821,28 +1060,35 @@ static void stop_capture(FAR struct capture_mng_s *cmng,
     IMGSENSOR_STREAM_TYPE_VIDEO : IMGSENSOR_STREAM_TYPE_STILL);
 }
 
-static void change_capture_state(FAR capture_mng_t *cmng,
-                                 enum capture_state_e next_state)
+static int change_capture_state(FAR capture_mng_t *cmng,
+                                enum capture_state_e next_state)
 {
   enum capture_state_e current_state = cmng->capture_inf.state;
   enum capture_state_e updated_next_state = next_state;
+  int ret;
 
   if (current_state != CAPTURE_STATE_CAPTURE &&
       next_state    == CAPTURE_STATE_CAPTURE)
     {
       FAR vbuf_container_t *container =
         video_framebuff_get_vacant_container(&cmng->capture_inf.bufinf);
+
       if (container != NULL)
         {
+          ret = start_capture(cmng,
+                              V4L2_BUF_TYPE_VIDEO_CAPTURE,
+                              cmng->capture_inf.nr_fmt,
+                              cmng->capture_inf.fmt,
+                              &cmng->capture_inf.clip,
+                              &cmng->capture_inf.frame_interval,
+                              container->buf.m.userptr,
+                              container->buf.length);
+          if (ret < 0)
+            {
+              return ret;
+            }
+
           cmng->capture_inf.seqnum = 0;
-          start_capture(cmng,
-                        V4L2_BUF_TYPE_VIDEO_CAPTURE,
-                        cmng->capture_inf.nr_fmt,
-                        cmng->capture_inf.fmt,
-                        &cmng->capture_inf.clip,
-                        &cmng->capture_inf.frame_interval,
-                        container->buf.m.userptr,
-                        container->buf.length);
         }
       else
         {
@@ -852,10 +1098,11 @@ static void change_capture_state(FAR capture_mng_t *cmng,
   else if (current_state == CAPTURE_STATE_CAPTURE &&
            next_state    != CAPTURE_STATE_CAPTURE)
     {
-          stop_capture(cmng, V4L2_BUF_TYPE_VIDEO_CAPTURE);
+      stop_capture(cmng, V4L2_BUF_TYPE_VIDEO_CAPTURE);
     }
 
   cmng->capture_inf.state = updated_next_state;
+  return OK;
 }
 
 static bool is_taking_still_picture(FAR capture_mng_t *cmng)
@@ -1198,11 +1445,16 @@ static void cleanup_streamresources(FAR capture_type_inf_t *type_inf,
 
       type_inf->bufheap = NULL;
     }
+
+#ifdef CONFIG_DMA_SHARED_BUFFER
+  capture_dmabuf_clear(type_inf);
+#endif
 }
 
 static void cleanup_scene_parameter(FAR capture_scene_params_t **vsp)
 {
   FAR capture_scene_params_t *sp = *vsp;
+
   ASSERT(sp);
 
   if (sp->gamma_curve != NULL)
@@ -1263,9 +1515,21 @@ static int validate_frame_setting(FAR capture_mng_t *cmng,
                                   FAR struct v4l2_rect *clip,
                                   FAR struct v4l2_fract *interval)
 {
-  video_format_t c_fmt[MAX_CAPTURE_FMT];
-  imgdata_format_t df[MAX_CAPTURE_FMT];
-  imgsensor_format_t sf[MAX_CAPTURE_FMT];
+  video_format_t c_fmt[MAX_CAPTURE_FMT] =
+    {
+      0
+    };
+
+  imgdata_format_t df[MAX_CAPTURE_FMT] =
+    {
+      0
+    };
+
+  imgsensor_format_t sf[MAX_CAPTURE_FMT] =
+    {
+      0
+    };
+
   imgdata_interval_t di;
   imgsensor_interval_t si;
   int ret;
@@ -1303,6 +1567,13 @@ static size_t get_bufsize(FAR video_format_t *vf)
   uint32_t height = vf->height;
   size_t ret = width * height;
 
+  if (vf->sizeimage > 0 &&
+      (vf->pixelformat == V4L2_PIX_FMT_JPEG ||
+       vf->pixelformat == V4L2_PIX_FMT_ENTROPY))
+    {
+      return vf->sizeimage;
+    }
+
   switch (vf->pixelformat)
     {
       case V4L2_PIX_FMT_NV12:
@@ -1311,9 +1582,26 @@ static size_t get_bufsize(FAR video_format_t *vf)
       case V4L2_PIX_FMT_YUYV:
       case V4L2_PIX_FMT_UYVY:
       case V4L2_PIX_FMT_RGB565:
-      case V4L2_PIX_FMT_JPEG:
+      case V4L2_PIX_FMT_RGB565X:
       default:
         return ret * 2;
+      case V4L2_PIX_FMT_JPEG:
+      case V4L2_PIX_FMT_ENTROPY:
+        return ret;
+    }
+}
+
+static bool is_bufsize_exact(FAR video_format_t *vf)
+{
+  switch (vf->pixelformat)
+    {
+      case V4L2_PIX_FMT_JPEG:
+      case V4L2_PIX_FMT_ENTROPY:
+        return vf->sizeimage > 0;
+      case V4L2_PIX_FMT_JPEG_WITH_SUBIMG:
+        return false;
+      default:
+        return true;
     }
 }
 
@@ -1947,10 +2235,17 @@ static int complete_capture(uint8_t err_code,
   FAR vbuf_container_t *container = NULL;
   enum v4l2_buf_type buf_type;
   irqstate_t           flags;
-  imgdata_format_t df[MAX_CAPTURE_FMT];
-  video_format_t c_fmt[MAX_CAPTURE_FMT];
+  imgdata_format_t df[MAX_CAPTURE_FMT] =
+    {
+      0
+    };
 
-  flags = enter_critical_section();
+  video_format_t c_fmt[MAX_CAPTURE_FMT] =
+    {
+      0
+    };
+
+  flags = spin_lock_irqsave_nopreempt(&cmng->lock);
 
   buf_type = cmng->still_inf.state == CAPTURE_STATE_CAPTURE ?
                V4L2_BUF_TYPE_STILL_CAPTURE : V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -1958,8 +2253,18 @@ static int complete_capture(uint8_t err_code,
   type_inf = get_capture_type_inf(cmng, buf_type);
   if (type_inf == NULL)
     {
-      leave_critical_section(flags);
+      spin_unlock_irqrestore_nopreempt(&cmng->lock, flags);
       return -EINVAL;
+    }
+
+  /* Drop-frame callback (size=0): skip frame processing,
+   * go directly to set next buffer.
+   */
+
+  if (datasize == 0 &&
+      (cmng->imgdata->caps & IMGDATA_CAP_DROP_FRAME) != 0)
+    {
+      goto set_next_buf;
     }
 
   poll_notify(&type_inf->fds, 1, POLLIN);
@@ -1997,6 +2302,7 @@ static int complete_capture(uint8_t err_code,
       nxsem_post(&type_inf->wait_capture.dqbuf_wait_flg);
     }
 
+set_next_buf:
   if (type_inf->remaining_capnum == 0)
     {
       stop_capture(cmng, buf_type);
@@ -2015,7 +2321,8 @@ static int complete_capture(uint8_t err_code,
   else
     {
       container = video_framebuff_get_vacant_container(&type_inf->bufinf);
-      if (container == NULL)
+      if (container == NULL &&
+          (cmng->imgdata->caps & IMGDATA_CAP_DROP_FRAME) == 0)
         {
           stop_capture(cmng, buf_type);
           type_inf->state = CAPTURE_STATE_STREAMON;
@@ -2035,13 +2342,16 @@ static int complete_capture(uint8_t err_code,
           IMGDATA_SET_BUF(cmng->imgdata,
             type_inf->nr_fmt,
             df,
-            (FAR uint8_t *)container->buf.m.userptr,
-            container->buf.length);
-          container->buf.sequence = type_inf->seqnum++;
+            container ? (FAR uint8_t *)container->buf.m.userptr : NULL,
+            container ? container->buf.length : 0);
+          if (container != NULL)
+            {
+              container->buf.sequence = type_inf->seqnum++;
+            }
         }
     }
 
-  leave_critical_section(flags);
+  spin_unlock_irqrestore_nopreempt(&cmng->lock, flags);
   return OK;
 }
 
@@ -2139,12 +2449,16 @@ static int capture_reqbufs(FAR struct file *filep,
   FAR capture_mng_t *cmng = inode->i_private;
   FAR capture_type_inf_t *type_inf;
   struct imgdata_s *imgdata;
-  irqstate_t flags;
   int ret = OK;
 
   if (cmng == NULL || reqbufs == NULL)
     {
       return -EINVAL;
+    }
+
+  if (reqbufs->count == 0)
+    {
+      return 0;
     }
 
   imgdata  = cmng->imgdata;
@@ -2154,7 +2468,7 @@ static int capture_reqbufs(FAR struct file *filep,
       return -EINVAL;
     }
 
-  flags = enter_critical_section();
+  nxmutex_lock(&cmng->mutex);
 
   if (type_inf->state == CAPTURE_STATE_CAPTURE)
     {
@@ -2172,40 +2486,67 @@ static int capture_reqbufs(FAR struct file *filep,
       video_framebuff_change_mode(&type_inf->bufinf, reqbufs->mode);
       ret = video_framebuff_realloc_container(&type_inf->bufinf,
                                               reqbufs->count);
-      if (ret == OK && reqbufs->memory == V4L2_MEMORY_MMAP)
+      if (ret == OK)
         {
-          if (type_inf->bufheap != NULL)
+          if (reqbufs->memory == V4L2_MEMORY_MMAP)
             {
-              if (imgdata->ops->free)
+              if (type_inf->bufheap != NULL)
                 {
-                    imgdata->ops->free(imgdata, type_inf->bufheap);
+                  if (imgdata->ops->free)
+                    {
+                      imgdata->ops->free(imgdata, type_inf->bufheap);
+                    }
+                  else
+                    {
+                      kumm_free(type_inf->bufheap);
+                    }
+                }
+
+              if (imgdata->ops->alloc)
+                {
+                  type_inf->bufheap = imgdata->ops->alloc(imgdata, 32,
+                    reqbufs->count *
+                    get_bufsize(&type_inf->fmt[CAPTURE_FMT_MAIN]));
                 }
               else
                 {
-                  kumm_free(type_inf->bufheap);
+                  type_inf->bufheap = kumm_memalign(32, reqbufs->count *
+                    get_bufsize(&type_inf->fmt[CAPTURE_FMT_MAIN]));
+                }
+
+              if (type_inf->bufheap == NULL)
+                {
+                  ret = -ENOMEM;
                 }
             }
+#ifdef CONFIG_DMA_SHARED_BUFFER
+          else if (reqbufs->memory == V4L2_MEMORY_DMABUF)
+            {
+              /* For DMABUF import, no heap allocation needed.
+               * Buffers will be provided via fd in QBUF.
+               */
 
-          if (imgdata->ops->alloc)
-            {
-              type_inf->bufheap = imgdata->ops->alloc(imgdata, 32,
-                reqbufs->count *
-                get_bufsize(&type_inf->fmt[CAPTURE_FMT_MAIN]));
-            }
-          else
-            {
-              type_inf->bufheap = kumm_memalign(32, reqbufs->count *
-                get_bufsize(&type_inf->fmt[CAPTURE_FMT_MAIN]));
-            }
+              if (type_inf->bufheap != NULL)
+                {
+                  if (imgdata->ops->free)
+                    {
+                      imgdata->ops->free(imgdata, type_inf->bufheap);
+                    }
+                  else
+                    {
+                      kumm_free(type_inf->bufheap);
+                    }
 
-          if (type_inf->bufheap == NULL)
-            {
-              ret = -ENOMEM;
+                  type_inf->bufheap = NULL;
+                }
+
+              capture_dmabuf_clear(type_inf);
             }
+#endif
         }
     }
 
-  leave_critical_section(flags);
+  nxmutex_unlock(&cmng->mutex);
   return ret;
 }
 
@@ -2216,7 +2557,14 @@ static int capture_querybuf(FAR struct file *filep,
   FAR capture_mng_t *cmng = inode->i_private;
   FAR capture_type_inf_t *type_inf;
 
-  if (cmng == NULL || buf == NULL || buf->memory != V4L2_MEMORY_MMAP)
+#ifdef CONFIG_DMA_SHARED_BUFFER
+  if (cmng == NULL || buf == NULL ||
+      (buf->memory != V4L2_MEMORY_MMAP &&
+       buf->memory != V4L2_MEMORY_DMABUF))
+#else
+  if (cmng == NULL || buf == NULL ||
+      buf->memory != V4L2_MEMORY_MMAP)
+#endif
     {
       return -EINVAL;
     }
@@ -2233,7 +2581,10 @@ static int capture_querybuf(FAR struct file *filep,
     }
 
   buf->length = get_bufsize(&type_inf->fmt[CAPTURE_FMT_MAIN]);
-  buf->m.offset = buf->length * buf->index;
+  if (buf->memory == V4L2_MEMORY_MMAP)
+    {
+      buf->m.offset = buf->length * buf->index;
+    }
 
   return OK;
 }
@@ -2245,8 +2596,9 @@ static int capture_qbuf(FAR struct file *filep,
   FAR capture_mng_t *cmng = inode->i_private;
   FAR capture_type_inf_t *type_inf;
   FAR vbuf_container_t *container;
+  FAR vbuf_container_t *queued;
   enum capture_state_e next_capture_state;
-  irqstate_t flags;
+  int ret = OK;
 
   if (cmng == NULL || buf == NULL)
     {
@@ -2254,7 +2606,33 @@ static int capture_qbuf(FAR struct file *filep,
     }
 
   type_inf = get_capture_type_inf(cmng, buf->type);
-  if (type_inf == NULL)
+  if (type_inf == NULL ||
+      buf->index >= type_inf->bufinf.container_size)
+    {
+      return -EINVAL;
+    }
+
+#ifdef CONFIG_DMA_SHARED_BUFFER
+  if (buf->memory != V4L2_MEMORY_MMAP &&
+      buf->memory != V4L2_MEMORY_USERPTR &&
+      buf->memory != V4L2_MEMORY_DMABUF)
+#else
+  if (buf->memory != V4L2_MEMORY_MMAP &&
+      buf->memory != V4L2_MEMORY_USERPTR)
+#endif
+    {
+      return -EINVAL;
+    }
+
+  if (buf->memory == V4L2_MEMORY_MMAP && type_inf->bufheap == NULL)
+    {
+      return -EINVAL;
+    }
+
+  if (buf->memory == V4L2_MEMORY_USERPTR &&
+      (buf->m.userptr == 0 ||
+       (is_bufsize_exact(&type_inf->fmt[CAPTURE_FMT_MAIN]) &&
+        buf->length < get_bufsize(&type_inf->fmt[CAPTURE_FMT_MAIN]))))
     {
       return -EINVAL;
     }
@@ -2270,6 +2648,7 @@ static int capture_qbuf(FAR struct file *filep,
       return -ENOMEM;
     }
 
+  queued = container;
   memcpy(&container->buf, buf, sizeof(struct v4l2_buffer));
   if (buf->memory == V4L2_MEMORY_MMAP)
     {
@@ -2279,21 +2658,79 @@ static int capture_qbuf(FAR struct file *filep,
       container->buf.m.userptr = (unsigned long)(type_inf->bufheap +
                                  container->buf.length * buf->index);
     }
+#ifdef CONFIG_DMA_SHARED_BUFFER
+  else if (buf->memory == V4L2_MEMORY_DMABUF)
+    {
+      /* Import dmabuf: get buffer from fd, attach, and map */
+
+      FAR struct capture_dmabuf_s *dbinfo;
+
+      dbinfo = &type_inf->dmabufinf[buf->index];
+
+      /* Release previous import if any */
+
+      capture_dmabuf_release(type_inf, buf->index);
+
+      dbinfo->dmabuf = dma_buf_get(buf->m.fd);
+      if (dbinfo->dmabuf == NULL)
+        {
+          video_framebuff_free_container(&type_inf->bufinf, container);
+          return -EINVAL;
+        }
+
+      /* The size is only known once the fd is resolved, so this check
+       * cannot move up with the MMAP and USERPTR ones.  A dmabuf smaller
+       * than one frame would hand the lower half a target it may write
+       * past the end of.
+       */
+
+      if (dbinfo->dmabuf->size <
+          get_bufsize(&type_inf->fmt[CAPTURE_FMT_MAIN]))
+        {
+          dma_buf_put(dbinfo->dmabuf);
+          memset(dbinfo, 0, sizeof(*dbinfo));
+          video_framebuff_free_container(&type_inf->bufinf, container);
+          return -EINVAL;
+        }
+
+      dbinfo->attachment = dma_buf_attach(dbinfo->dmabuf);
+      if (dbinfo->attachment == NULL)
+        {
+          dma_buf_put(dbinfo->dmabuf);
+          memset(dbinfo, 0, sizeof(*dbinfo));
+          video_framebuff_free_container(&type_inf->bufinf, container);
+          return -ENOMEM;
+        }
+
+      dbinfo->dmaaddr = dma_buf_map_attachment(dbinfo->attachment,
+                                               DMA_BIDIRECTIONAL);
+      if (dbinfo->dmaaddr == 0)
+        {
+          dma_buf_detach(dbinfo->dmabuf, dbinfo->attachment);
+          dma_buf_put(dbinfo->dmabuf);
+          memset(dbinfo, 0, sizeof(*dbinfo));
+          video_framebuff_free_container(&type_inf->bufinf, container);
+          return -EFAULT;
+        }
+
+      dma_buf_begin_cpu_access(dbinfo->dmabuf, DMA_BIDIRECTIONAL);
+
+      container->buf.length = dbinfo->dmabuf->size;
+      container->buf.m.userptr = (unsigned long)dbinfo->dmaaddr;
+    }
+#endif
 
   video_framebuff_queue_container(&type_inf->bufinf, container);
 
   nxmutex_lock(&type_inf->lock_state);
-  flags = enter_critical_section();
   if (type_inf->state == CAPTURE_STATE_STREAMON)
     {
-      leave_critical_section(flags);
-
       if (buf->type == V4L2_BUF_TYPE_VIDEO_CAPTURE)
         {
           nxmutex_lock(&cmng->still_inf.lock_state);
           next_capture_state =
             estimate_next_capture_state(cmng, CAUSE_CAPTURE_START);
-          change_capture_state(cmng, next_capture_state);
+          ret = change_capture_state(cmng, next_capture_state);
           nxmutex_unlock(&cmng->still_inf.lock_state);
         }
       else
@@ -2302,26 +2739,38 @@ static int capture_qbuf(FAR struct file *filep,
             video_framebuff_get_vacant_container(&type_inf->bufinf);
           if (container != NULL)
             {
-              type_inf->seqnum = 0;
-              start_capture(cmng,
-                            buf->type,
-                            type_inf->nr_fmt,
-                            type_inf->fmt,
-                            &type_inf->clip,
-                            &type_inf->frame_interval,
-                            container->buf.m.userptr,
-                            container->buf.length);
-              type_inf->state = CAPTURE_STATE_CAPTURE;
+              ret = start_capture(cmng,
+                                  buf->type,
+                                  type_inf->nr_fmt,
+                                  type_inf->fmt,
+                                  &type_inf->clip,
+                                  &type_inf->frame_interval,
+                                  container->buf.m.userptr,
+                                  container->buf.length);
+              if (ret == OK)
+                {
+                  type_inf->seqnum = 0;
+                  type_inf->state = CAPTURE_STATE_CAPTURE;
+                }
             }
         }
     }
-  else
+
+  if (ret < 0 &&
+      video_framebuff_cancel_container(&type_inf->bufinf, queued))
     {
-      leave_critical_section(flags);
+#ifdef CONFIG_DMA_SHARED_BUFFER
+      if (buf->memory == V4L2_MEMORY_DMABUF)
+        {
+          capture_dmabuf_release(type_inf, buf->index);
+        }
+#endif
+
+      video_framebuff_free_container(&type_inf->bufinf, queued);
     }
 
   nxmutex_unlock(&type_inf->lock_state);
-  return OK;
+  return ret;
 }
 
 static int capture_dqbuf(FAR struct file *filep,
@@ -2333,7 +2782,7 @@ static int capture_dqbuf(FAR struct file *filep,
   FAR vbuf_container_t *container;
   FAR sem_t *dqbuf_wait_flg;
   enum capture_state_e next_capture_state;
-  irqstate_t flags;
+  int ret;
 
   if (cmng == NULL || buf == NULL)
     {
@@ -2366,11 +2815,15 @@ static int capture_dqbuf(FAR struct file *filep,
             {
               /* If start capture condition is satisfied, start capture */
 
-              flags = enter_critical_section();
+              nxmutex_lock(&cmng->mutex);
               next_capture_state =
                 estimate_next_capture_state(cmng, CAUSE_CAPTURE_DQBUF);
-              change_capture_state(cmng, next_capture_state);
-              leave_critical_section(flags);
+              ret = change_capture_state(cmng, next_capture_state);
+              nxmutex_unlock(&cmng->mutex);
+              if (ret < 0)
+                {
+                  return ret;
+                }
             }
 
           nxsem_wait_uninterruptible(dqbuf_wait_flg);
@@ -2453,6 +2906,7 @@ static int capture_g_fmt(FAR struct file *filep,
   fmt->fmt.pix.width = type_inf->fmt[CAPTURE_FMT_MAIN].width;
   fmt->fmt.pix.height = type_inf->fmt[CAPTURE_FMT_MAIN].height;
   fmt->fmt.pix.pixelformat = type_inf->fmt[CAPTURE_FMT_MAIN].pixelformat;
+  fmt->fmt.pix.sizeimage = type_inf->fmt[CAPTURE_FMT_MAIN].sizeimage;
 
   return OK;
 }
@@ -2499,6 +2953,7 @@ static int capture_s_fmt(FAR struct file *filep,
 
         type_inf->fmt[CAPTURE_FMT_SUB].width  = fmt->fmt.pix.width;
         type_inf->fmt[CAPTURE_FMT_SUB].height = fmt->fmt.pix.height;
+        type_inf->fmt[CAPTURE_FMT_SUB].sizeimage = fmt->fmt.pix.sizeimage;
         type_inf->fmt[CAPTURE_FMT_SUB].pixelformat =
             fmt->fmt.pix.pixelformat == V4L2_PIX_FMT_SUBIMG_UYVY ?
               V4L2_PIX_FMT_UYVY : V4L2_PIX_FMT_RGB565;
@@ -2508,6 +2963,7 @@ static int capture_s_fmt(FAR struct file *filep,
       default:
         type_inf->fmt[CAPTURE_FMT_MAIN].width  = fmt->fmt.pix.width;
         type_inf->fmt[CAPTURE_FMT_MAIN].height = fmt->fmt.pix.height;
+        type_inf->fmt[CAPTURE_FMT_MAIN].sizeimage = fmt->fmt.pix.sizeimage;
         type_inf->fmt[CAPTURE_FMT_MAIN].pixelformat =
                                           fmt->fmt.pix.pixelformat;
         type_inf->nr_fmt = 1;
@@ -2523,7 +2979,11 @@ static int capture_try_fmt(FAR struct file *filep,
   FAR struct inode *inode = filep->f_inode;
   FAR capture_mng_t *cmng = inode->i_private;
   FAR capture_type_inf_t *type_inf;
-  video_format_t vf[MAX_CAPTURE_FMT];
+  video_format_t vf[MAX_CAPTURE_FMT] =
+    {
+      0
+    };
+
   uint8_t nr_fmt;
 
   if (cmng == NULL || fmt == NULL)
@@ -2557,6 +3017,7 @@ static int capture_try_fmt(FAR struct file *filep,
                sizeof(video_format_t));
         vf[CAPTURE_FMT_SUB].width       = fmt->fmt.pix.width;
         vf[CAPTURE_FMT_SUB].height      = fmt->fmt.pix.height;
+        vf[CAPTURE_FMT_SUB].sizeimage   = fmt->fmt.pix.sizeimage;
         vf[CAPTURE_FMT_SUB].pixelformat =
             fmt->fmt.pix.pixelformat == V4L2_PIX_FMT_SUBIMG_UYVY ?
               V4L2_PIX_FMT_UYVY : V4L2_PIX_FMT_RGB565;
@@ -2566,12 +3027,15 @@ static int capture_try_fmt(FAR struct file *filep,
       case V4L2_PIX_FMT_YUYV:
       case V4L2_PIX_FMT_UYVY:
       case V4L2_PIX_FMT_RGB565:
+      case V4L2_PIX_FMT_RGB565X:
       case V4L2_PIX_FMT_JPEG:
+      case V4L2_PIX_FMT_ENTROPY:
       case V4L2_PIX_FMT_JPEG_WITH_SUBIMG:
         nr_fmt = 1;
         vf[CAPTURE_FMT_MAIN].width       = fmt->fmt.pix.width;
         vf[CAPTURE_FMT_MAIN].height      = fmt->fmt.pix.height;
         vf[CAPTURE_FMT_MAIN].pixelformat = fmt->fmt.pix.pixelformat;
+        vf[CAPTURE_FMT_MAIN].sizeimage   = fmt->fmt.pix.sizeimage;
         break;
 
       default:
@@ -2713,7 +3177,7 @@ static int capture_streamon(FAR struct file *filep,
     {
       next_capture_state =
         estimate_next_capture_state(cmng, CAUSE_CAPTURE_START);
-      change_capture_state(cmng, next_capture_state);
+      ret = change_capture_state(cmng, next_capture_state);
     }
 
   nxmutex_unlock(&type_inf->lock_state);
@@ -2727,7 +3191,6 @@ static int capture_streamoff(FAR struct file *filep,
   FAR capture_mng_t *cmng = inode->i_private;
   FAR capture_type_inf_t *type_inf;
   enum capture_state_e next_capture_state;
-  irqstate_t flags;
   int ret = OK;
 
   if (cmng == NULL || type == NULL)
@@ -2748,7 +3211,7 @@ static int capture_streamoff(FAR struct file *filep,
       return OK;
     }
 
-  flags = enter_critical_section();
+  nxmutex_lock(&cmng->mutex);
 
   if (type_inf->state == CAPTURE_STATE_STREAMOFF)
     {
@@ -2758,10 +3221,10 @@ static int capture_streamoff(FAR struct file *filep,
     {
       next_capture_state =
         estimate_next_capture_state(cmng, CAUSE_CAPTURE_STOP);
-      change_capture_state(cmng, next_capture_state);
+      ret = change_capture_state(cmng, next_capture_state);
     }
 
-  leave_critical_section(flags);
+  nxmutex_unlock(&cmng->mutex);
 
   return ret;
 }
@@ -2795,7 +3258,6 @@ static int capture_takepict_start(FAR struct file *filep,
   FAR capture_mng_t *cmng = inode->i_private;
   enum capture_state_e next_capture_state;
   FAR vbuf_container_t *container;
-  irqstate_t flags;
   int ret = OK;
 
   if (cmng == NULL)
@@ -2822,34 +3284,55 @@ static int capture_takepict_start(FAR struct file *filep,
 
       /* Control video stream prior to still stream */
 
-      flags = enter_critical_section();
-
+      nxmutex_lock(&cmng->mutex);
       next_capture_state = estimate_next_capture_state(cmng,
-                                                   CAUSE_STILL_START);
-      change_capture_state(cmng, next_capture_state);
-
-      leave_critical_section(flags);
+                                                       CAUSE_STILL_START);
+      ret = change_capture_state(cmng, next_capture_state);
+      nxmutex_unlock(&cmng->mutex);
 
       container =
         video_framebuff_get_vacant_container(&cmng->still_inf.bufinf);
-      if (container != NULL)
+      if (ret == OK && container != NULL)
         {
-          /* Start still stream capture */
-
-          start_capture(cmng,
-                        V4L2_BUF_TYPE_STILL_CAPTURE,
-                        cmng->still_inf.nr_fmt,
-                        cmng->still_inf.fmt,
-                        &cmng->still_inf.clip,
-                        &cmng->still_inf.frame_interval,
-                        container->buf.m.userptr,
-                        container->buf.length);
-
-          cmng->still_inf.state = CAPTURE_STATE_CAPTURE;
+          ret = start_capture(cmng,
+                              V4L2_BUF_TYPE_STILL_CAPTURE,
+                              cmng->still_inf.nr_fmt,
+                              cmng->still_inf.fmt,
+                              &cmng->still_inf.clip,
+                              &cmng->still_inf.frame_interval,
+                              container->buf.m.userptr,
+                              container->buf.length);
+          if (ret == OK)
+            {
+              cmng->still_inf.seqnum = 0;
+              cmng->still_inf.state = CAPTURE_STATE_CAPTURE;
+            }
         }
-      else
+      else if (ret == OK)
         {
           cmng->still_inf.state = CAPTURE_STATE_STREAMON;
+        }
+
+      if (ret < 0)
+        {
+          cmng->still_inf.state = CAPTURE_STATE_STREAMOFF;
+          cmng->still_inf.remaining_capnum = REMAINING_CAPNUM_INFINITY;
+
+          nxmutex_lock(&cmng->capture_inf.lock_state);
+          next_capture_state = estimate_next_capture_state(cmng,
+                                                           CAUSE_STILL_STOP);
+          if (change_capture_state(cmng, next_capture_state) < 0)
+            {
+              /* Resuming the video stream failed as well, and the state was
+               * left at STREAMON by change_capture_state().  Record what
+               * the lower half is really doing, or the next DQBUF waits
+               * forever for a stream that is not running.
+               */
+
+              cmng->capture_inf.state = CAPTURE_STATE_STREAMOFF;
+            }
+
+          nxmutex_unlock(&cmng->capture_inf.lock_state);
         }
     }
 
@@ -2863,7 +3346,6 @@ static int capture_takepict_stop(FAR struct file *filep,
   FAR struct inode *inode = filep->f_inode;
   FAR capture_mng_t *cmng = inode->i_private;
   enum capture_state_e next_capture_state;
-  irqstate_t flags;
   int ret = OK;
 
   if (cmng == NULL)
@@ -2880,13 +3362,13 @@ static int capture_takepict_stop(FAR struct file *filep,
     }
   else
     {
-      flags = enter_critical_section();
+      nxmutex_lock(&cmng->mutex);
       if (cmng->still_inf.state == CAPTURE_STATE_CAPTURE)
         {
           stop_capture(cmng, V4L2_BUF_TYPE_STILL_CAPTURE);
         }
 
-      leave_critical_section(flags);
+      nxmutex_unlock(&cmng->mutex);
 
       cmng->still_inf.state = CAPTURE_STATE_STREAMOFF;
       cmng->still_inf.remaining_capnum = REMAINING_CAPNUM_INFINITY;
@@ -2896,7 +3378,7 @@ static int capture_takepict_stop(FAR struct file *filep,
       nxmutex_lock(&cmng->capture_inf.lock_state);
       next_capture_state = estimate_next_capture_state(cmng,
                                                    CAUSE_STILL_STOP);
-      change_capture_state(cmng, next_capture_state);
+      ret = change_capture_state(cmng, next_capture_state);
       nxmutex_unlock(&cmng->capture_inf.lock_state);
     }
 
@@ -2910,7 +3392,11 @@ static int capture_s_selection(FAR struct file *filep,
   FAR struct inode *inode = filep->f_inode;
   FAR capture_mng_t *cmng = inode->i_private;
   FAR capture_type_inf_t *type_inf;
-  uint32_t p_u32[IMGSENSOR_CLIP_NELEM];
+  uint32_t p_u32[IMGSENSOR_CLIP_NELEM] =
+    {
+      0
+    };
+
   imgsensor_value_t val;
   uint32_t id;
   int ret;
@@ -3003,7 +3489,6 @@ static int capture_queryctrl(FAR struct file *filep,
 
   /* Replace to VIDIOC_QUERY_EXT_CTRL format */
 
-  ext_ctrl.ctrl_class = ctrl->ctrl_class;
   ext_ctrl.id         = ctrl->id;
 
   ret = capture_query_ext_ctrl(filep, &ext_ctrl);
@@ -3024,6 +3509,7 @@ static int capture_queryctrl(FAR struct file *filep,
 
   /* Replace gotten value to VIDIOC_QUERYCTRL */
 
+  ctrl->id            = ext_ctrl.id;
   ctrl->type          = ext_ctrl.type;
   ctrl->minimum       = ext_ctrl.minimum;
   ctrl->maximum       = ext_ctrl.maximum;
@@ -3044,6 +3530,7 @@ static int capture_query_ext_ctrl(FAR struct file *filep,
   imgsensor_capability_range_t *range = &value.u.range;
   imgsensor_capability_discrete_t *disc = &value.u.discrete;
   imgsensor_capability_elems_t *elem = &value.u.elems;
+  uint32_t id;
   int ret;
 
   if (cmng == NULL || attr == NULL)
@@ -3052,6 +3539,57 @@ static int capture_query_ext_ctrl(FAR struct file *filep,
     }
 
   ASSERT(cmng->imgsensor);
+
+  id = attr->id;
+
+  /* Handle V4L2_CTRL_FLAG_NEXT_CTRL: find the next supported control
+   * after the given ID by iterating through known CID ranges.
+   */
+
+  if (id & (V4L2_CTRL_FLAG_NEXT_CTRL | V4L2_CTRL_FLAG_NEXT_COMPOUND))
+    {
+      static const uint16_t cid_ranges[][2] =
+        {
+          { V4L2_CTRL_CLASS_USER,   V4L2_CID_USER_LAST   },
+          { V4L2_CTRL_CLASS_CAMERA, V4L2_CID_CAMERA_LAST },
+          { V4L2_CTRL_CLASS_FLASH,  V4L2_CID_FLASH_LAST  },
+          { V4L2_CTRL_CLASS_JPEG,   V4L2_CID_JPEG_LAST   },
+        };
+
+      uint32_t start = (id & ~(V4L2_CTRL_FLAG_NEXT_CTRL |
+                              V4L2_CTRL_FLAG_NEXT_COMPOUND)) + 1;
+      size_t i;
+
+      for (i = 0; i < nitems(cid_ranges); i++)
+        {
+          uint32_t cid;
+          uint32_t range_start = cid_ranges[i][0];
+          uint32_t range_end   = cid_ranges[i][1];
+
+          cid = start > range_start ? start : range_start;
+          for (; cid <= range_end; cid++)
+            {
+              if (cid == V4L2_CID_SCENE_MODE)
+                {
+                  id = cid;
+                  goto found;
+                }
+
+              ret = IMGSENSOR_GET_SUPPORTED_VALUE(cmng->imgsensor,
+                                                  cid, &value);
+              if (ret == OK)
+                {
+                  id = cid;
+                  goto found;
+                }
+            }
+        }
+
+      return -EINVAL; /* No more controls */
+
+found:
+      attr->id = id;
+    }
 
   attr->flags      = 0;
   attr->elem_size  = 0;
@@ -3257,10 +3795,12 @@ static int capture_g_ext_ctrls(FAR struct file *filep,
         }
       else
         {
+          imgsensor_value_t value;
+
           ret = IMGSENSOR_GET_VALUE(cmng->imgsensor,
                   control->id,
                   control->size,
-                  (imgsensor_value_t *)&control->value64);
+                  &value);
           if (ret < 0)
             {
               /* Set cnt in that error occurred */
@@ -3268,6 +3808,8 @@ static int capture_g_ext_ctrls(FAR struct file *filep,
               ctrls->error_idx = cnt;
               return ret;
             }
+
+          control->value64 = value.value64;
         }
     }
 
@@ -3422,7 +3964,7 @@ static int capture_enum_fmt(FAR struct file *filep,
 
   if (cmng->imgsensor && cmng->imgsensor->fmtdescs)
     {
-      if (f->index > cmng->imgsensor->fmtdescs_num)
+      if (f->index >= cmng->imgsensor->fmtdescs_num)
         {
           return -EINVAL;
         }
@@ -3460,7 +4002,7 @@ static int capture_enum_frmsize(FAR struct file *filep,
 
   if (cmng->imgsensor && cmng->imgsensor->frmsizes)
     {
-      if (f->index > cmng->imgsensor->frmsizes_num)
+      if (f->index >= cmng->imgsensor->frmsizes_num)
         {
           return -EINVAL;
         }
@@ -3505,7 +4047,7 @@ static int capture_enum_frminterval(FAR struct file *filep,
 
   if (cmng->imgsensor && cmng->imgsensor->frmintervals)
     {
-      if (f->index > cmng->imgsensor->frmintervals_num)
+      if (f->index >= cmng->imgsensor->frmintervals_num)
         {
           return -EINVAL;
         }
@@ -3537,6 +4079,68 @@ static int capture_enum_frminterval(FAR struct file *filep,
   return 0;
 }
 
+#ifdef CONFIG_DMA_SHARED_BUFFER
+static int capture_expbuf(FAR struct file *filep,
+                          FAR struct v4l2_exportbuffer *ebuf)
+{
+  FAR struct inode *inode = filep->f_inode;
+  FAR capture_mng_t *cmng = inode->i_private;
+  FAR capture_type_inf_t *type_inf;
+  struct dma_buf_export_info exp_info;
+  FAR v4l2_buffer_t *buf;
+  struct dma_buf *dbuf;
+  int ret;
+
+  type_inf = get_capture_type_inf(cmng, ebuf->type);
+  if (type_inf == NULL)
+    {
+      return -EINVAL;
+    }
+
+  if (ebuf->index >= type_inf->bufinf.container_size)
+    {
+      return -EINVAL;
+    }
+
+  buf = kmm_zalloc(sizeof(v4l2_buffer_t));
+  if (buf == NULL)
+    {
+      return -ENOMEM;
+    }
+
+  buf->index = ebuf->index;
+  buf->length = get_bufsize(&type_inf->fmt[CAPTURE_FMT_MAIN]);
+  buf->m.vaddr = type_inf->bufheap + ebuf->index * buf->length;
+
+  memset(&exp_info, 0, sizeof(exp_info));
+  exp_info.priv = buf;
+  exp_info.size = buf->length;
+  exp_info.ops = &g_capture_dma_buf_ops;
+  exp_info.flags = ebuf->flags;
+  dbuf = dma_buf_export(&exp_info);
+  if (!dbuf)
+    {
+      verr("dma_buf_export failed\n");
+      kmm_free(buf);
+      return -EINVAL;
+    }
+
+  ret = dma_buf_fd(dbuf, ebuf->flags);
+  dma_buf_put(dbuf);
+  if (ret < 0)
+    {
+      verr("dma_buf_fd failed\n");
+      return ret;
+    }
+
+  ebuf->fd = ret;
+
+  vinfo("dma_buf_export fd: 0x%" PRIx32 "\n", ebuf->fd);
+
+  return 0;
+}
+#endif
+
 /****************************************************************************
  * File Opterations Functions
  ****************************************************************************/
@@ -3552,7 +4156,14 @@ static int capture_open(FAR struct file *filep)
       return -EINVAL;
     }
 
-  nxmutex_lock(&cmng->lock_open_num);
+  nxmutex_lock(&cmng->mutex);
+
+  if (cmng->unlinked)
+    {
+      nxmutex_unlock(&cmng->mutex);
+      return -ENODEV;
+    }
+
   if (cmng->open_num == 0)
     {
       /* Only in first execution, open device */
@@ -3579,7 +4190,7 @@ static int capture_open(FAR struct file *filep)
       cmng->open_num++;
     }
 
-  nxmutex_unlock(&cmng->lock_open_num);
+  nxmutex_unlock(&cmng->mutex);
   return ret;
 }
 
@@ -3593,7 +4204,7 @@ static int capture_close(FAR struct file *filep)
       return -EINVAL;
     }
 
-  nxmutex_lock(&cmng->lock_open_num);
+  nxmutex_lock(&cmng->mutex);
 
   if (--cmng->open_num == 0)
     {
@@ -3603,17 +4214,17 @@ static int capture_close(FAR struct file *filep)
 #ifndef CONFIG_DISABLE_PSEUDOFS_OPERATIONS
       if (cmng->unlinked)
         {
-          nxmutex_unlock(&cmng->lock_open_num);
-          nxmutex_destroy(&cmng->lock_open_num);
-          kmm_free(cmng);
           inode->i_private = NULL;
+          nxmutex_unlock(&cmng->mutex);
+          nxmutex_destroy(&cmng->mutex);
+          kmm_free(cmng);
           return OK;
         }
 
 #endif
     }
 
-  nxmutex_unlock(&cmng->lock_open_num);
+  nxmutex_unlock(&cmng->mutex);
   return OK;
 }
 
@@ -3645,7 +4256,7 @@ static int capture_mmap(FAR struct file *filep,
 }
 
 static int capture_poll(FAR struct file *filep,
-                        FAR struct pollfd *fds, bool setup)
+                        FAR struct pollfd_s *fds, bool setup)
 {
   FAR struct inode *inode = filep->f_inode;
   FAR capture_mng_t *cmng = inode->i_private;
@@ -3667,7 +4278,7 @@ static int capture_poll(FAR struct file *filep,
       return -EINVAL;
     }
 
-  flags = enter_critical_section();
+  flags = spin_lock_irqsave_nopreempt(&cmng->lock);
 
   if (setup)
     {
@@ -3682,17 +4293,19 @@ static int capture_poll(FAR struct file *filep,
         }
       else
         {
-          leave_critical_section(flags);
+          spin_unlock_irqrestore_nopreempt(&cmng->lock, flags);
           return -EBUSY;
         }
     }
   else if (fds->priv)
     {
-      type_inf->fds = NULL;
+      FAR struct pollfd_s **slot = (FAR struct pollfd_s **)fds->priv;
+
+      *slot         = NULL;
       fds->priv     = NULL;
     }
 
-  leave_critical_section(flags);
+  spin_unlock_irqrestore_nopreempt(&cmng->lock, flags);
 
   return OK;
 }
@@ -3707,18 +4320,19 @@ static int capture_unlink(FAR struct inode *inode)
       return -EINVAL;
     }
 
-  nxmutex_lock(&cmng->lock_open_num);
+  nxmutex_lock(&cmng->mutex);
+  cmng->unlinked = true;
+
   if (cmng->open_num == 0)
     {
-      nxmutex_unlock(&cmng->lock_open_num);
-      nxmutex_destroy(&cmng->lock_open_num);
-      kmm_free(cmng);
       inode->i_private = NULL;
+      nxmutex_unlock(&cmng->mutex);
+      nxmutex_destroy(&cmng->mutex);
+      kmm_free(cmng);
     }
   else
     {
-      cmng->unlinked = true;
-      nxmutex_unlock(&cmng->lock_open_num);
+      nxmutex_unlock(&cmng->mutex);
     }
 
   return OK;
@@ -3779,7 +4393,11 @@ int capture_register(FAR const char *devpath,
 
   /* Initialize mutex */
 
-  nxmutex_init(&cmng->lock_open_num);
+  nxmutex_init(&cmng->mutex);
+
+  /* Initialize spinlock */
+
+  spin_lock_init(&cmng->lock);
 
   /* Register the character driver */
 
@@ -3787,7 +4405,7 @@ int capture_register(FAR const char *devpath,
   if (ret < 0)
     {
       verr("Failed to register driver: %d\n", ret);
-      nxmutex_destroy(&cmng->lock_open_num);
+      nxmutex_destroy(&cmng->mutex);
       kmm_free(cmng);
       return ret;
     }

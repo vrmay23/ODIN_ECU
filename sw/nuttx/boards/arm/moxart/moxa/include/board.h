@@ -175,7 +175,7 @@
 #define LED_SIGNAL        2 /* In a signal handler     N/C  GLOW  OFF      */
 #define LED_ASSERTION     2 /* An assertion failed     N/C  GLOW  OFF      */
 #define LED_PANIC         3 /* The system has crashed  N/C  N/C   Blinking */
-#define LED_PANIC         3 /* MCU is is sleep mode    ---- Not used ----  */
+#define LED_PANIC         3 /* MCU is in sleep mode    ---- Not used ----  */
 
 #undef CONFIG_SUPPRESS_SERIAL_INTS
 
@@ -197,13 +197,9 @@
 
 #ifndef __ASSEMBLY__
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -213,7 +209,6 @@ extern "C"
 inline void ftintc010_set_trig_mode(int irq, int mode);
 inline void ftintc010_set_trig_level(int irq, int level);
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

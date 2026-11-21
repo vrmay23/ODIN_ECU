@@ -33,6 +33,7 @@
 #include <libgen.h>
 #include <assert.h>
 #include <errno.h>
+#include <unistd.h>
 
 #include <nuttx/fs/fs.h>
 #include <nuttx/lib/lib.h>
@@ -66,27 +67,58 @@
 
 #ifndef CONFIG_DISABLE_PSEUDOFS_OPERATIONS
 static int pseudorename(FAR const char *oldpath, FAR struct inode *oldinode,
+                        FAR struct inode *oldparent,
                         FAR const char *newpath)
 {
   struct inode_search_s newdesc;
   FAR struct inode *newinode;
   FAR char *subdir = NULL;
-#ifdef CONFIG_FS_NOTIFY
   bool isdir = INODE_IS_PSEUDODIR(oldinode);
-#endif
+  size_t oldlen;
   int ret;
+
+  /* Hold the inode tree lock across resolve / permission checks / mutate
+   * so symbolic links cannot be swapped between check and use.
+   * Destination parent permissions are enforced by inode_reserve().
+   */
+
+  inode_lock();
+
+  ret = inode_search_setup(&newdesc, newpath, true);
+  if (ret < 0)
+    {
+      goto errout_with_lock;
+    }
+
+  /* Ancestor X_OK was already checked by rename() via
+   * inode_checkpathperm(oldinode, ...).  Still require parent W_OK here
+   * under the tree lock before mutating.
+   */
+
+  ret = inode_checkperm(oldparent, W_OK);
+  if (ret < 0)
+    {
+      goto errout_with_newsearch;
+    }
+
+  /* It is an error to rename an inode to a path below itself */
+
+  oldlen = strlen(oldpath);
+  if (strncmp(newpath, oldpath, oldlen) == 0 && newpath[oldlen] == '/')
+    {
+      ret = -EINVAL;
+      goto errout_with_newsearch;
+    }
 
   /* According to POSIX, any new inode at this path should be removed
    * first, provided that it is not a directory.
    */
 
-  SETUP_SEARCH(&newdesc, newpath, true);
-  ret = inode_find(&newdesc);
+  ret = inode_search(&newdesc, &newinode);
   if (ret >= 0)
     {
       /* We found it.  Get the search results */
 
-      newinode = newdesc.node;
       DEBUGASSERT(newinode != NULL);
 
       /* If the old and new inodes are the same, then this is an attempt to
@@ -95,9 +127,8 @@ static int pseudorename(FAR const char *oldpath, FAR struct inode *oldinode,
 
       if (oldinode == newinode)
         {
-          inode_release(newinode);
           ret = OK;
-          goto errout; /* Same name, this is not an error case. */
+          goto errout_with_newsearch;
         }
 
 #ifndef CONFIG_DISABLE_MOUNTPOINT
@@ -105,9 +136,8 @@ static int pseudorename(FAR const char *oldpath, FAR struct inode *oldinode,
 
       if (INODE_IS_MOUNTPT(newinode))
         {
-          inode_release(newinode);
           ret = -EXDEV;
-          goto errout;
+          goto errout_with_newsearch;
         }
 #endif
 
@@ -115,7 +145,11 @@ static int pseudorename(FAR const char *oldpath, FAR struct inode *oldinode,
        * directory (i.e, an operation-less inode or an inode with children)?
        */
 
-      if (newinode->u.i_ops == NULL || newinode->i_child != NULL)
+      if ((newinode->u.i_ops == NULL || newinode->i_child != NULL)
+#ifdef CONFIG_FS_LINKS
+          && !INODE_IS_HARDLINK(newinode)
+#endif
+         )
         {
           FAR char *subdirname;
 
@@ -130,7 +164,7 @@ static int pseudorename(FAR const char *oldpath, FAR struct inode *oldinode,
             {
               subdir = NULL;
               ret = -ENOMEM;
-              goto errout;
+              goto errout_with_newsearch;
             }
 
           newpath = subdir;
@@ -147,13 +181,24 @@ static int pseudorename(FAR const char *oldpath, FAR struct inode *oldinode,
            * won't really be removed until we call inode_release();
            */
 
-          inode_remove(newpath);
+          if (isdir)
+            {
+              /* It is an error to rename a directory to a file */
+
+              ret = -ENOTDIR;
+              goto errout_with_newsearch;
+            }
+
+          ret = inode_remove(newpath);
+          if (ret < 0 && ret != -EBUSY)
+            {
+              goto errout_with_newsearch;
+            }
+
 #ifdef CONFIG_FS_NOTIFY
           notify_unlink(newpath);
 #endif
         }
-
-      inode_release(newinode);
     }
 
   /* Create a new, empty inode at the destination location.
@@ -161,17 +206,10 @@ static int pseudorename(FAR const char *oldpath, FAR struct inode *oldinode,
    * of  zero.
    */
 
-  inode_lock();
   ret = inode_reserve(newpath, 0777, &newinode);
   if (ret < 0)
     {
-      /* It is an error if a node at newpath already exists in the tree
-       * OR if we fail to allocate memory for the new inode (and possibly
-       * any new intermediate path segments).
-       */
-
-      ret = -EEXIST;
-      goto errout_with_lock;
+      goto errout_with_newsearch;
     }
 
   /* Copy the inode state from the old inode to the newly allocated inode */
@@ -189,7 +227,7 @@ static int pseudorename(FAR const char *oldpath, FAR struct inode *oldinode,
 #endif
   newinode->i_private = oldinode->i_private; /* Per inode driver private data */
 
-#ifdef CONFIG_PSEUDOFS_SOFTLINKS
+#ifdef CONFIG_FS_LINKS
   /* Prevent the link target string from being deallocated.  The pointer to
    * the allocated link target path was copied above (under the guise of
    * u.i_ops).  Now we must nullify the u.i_link pointer so that it is not
@@ -216,7 +254,7 @@ static int pseudorename(FAR const char *oldpath, FAR struct inode *oldinode,
       /* Remove the new node we just recreated */
 
       inode_remove(newpath);
-      goto errout_with_lock;
+      goto errout_with_newsearch;
     }
 
   /* Remove all of the children from the unlinked inode */
@@ -224,6 +262,9 @@ static int pseudorename(FAR const char *oldpath, FAR struct inode *oldinode,
   oldinode->i_child  = NULL;
   oldinode->i_parent = NULL;
   ret = OK;
+
+errout_with_newsearch:
+  inode_search_release(&newdesc);
 
 errout_with_lock:
   inode_unlock();
@@ -235,8 +276,6 @@ errout_with_lock:
     }
 #endif
 
-errout:
-  RELEASE_SEARCH(&newdesc);
   if (subdir != NULL)
     {
       fs_heap_free(subdir);
@@ -262,11 +301,9 @@ static int mountptrename(FAR const char *oldpath, FAR struct inode *oldinode,
   struct inode_search_s newdesc;
   FAR struct inode *newinode;
   FAR const char *newrelpath;
-  FAR char *subdir = NULL;
-#ifdef CONFIG_FS_NOTIFY
+  bool newexists = false;
   bool newisdir = false;
   bool oldisdir = false;
-#endif
   int ret;
 
   DEBUGASSERT(oldinode->u.i_mops);
@@ -286,8 +323,13 @@ static int mountptrename(FAR const char *oldpath, FAR struct inode *oldinode,
    * mountpoint
    */
 
-  SETUP_SEARCH(&newdesc, newpath, true);
-  ret = inode_find(&newdesc);
+  ret = inode_search_setup(&newdesc, newpath, true);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  ret = inode_find(&newdesc, &newinode);
   if (ret < 0)
     {
       /* There is no mountpoint that includes in this path */
@@ -297,7 +339,6 @@ static int mountptrename(FAR const char *oldpath, FAR struct inode *oldinode,
 
   /* Get the search results */
 
-  newinode   = newdesc.node;
   newrelpath = newdesc.relpath;
   DEBUGASSERT(newinode != NULL && newrelpath != NULL);
 
@@ -322,111 +363,155 @@ static int mountptrename(FAR const char *oldpath, FAR struct inode *oldinode,
   /* Does a directory entry already exist at the 'newrelpath'?  And is it
    * not the same directory entry that we are moving?
    *
-   * If the directory entry at the newrelpath is a regular file, then that
-   * file should be removed first.
-   *
-   * If the directory entry at the target is a directory, then the source
-   * file should be moved "under" the directory, i.e., if newrelpath is a
-   * directory, then rename(b,a) should use move the oldrelpath should be
-   * moved as if rename(b,a/basename(b)) had been called.
+   * The rename replaces a regular file or an empty directory at the
+   * newrelpath.  It fails with ENOTEMPTY for a non-empty directory.
    */
 
+#ifdef CONFIG_FS_LINKS
+  if (oldinode->u.i_mops->lstat != NULL || oldinode->u.i_mops->stat != NULL)
+#else
   if (oldinode->u.i_mops->stat != NULL)
+#endif
     {
-      struct stat buf;
+      struct stat oldbuf;
+      struct stat newbuf;
 
-      ret = oldinode->u.i_mops->stat(oldinode, newrelpath, &buf);
+#ifdef CONFIG_FS_LINKS
+      /* Use lstat if available to avoid dereferencing symlinks */
+
+      if (oldinode->u.i_mops->lstat)
+        {
+          ret = oldinode->u.i_mops->lstat(oldinode, oldrelpath, &oldbuf);
+        }
+      else
+#endif
+        {
+          ret = oldinode->u.i_mops->stat(oldinode, oldrelpath, &oldbuf);
+        }
+
+      if (ret < 0)
+        {
+          goto errout_with_newinode;
+        }
+
+      oldisdir = S_ISDIR(oldbuf.st_mode);
+
+      /* It is an error to rename a directory into one of its own
+       * subdirectories (new is below old), whether new exists or not.
+       */
+
+      if (oldisdir)
+        {
+          size_t oldlen = strlen(oldrelpath);
+
+          if (strncmp(newrelpath, oldrelpath, oldlen) == 0 &&
+              newrelpath[oldlen] == '/')
+            {
+              ret = -EINVAL;
+              goto errout_with_newinode;
+            }
+        }
+
+#ifdef CONFIG_FS_LINKS
+      /* Use lstat if available to avoid dereferencing symlinks */
+
+      if (oldinode->u.i_mops->lstat)
+        {
+          ret = oldinode->u.i_mops->lstat(oldinode, newrelpath, &newbuf);
+        }
+      else
+#endif
+        {
+          ret = oldinode->u.i_mops->stat(oldinode, newrelpath, &newbuf);
+        }
+
       if (ret >= 0)
         {
-          /* Is the directory entry a directory? */
+          /* If old and new refer to the same file (same st_dev and
+           * st_ino), POSIX requires rename() to return success without
+           * doing anything.  Both names must remain intact.
+           *
+           * Guard: only trust st_ino when it is non-zero.  Several
+           * filesystems (tmpfs, littlefs, fat) do not populate st_ino,
+           * leaving it 0 for every file.  Without this guard, any two
+           * distinct files would be mistaken for hard links to the same
+           * inode, causing rename() to skip the actual operation.
+           */
 
-#ifdef CONFIG_FS_NOTIFY
-          newisdir = S_ISDIR(buf.st_mode);
-          if (newisdir)
-#else
-          if (S_ISDIR(buf.st_mode))
-#endif
+          if (oldbuf.st_ino != 0 &&
+              oldbuf.st_dev == newbuf.st_dev &&
+              oldbuf.st_ino == newbuf.st_ino)
             {
-              FAR char *subdirname;
+              ret = OK;
+              goto errout_with_newinode;
+            }
 
-              /* Yes.. In this case, the target of the rename must be a
-               * subdirectory of newinode, not the newinode itself.  For
-               * example: mv b a/ must move b to a/b.
-               */
+          newisdir = S_ISDIR(newbuf.st_mode);
 
-              subdirname = basename((FAR char *)oldrelpath);
+          /* Is the new path a directory? */
 
-              /* Special case the root directory */
+          if (newisdir)
+            {
+              /* It is an error to rename a file to a directory */
 
-              if (*newrelpath == '\0')
+              if (!oldisdir)
                 {
-                  newrelpath = subdirname;
-                }
-              else
-                {
-                  ret = fs_heap_asprintf(&subdir, "%s/%s", newrelpath,
-                                 subdirname);
-                  if (ret < 0)
-                    {
-                      subdir = NULL;
-                      ret = -ENOMEM;
-                      goto errout_with_newinode;
-                    }
-
-                  newrelpath = subdir;
+                  ret = -EISDIR;
+                  goto errout_with_newinode;
                 }
             }
           else
             {
-              /* No.. newrelpath must refer to a regular file.  Make sure
-               * that the file at the oldrelpath actually exists before
-               * performing any further actions with newrelpath
-               */
+              /* No.. newrelpath must refer to a regular file. */
 
-              ret = oldinode->u.i_mops->stat(oldinode, oldrelpath, &buf);
-              if (ret < 0)
+              if (oldisdir)
                 {
+                  /* It is an error to rename a directory to a file */
+
+                  ret = -ENOTDIR;
                   goto errout_with_newinode;
                 }
-
-#ifdef CONFIG_FS_NOTIFY
-              oldisdir = S_ISDIR(buf.st_mode);
-#endif
-              if (oldinode->u.i_mops->unlink)
-                {
-                  /* Attempt to remove the file before doing the rename.
-                   *
-                   * NOTE that errors are not handled here.  If we failed
-                   * to remove the file, then the file system 'rename'
-                   * method should check that.
-                   */
-
-                   oldinode->u.i_mops->unlink(oldinode, newrelpath);
-#ifdef CONFIG_FS_NOTIFY
-                   notify_unlink(newrelpath);
-#endif
-                }
-            }
-        }
-#ifdef CONFIG_FS_NOTIFY
-      else
-        {
-          ret = oldinode->u.i_mops->stat(oldinode, oldrelpath, &buf);
-          if (ret < 0)
-            {
-              goto errout_with_newinode;
             }
 
-          oldisdir = S_ISDIR(buf.st_mode);
+          newexists = true;
         }
-#endif
     }
 
   /* Perform the rename operation using the relative paths at the common
-   * mountpoint.
+   * mountpoint.  The file system replaces an existing newrelpath in one
+   * step if it can.
    */
 
   ret = oldinode->u.i_mops->rename(oldinode, oldrelpath, newrelpath);
+  if (ret < 0 && newexists)
+    {
+      int ret2 = ret;
+
+      /* It cannot.  Remove newrelpath first, then rename again.  If the
+       * removal fails, return the error of the rename.
+       */
+
+      if (newisdir && oldinode->u.i_mops->rmdir)
+        {
+          ret2 = oldinode->u.i_mops->rmdir(oldinode, newrelpath);
+        }
+      else if (!newisdir && oldinode->u.i_mops->unlink)
+        {
+          ret2 = oldinode->u.i_mops->unlink(oldinode, newrelpath);
+#ifdef CONFIG_FS_NOTIFY
+          if (ret2 >= 0)
+            {
+              notify_unlink(newrelpath);
+            }
+#endif
+        }
+
+      if (ret2 >= 0)
+        {
+          ret = oldinode->u.i_mops->rename(oldinode, oldrelpath,
+                                           newrelpath);
+        }
+    }
 
 #ifdef CONFIG_FS_NOTIFY
   if (ret >= 0)
@@ -439,11 +524,7 @@ errout_with_newinode:
   inode_release(newinode);
 
 errout_with_newsearch:
-  RELEASE_SEARCH(&newdesc);
-  if (subdir != NULL)
-    {
-      fs_heap_free(subdir);
-    }
+  inode_search_release(&newdesc);
 
   return ret;
 }
@@ -474,14 +555,19 @@ int rename(FAR const char *oldpath, FAR const char *newpath)
   if (!oldpath || *oldpath == '\0' ||
       !newpath || *newpath == '\0')
     {
-      ret = -EINVAL;
+      ret = -ENOENT;
       goto errout;
     }
 
   /* Get an inode that includes the oldpath */
 
-  SETUP_SEARCH(&olddesc, oldpath, true);
-  ret = inode_find(&olddesc);
+  ret = inode_search_setup(&olddesc, oldpath, true);
+  if (ret < 0)
+    {
+      goto errout;
+    }
+
+  ret = inode_find(&olddesc, &oldinode);
   if (ret < 0)
     {
       /* There is no inode that includes in this path */
@@ -489,10 +575,14 @@ int rename(FAR const char *oldpath, FAR const char *newpath)
       goto errout_with_oldsearch;
     }
 
-  /* Get the search results */
-
-  oldinode = olddesc.node;
   DEBUGASSERT(oldinode != NULL);
+
+  ret = inode_checkpathperm(oldinode, INODE_PATH_AMODE(&olddesc), 0);
+  if (ret < 0)
+    {
+      inode_release(oldinode);
+      goto errout_with_oldsearch;
+    }
 
 #ifndef CONFIG_DISABLE_MOUNTPOINT
   /* Verify that the old inode is a valid mountpoint. */
@@ -503,20 +593,18 @@ int rename(FAR const char *oldpath, FAR const char *newpath)
     }
   else
 #endif /* CONFIG_DISABLE_MOUNTPOINT */
+    {
 #ifndef CONFIG_DISABLE_PSEUDOFS_OPERATIONS
-    {
-      ret = pseudorename(oldpath, oldinode, newpath);
-    }
+      ret = pseudorename(oldpath, oldinode, olddesc.parent, newpath);
 #else
-    {
       ret = -ENXIO;
-    }
 #endif
+    }
 
   inode_release(oldinode);
 
 errout_with_oldsearch:
-  RELEASE_SEARCH(&olddesc);
+  inode_search_release(&olddesc);
 
 errout:
   if (ret < 0)

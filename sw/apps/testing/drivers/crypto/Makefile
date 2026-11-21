@@ -78,6 +78,36 @@ PROGNAME += rsa
 MAINSRC +=  rsa.c
 endif
 
+ifeq ($(CONFIG_TESTING_CRYPTO_PBKDF2),y)
+PROGNAME += pbkdf2
+MAINSRC +=  pbkdf2.c
+endif
+
+ifeq ($(CONFIG_TESTING_CRYPTO_CHACHA20),y)
+PROGNAME += chacha20
+MAINSRC  += chacha20.c
+endif
+
+ifeq ($(CONFIG_TESTING_CRYPTO_CHACHA20_POLY1305),y)
+PROGNAME += chachapoly
+MAINSRC  += chachapoly.c
+endif
+
+ifeq ($(CONFIG_TESTING_CRYPTO_POLY1305),y)
+PROGNAME += poly1305
+MAINSRC  += poly1305.c
+endif
+
+ifeq ($(CONFIG_TESTING_CRYPTO_CAST_CBC),y)
+PROGNAME += castcbc
+MAINSRC  += castcbc.c
+endif
+
+ifeq ($(CONFIG_TESTING_CRYPTO_BLF_CBC),y)
+PROGNAME += blfcbc
+MAINSRC  += blfcbc.c
+endif
+
 PRIORITY = $(CONFIG_TESTING_CRYPTO_PRIORITY)
 STACKSIZE = $(CONFIG_TESTING_CRYPTO_STACKSIZE)
 MODULE = $(CONFIG_TESTING_CRYPTO)

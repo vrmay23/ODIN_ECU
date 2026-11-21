@@ -76,13 +76,8 @@
 #  define ldbl_min_10_exp FLT_MIN_10_EXP
 #endif
 
-#ifdef CONFIG_HAVE_LONG_LONG
-#  define long_long long long
-#  define llong_min LLONG_MIN
-#else
-#  define long_long long
-#  define llong_min LONG_MIN
-#endif
+#define long_long long long
+#define llong_min LLONG_MIN
 
 #define shgetc(f) (*(f)++)
 #define shunget(f) ((f)--)
@@ -679,14 +674,14 @@ static long_double strtox(FAR const char *str, FAR char **endptr, int flag)
 
   switch (*s)
     {
-  case '-':
-      negative = 1;  /* Fall through to increment position */
+      case '-':
+        negative = 1;  /* Fall through to increment position */
 
-  case '+':
-      s++;
+      case '+':
+        s++;
 
-  default:
-      break;
+      default:
+        break;
     }
 
   for (i = 0; i < 8 && (*s | 32) == "infinity"[i]; i++)

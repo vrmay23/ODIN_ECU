@@ -20,6 +20,19 @@
  *
  ****************************************************************************/
 
+/* WARNING for developers:
+ *
+ * This driver uses the legacy style of writing sensor drivers for NuttX. The
+ * project has since decided to adopt a new sensor framework in order to
+ * have a consistent API and feature-set.
+ *
+ * Sensors which use the uORB framework are typically suffixed "_uorb". You
+ * can also visit the documentation about the new sensor framework to learn
+ * more.
+ */
+
+#warning "This is a deprecated legacy sensor driver."
+
 /* Character driver for the Rohm Ambient Light Sensor BH1750FVI */
 
 /****************************************************************************
@@ -30,7 +43,7 @@
 
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <stdlib.h>
 
 #include <nuttx/kmalloc.h>
@@ -304,6 +317,7 @@ static int bh1750fvi_ioctl(FAR struct file *filep, int cmd,
         {
           FAR uint8_t *ptr = (FAR uint8_t *)((uintptr_t)arg);
           uint8_t reg;
+
           DEBUGASSERT(ptr != NULL);
 
           reg = BH1750FVI_MEASURE_TIMEH | ((*ptr & 0xe0) >> 5);
@@ -396,7 +410,7 @@ int bh1750fvi_register(FAR const char *devpath, FAR struct i2c_master_s *i2c,
 
   /* Register the character driver */
 
-  ret = register_driver(devpath, &g_bh1750fvi_fops, 0666, priv);
+  ret = register_driver(devpath, &g_bh1750fvi_fops, 0600, priv);
   if (ret < 0)
     {
       snerr("ERROR: Failed to register driver: %d\n", ret);

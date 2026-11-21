@@ -24,16 +24,18 @@
  * Included Files
  ****************************************************************************/
 
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 #include <stdio.h>
 
 #include <nuttx/fs/fs.h>
 #include <nuttx/fs/ioctl.h>
+#include <nuttx/kmalloc.h>
 #include <nuttx/semaphore.h>
 #include <nuttx/spinlock.h>
 #include <nuttx/mmcsd.h>
 #include <nuttx/virtio/virtio.h>
+#include <nuttx/virtio/virtio-rpmb.h>
 
 #include "virtio-rpmb.h"
 
@@ -75,7 +77,6 @@ static int virtio_rpmb_ioctl(FAR struct file *, int, unsigned long);
 
 static struct virtio_driver g_virtio_rpmb_driver =
 {
-  LIST_INITIAL_VALUE(g_virtio_rpmb_driver.node), /* node */
   VIRTIO_ID_RPMB,                                /* device id */
   virtio_rpmb_probe,                             /* probe */
   virtio_rpmb_remove,                            /* remove */
@@ -261,7 +262,7 @@ static int virtio_rpmb_probe(FAR struct virtio_device *vdev)
       goto err_with_priv;
     }
 
-  ret = register_driver(VIRTIO_RPMB_DEVNAME, &g_virtio_rpmb_ops, 0666,
+  ret = register_driver(VIRTIO_RPMB_DEVNAME, &g_virtio_rpmb_ops, 0600,
                         priv);
   if (ret < 0)
     {

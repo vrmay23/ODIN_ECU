@@ -59,10 +59,6 @@
  *   CONFIG_BOARD_LATE_INITIALIZE=y :
  *     Called from board_late_initialize().
  *
- *   CONFIG_BOARD_LATE_INITIALIZE=n && CONFIG_BOARDCTL=y &&
- *   CONFIG_NSH_ARCHINIT:
- *     Called from the NSH library
- *
  ****************************************************************************/
 
 int stm32_bringup(void)
@@ -97,6 +93,17 @@ int stm32_bringup(void)
     {
       syslog(LOG_ERR,
              "ERROR: Failed to initialize MMC/SD driver: %d\n", ret);
+    }
+#endif
+
+#ifdef CONFIG_IEEE80211_MORSE
+  /* Initialize the Morse Micro HaLow network driver */
+
+  ret = stm32_morse_initialize();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: stm32_morse_initialize() failed: %d\n",
+             ret);
     }
 #endif
 

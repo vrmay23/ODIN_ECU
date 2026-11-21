@@ -31,7 +31,7 @@
 #include <string.h>
 #include <poll.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <assert.h>
 
 #include <nuttx/kmalloc.h>
@@ -93,17 +93,10 @@ static void greedy_governor_statechanged(int domain,
 static enum pm_state_e greedy_governor_checkstate(int domain)
 {
   FAR struct pm_domain_s *pdom;
-  irqstate_t flags;
   int state;
 
   pdom = &g_pmdomains[domain];
   state = PM_NORMAL;
-
-  /* We disable interrupts since pm_stay()/pm_relax() could be simultaneously
-   * invoked, which modifies the stay count which we are about to read
-   */
-
-  flags = spin_lock_irqsave(&pdom->lock);
 
   /* Find the lowest power-level which is not locked. */
 
@@ -111,8 +104,6 @@ static enum pm_state_e greedy_governor_checkstate(int domain)
     {
       state++;
     }
-
-  spin_unlock_irqrestore(&pdom->lock, flags);
 
   /* Return the found state */
 

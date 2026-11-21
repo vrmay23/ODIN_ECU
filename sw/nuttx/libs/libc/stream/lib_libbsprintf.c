@@ -38,27 +38,25 @@ int lib_bsprintf(FAR struct lib_outstream_s *s, FAR const IPTR char *fmt,
                  FAR const void *buf)
 {
   begin_packed_struct union
-    {
-      char c;
-      char s[1];
-      short int si;
-      int i;
-      long l;
-#ifdef CONFIG_HAVE_LONG_LONG
-      long long ll;
-#endif
-      intmax_t im;
-      size_t sz;
-      ptrdiff_t pd;
-      uintptr_t p;
+  {
+    char c;
+    char s[1];
+    short int si;
+    int i;
+    long l;
+    long long ll;
+    intmax_t im;
+    size_t sz;
+    ptrdiff_t pd;
+    uintptr_t p;
 #ifdef CONFIG_HAVE_DOUBLE
-      float f;
-      double d;
+    float f;
+    double d;
 #  ifdef CONFIG_HAVE_LONG_DOUBLE
-      long double ld;
+    long double ld;
 #  endif
 #endif
-    }
+  }
 
   end_packed_struct *var;
   FAR const char *prec = NULL;
@@ -86,6 +84,15 @@ int lib_bsprintf(FAR struct lib_outstream_s *s, FAR const IPTR char *fmt,
           memset(fmtstr, 0, sizeof(fmtstr));
         }
 
+      /* A conversion that does not fit ends the output.  The space is for
+       * this character, or for the digits and the sign of a "*".
+       */
+
+      if (len >= sizeof(fmtstr) - 12)
+        {
+          break;
+        }
+
       var = (FAR void *)(data + offset);
       fmtstr[len++] = c;
 
@@ -97,13 +104,11 @@ int lib_bsprintf(FAR struct lib_outstream_s *s, FAR const IPTR char *fmt,
               offset += sizeof(var->im);
               ret += lib_sprintf(s, fmtstr, var->im);
             }
-#ifdef CONFIG_HAVE_LONG_LONG
           else if (*(fmt - 2) == 'l' && *(fmt - 3) == 'l')
             {
               offset += sizeof(var->ll);
               ret += lib_sprintf(s, fmtstr, var->ll);
             }
-#endif
           else if (*(fmt - 2) == 'l')
             {
               offset += sizeof(var->l);

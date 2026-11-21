@@ -25,10 +25,12 @@
  ****************************************************************************/
 
 #include <nuttx/config.h>
+#include <nuttx/fs/fs.h>
 
 #include <stdio.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <sys/stat.h>
 
 #include "inode/inode.h"
 #include "vfs/vfs.h"
@@ -81,15 +83,17 @@ static int file_shm_open(FAR struct file *shm, FAR const char *name,
 
   /* Get the inode for this shm object */
 
-  SETUP_SEARCH(&desc, fullpath, false);
+  ret = inode_search_setup(&desc, fullpath, false);
+  if (ret < 0)
+    {
+      return ret;
+    }
 
   inode_lock();
-  ret = inode_find(&desc);
+  ret = inode_find(&desc, &inode);
   if (ret >= 0)
     {
       /* Something exists at this path.  Get the search results */
-
-      inode = desc.node;
 
       /* Verify that the inode is an shm object */
 
@@ -97,7 +101,7 @@ static int file_shm_open(FAR struct file *shm, FAR const char *name,
         {
           ret = -EINVAL;
           inode_release(inode);
-          goto errout_with_sem;
+          goto errout_with_lock;
         }
 
       /* It exists and is an shm object.  Check if the caller wanted to
@@ -108,8 +112,17 @@ static int file_shm_open(FAR struct file *shm, FAR const char *name,
         {
           ret = -EEXIST;
           inode_release(inode);
-          goto errout_with_sem;
+          goto errout_with_lock;
         }
+
+#ifdef CONFIG_FS_PERMISSION
+      ret = inode_checkopenperm(inode, oflags);
+      if (ret < 0)
+        {
+          inode_release(inode);
+          goto errout_with_lock;
+        }
+#endif
 
       /* If the shared memory object already exists, truncate it to
        * zero bytes.
@@ -131,7 +144,7 @@ static int file_shm_open(FAR struct file *shm, FAR const char *name,
           /* The shm does not exist and O_CREAT is not set */
 
           ret = -ENOENT;
-          goto errout_with_sem;
+          goto errout_with_lock;
         }
 
       /* Create an inode in the pseudo-filesystem at this path */
@@ -139,13 +152,13 @@ static int file_shm_open(FAR struct file *shm, FAR const char *name,
       ret = inode_reserve(fullpath, mode, &inode);
       if (ret < 0)
         {
-          goto errout_with_sem;
+          goto errout_with_lock;
         }
 
       INODE_SET_SHM(inode);
       inode->u.i_ops = &g_shmfs_operations;
       inode->i_private = NULL;
-      atomic_fetch_add(&inode->i_crefs, 1);
+      atomic_add(&inode->i_crefs, 1);
     }
 
   /* Associate the inode with a file structure */
@@ -153,9 +166,9 @@ static int file_shm_open(FAR struct file *shm, FAR const char *name,
   shm->f_oflags = oflags | O_NOFOLLOW;
   shm->f_inode = inode;
 
-errout_with_sem:
+errout_with_lock:
   inode_unlock();
-  RELEASE_SEARCH(&desc);
+  inode_search_release(&desc);
 #ifdef CONFIG_FS_NOTIFY
   if (ret >= 0)
     {

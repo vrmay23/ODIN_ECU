@@ -127,7 +127,7 @@ mempool_multiple_find(FAR struct mempool_multiple_s *mpool, size_t size)
   while (left < right)
     {
       mid = (left + right) >> 1;
-      if (mpool->pools[mid].blocksize > size)
+      if (mpool->pools[mid].blocksize >= size)
         {
           right = mid;
         }
@@ -463,7 +463,11 @@ mempool_multiple_init(FAR const char *name,
       pools[i].alloc = mempool_multiple_alloc_callback;
       pools[i].free = mempool_multiple_free_callback;
       pools[i].check = mempool_multiple_check;
-
+#ifdef CONFIG_MM_HEAP_MEMPOOL_WAIT_RELEASE
+      pools[i].wait = true;
+#else
+      pools[i].wait = false;
+#endif
       ret = mempool_init(pools + i, name);
       if (ret < 0)
         {
@@ -592,6 +596,11 @@ FAR void *mempool_multiple_realloc(FAR struct mempool_multiple_s *mpool,
       return NULL;
     }
 
+  if (size > 0 && mempool_multiple_find(mpool, size) == dict->pool)
+    {
+      return oldblk;
+    }
+
   blk = mempool_multiple_alloc(mpool, size);
   if (blk != NULL && oldblk != NULL)
     {
@@ -714,6 +723,7 @@ FAR void *mempool_multiple_memalign(FAR struct mempool_multiple_s *mpool,
   do
     {
       FAR char *blk = mempool_allocate(pool);
+
       if (blk != NULL)
         {
           return (FAR void *)ALIGN_UP((uintptr_t)blk, alignment);
@@ -733,6 +743,7 @@ void mempool_multiple_foreach(FAR struct mempool_multiple_s *mpool,
                               FAR void *arg)
 {
   size_t i;
+
   for (i = 0; i < mpool->npools; i++)
     {
       handle(mpool->pools + i, arg);

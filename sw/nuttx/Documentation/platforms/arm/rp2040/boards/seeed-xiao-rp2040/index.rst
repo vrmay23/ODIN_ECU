@@ -2,7 +2,7 @@
 Seeed Studio XIAO RP2040
 ========================
 
-.. tags:: chip:rp2040
+.. tags:: arch:arm, chip:rp2040, vendor:raspberry-pi
 
 The `Seeed Studio Xiao RP2040 <https://wiki.seeedstudio.com/XIAO-RP2040/>`_ is a general purpose board supplied by
 Seeed Studio and it is compatible with the Raspberry Pi RP2040 ecosystem as they share the same RP2040 chip.
@@ -100,10 +100,21 @@ nsh
 
 Basic NuttShell configuration (console enabled in UART0, at 115200 bps).
 
-userled
--------
+userleds
+--------
 
 This is an nsh configuration with added support for user LEDs.
+
+gpio
+----
+
+Basic nsh configuration with GPIO driver support and the :doc:`gpio example
+</applications/examples/gpio/index>`.
+
+ws2812
+------
+
+Basic nsh configuration with WS2812 driver and example enabled.
 
 usbnsh
 ------

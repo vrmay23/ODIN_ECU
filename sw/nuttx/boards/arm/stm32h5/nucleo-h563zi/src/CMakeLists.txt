@@ -28,24 +28,28 @@ else()
   list(APPEND SRCS stm32_userleds.c)
 endif()
 
-if(CONFIG_ARCH_BUTTONS)
-  list(APPEND SRCS stm32_buttons.c)
+if(CONFIG_STM32_SPI)
+  list(APPEND SRCS stm32_spi.c)
 endif()
 
-if(CONFIG_BOARDCTL)
-  list(APPEND SRCS stm32_appinit.c)
+if(CONFIG_ARCH_BUTTONS)
+  list(APPEND SRCS stm32_buttons.c)
 endif()
 
 if(CONFIG_ADC)
   list(APPEND SRCS stm32_adc.c)
 endif()
 
-if(CONFIG_STM32H5_DTS)
+if(CONFIG_DAC)
+  list(APPEND SRCS stm32_dac.c)
+endif()
+
+if(CONFIG_STM32_DTS)
   list(APPEND SRCS stm32_dts.c)
 endif()
 
-if(CONFIG_STM32H5_FDCAN)
-  list(APPEND SRCS stm32_can.c)
+if(CONFIG_STM32_USBFS_HOST)
+  list(APPEND SRCS stm32_usb.c)
 endif()
 
 target_sources(board PRIVATE ${SRCS})

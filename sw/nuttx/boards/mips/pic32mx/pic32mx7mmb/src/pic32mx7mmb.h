@@ -103,11 +103,8 @@
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -144,9 +141,6 @@ void pic32mx_led_initialize(void);
  *
  *   CONFIG_BOARD_LATE_INITIALIZE=y :
  *     Called from board_late_initialize().
- *
- *   CONFIG_BOARD_LATE_INITIALIZE=y && CONFIG_BOARDCTL=y :
- *     Called from the NSH library
  *
  ****************************************************************************/
 
@@ -185,7 +179,6 @@ void pic32mx_lcdinitialize(void);
 int pic32mx_tsc_setup(int minor);
 #endif
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

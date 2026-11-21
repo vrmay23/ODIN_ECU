@@ -49,7 +49,7 @@
 
 #include <stdint.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <time.h>
 #include <stdlib.h>
 
@@ -74,7 +74,7 @@
  *
  * NOTE:  We only have 0.5 timing resolution here so the delay will be
  * between 0.5 and 1.0 seconds, and may be delayed further, depending on the
- * polling rate of the the driver (often 1 second).
+ * polling rate of the driver (often 1 second).
  */
 
 #define ACK_DELAY (1)
@@ -138,13 +138,13 @@ static int tcp_get_timeout(FAR struct tcp_conn_s *conn)
  *
  * Assumptions:
  *   arg is not NULL.
- *   The connection (arg) is bound to the polling device (dev).
  *
  ****************************************************************************/
 
 static void tcp_timer_expiry(FAR void *arg)
 {
   FAR struct tcp_conn_s *conn = NULL;
+  FAR struct net_driver_s *dev;
 
   tcp_conn_list_lock();
 
@@ -152,11 +152,17 @@ static void tcp_timer_expiry(FAR void *arg)
     {
       if (conn == arg)
         {
-          tcp_conn_list_unlock();
+          dev = conn->dev;
           conn->timeout = true;
-          netdev_lock(conn->dev);
-          netdev_txnotify_dev(conn->dev, TCP_POLL);
-          netdev_unlock(conn->dev);
+          tcp_conn_list_unlock();
+
+          if (dev != NULL)
+            {
+              netdev_lock(dev);
+              netdev_txnotify_dev(dev, TCP_POLL);
+              netdev_unlock(dev);
+            }
+
           return;
         }
     }
@@ -201,6 +207,7 @@ static void tcp_xmit_probe(FAR struct net_driver_s *dev,
 
   uint16_t hdrlen = tcpip_hdrsize(conn);
   uint32_t saveseq = tcp_getsequence(conn->sndseq);
+
   tcp_setsequence(conn->sndseq, saveseq - 1);
 
   tcp_send(dev, conn, TCP_ACK, hdrlen);
@@ -233,7 +240,7 @@ static void tcp_xmit_probe(FAR struct net_driver_s *dev,
 
 void tcp_update_timer(FAR struct tcp_conn_s *conn)
 {
-  sclock_t timeout = tcp_get_timeout(conn);
+  clock_t timeout = tcp_get_timeout(conn);
 
   if (timeout > 0)
     {
@@ -242,7 +249,7 @@ void tcp_update_timer(FAR struct tcp_conn_s *conn)
 
       if (conn->ltimeout != 0)
         {
-          sclock_t ticks = conn->ltimeout - clock_systime_ticks();
+          clock_t ticks = conn->ltimeout - clock_systime_ticks();
 
           if (ticks <= 0)
             {
@@ -342,7 +349,7 @@ void tcp_update_keeptimer(FAR struct tcp_conn_s *conn, int timeout)
 
 void tcp_stop_timer(FAR struct tcp_conn_s *conn)
 {
-  work_cancel(LPWORK, &conn->work);
+  work_cancel_sync(LPWORK, &conn->work);
 }
 
 /****************************************************************************
@@ -448,7 +455,7 @@ void tcp_timer(FAR struct net_driver_s *dev, FAR struct tcp_conn_s *conn)
   /* Send reset immediately if linger timeout */
 
   if (conn->ltimeout != 0 &&
-      ((sclock_t)(conn->ltimeout - clock_systime_ticks()) <= 0))
+      conn->ltimeout - clock_systime_ticks() <= 0)
     {
       conn->tcpstateflags = TCP_CLOSED;
       ninfo("TCP state: TCP_CLOSED\n");
@@ -688,14 +695,28 @@ void tcp_timer(FAR struct net_driver_s *dev, FAR struct tcp_conn_s *conn)
 
                   if (conn->keepretries >= conn->keepcnt)
                     {
-                      /* Yes... stop the network monitor, closing the
-                       * connection and all sockets associated with the
-                       * connection.
+                      /* Yes... the peer is dead.  Close the connection
+                       * as on a retransmission timeout.
                        */
 
-                      devif_conn_event(conn->dev, TCP_ABORT,
-                                       conn->sconn.list);
-                      tcp_stop_monitor(conn, TCP_ABORT);
+                      conn->tcpstateflags = TCP_CLOSED;
+                      ninfo("TCP state: TCP_CLOSED\n");
+
+                      /* We send a reset packet to the remote host. */
+
+                      tcp_send(dev, conn, TCP_RST | TCP_ACK, hdrlen);
+
+                      /* We also call tcp_callback() with TCP_TIMEDOUT to
+                       * inform all sockets and the connection monitor
+                       * that the connection has timed out.
+                       */
+
+                      tcp_callback(dev, conn, TCP_TIMEDOUT);
+
+                      /* Stop the timer work */
+
+                      conn->keeptimer = 0;
+                      conn->timer     = 0;
                     }
                   else
                     {

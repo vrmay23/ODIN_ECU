@@ -2,7 +2,7 @@
 Seeed Studio XIAO ESP32S3
 =========================
 
-.. tags:: chip:esp32, chip:esp32s3
+.. tags:: arch:xtensa, chip:esp32s3, vendor:espressif
 
 The `Seeed Studio XIAO ESP32S3 <https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/>`_ is a general purpose board supplied by
 Seeed Studio and it is compatible with the Espressif ESP32S3 ecosystem, sharing the same MCU as ESP32-S3-DevKitC.
@@ -82,7 +82,7 @@ Installation
   $ git clone https://github.com/apache/nuttx-apps.git apps
   $ cd nuttx
   $ make distclean
-  $ ./tools/configure.sh xiao-esp32s3:usbnsh
+  $ ./tools/configure.sh esp32s3-xiao:usbnsh
   $ make V=1
 
 2. Connect the Seeed Studio XIAO ESP32S3, and enter "Bootloader" mode,
@@ -98,6 +98,14 @@ Example command:
 
 Configurations
 ==============
+
+Configurations can be selected using
+
+.. code:: console
+
+   $ ./tools/configure.sh esp32s3-xiao:<config>
+
+where ``<config>`` is the name of one of the configurations listed below.
 
 usbnsh
 ------

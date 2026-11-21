@@ -35,7 +35,7 @@
 #include <fcntl.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
@@ -351,7 +351,9 @@ static int cap_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case CAPIOC_DUTYCYCLE:
         {
           FAR uint8_t *ptr = (FAR uint8_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr);
+
           for (i = 0; i < upper->nchan; i++)
             {
               DEBUGASSERT(lower[i]->ops->getduty != NULL);
@@ -364,14 +366,16 @@ static int cap_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
         }
         break;
 
-      /* CAPIOC_FREQUENCE - Get the pulse frequency from the capture.
+      /* CAPIOC_FREQUENCY - Get the pulse frequency from the capture.
        * Argument: int32_t pointer to the location to return the frequency.
        */
 
-      case CAPIOC_FREQUENCE:
+      case CAPIOC_FREQUENCY:
         {
           FAR uint32_t *ptr = (FAR uint32_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr);
+
           for (i = 0; i < upper->nchan; i++)
             {
               DEBUGASSERT(lower[i]->ops->getfreq != NULL);
@@ -391,10 +395,19 @@ static int cap_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case CAPIOC_EDGES:
         {
           FAR uint32_t *ptr = (FAR uint32_t *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr);
+
+          /* Counting edges is optional for the lower half */
+
+          if (lower[0]->ops->getedges == NULL)
+            {
+              ret = -ENOTTY;
+              break;
+            }
+
           for (i = 0; i < upper->nchan; i++)
             {
-              DEBUGASSERT(lower[i]->ops->getedges != NULL);
               ret = lower[i]->ops->getedges(lower[i], &ptr[i]);
               if (ret < 0)
                 {
@@ -413,7 +426,9 @@ static int cap_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
         {
           FAR struct cap_all_s *ptr =
                      (FAR struct cap_all_s *)((uintptr_t)arg);
+
           DEBUGASSERT(ptr);
+
           for (i = 0 ; i < upper->nchan ; i++)
             {
               ret = lower[i]->ops->getduty(lower[i], &ptr[i].duty);
@@ -426,6 +441,16 @@ static int cap_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
               if (ret < 0)
                 {
                   break;
+                }
+
+              /* Counting edges is optional for the lower half, report zero
+               * edges if it is not supported.
+               */
+
+              if (lower[i]->ops->getedges == NULL)
+                {
+                  ptr[i].edges = 0;
+                  continue;
                 }
 
               ret = lower[i]->ops->getedges(lower[i], &ptr[i].edges);
@@ -500,24 +525,91 @@ static int cap_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
         break;
 #endif
 
-      /* Any unrecognized IOCTL commands might be platform-specific ioctl
-       * commands
+      /* Start capture on all channels */
+
+      case CAPIOC_START_CAPTURE:
+        {
+          for (i = 0; i < upper->nchan; i++)
+            {
+              if (!lower[i]->ops->start_capture)
+                {
+                  ret = -ENOSYS;
+                  break;
+                }
+
+              ret = lower[i]->ops->start_capture(lower[i]);
+              if (ret < 0)
+                {
+                  break;
+                }
+            }
+        }
+        break;
+
+      case CAPIOC_STOP_CAPTURE:
+        {
+          for (i = 0; i < upper->nchan; i++)
+            {
+              if (lower[i]->ops->stop_capture)
+                {
+                  ret = lower[i]->ops->stop_capture(lower[i]);
+                }
+              else
+                {
+                  ret = -ENOSYS;
+                }
+
+              if (ret < 0)
+                {
+                  break;
+                }
+            }
+        }
+        break;
+
+      /* State query */
+
+      case CAPIOC_GET_INPUT_STATE:
+        {
+          FAR uint8_t *ptr = (FAR uint8_t *)(uintptr_t)arg;
+
+          DEBUGASSERT(ptr);
+          for (i = 0; i < upper->nchan; i++)
+            {
+              if (lower[i]->ops->get_input_state)
+                {
+                  ret = lower[i]->ops->get_input_state(lower[i], &ptr[i]);
+                }
+              else
+                {
+                  ret = -ENOSYS;
+                }
+
+              if (ret < 0)
+                {
+                  break;
+                }
+            }
+        }
+        break;
+
+      /* Any unrecognized IOCTL commands are passed through to the
+       * lower-half driver via ops->ioctl.
        */
 
       default:
         {
-          cperr("Forwarding unrecognized cmd: %d arg: %ld\n", cmd, arg);
-
-          /* Unrecognized cmd will be forwarded to lower half driver for
-           * specific use cases (e.g Pulse Counter (PCNT))
-           */
-
-          FAR unsigned long int *ptr =
-                     (FAR unsigned long int *)arg;
           for (i = 0; i < upper->nchan; i++)
             {
-              ret = lower[i]->ops->ioctl(lower[i], cmd,
-                                         (unsigned long)&ptr[i]);
+              if (lower[i]->ops->ioctl)
+                {
+                  ret = lower[i]->ops->ioctl(lower[i], cmd, arg);
+                }
+              else
+                {
+                  ret = -ENOTTY;
+                }
+
               if (ret < 0)
                 {
                   break;
@@ -581,7 +673,7 @@ int cap_register(FAR const char *devpath, FAR struct cap_lowerhalf_s *lower)
 
   /* Register the PWM Capture device */
 
-  return register_driver(devpath, &g_capops, 0666, upper);
+  return register_driver(devpath, &g_capops, 0600, upper);
 }
 
 int cap_register_multiple(FAR const char *devpath,

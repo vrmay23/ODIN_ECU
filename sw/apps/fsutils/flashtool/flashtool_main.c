@@ -29,7 +29,7 @@
 #include <stdlib.h>
 #include <getopt.h>
 #include <fcntl.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 #include <ctype.h>
 
@@ -365,6 +365,7 @@ int main(int argc, FAR char *argv[])
         ret = check_bad_block(fd, &geo);
         break;
       default:
+        break;
     }
 
 oops:

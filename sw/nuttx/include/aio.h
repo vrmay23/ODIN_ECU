@@ -32,6 +32,7 @@
 #include <sys/types.h>
 #include <time.h>
 
+#include <nuttx/list.h>
 #include <nuttx/signal.h>
 #include <nuttx/wqueue.h>
 
@@ -45,6 +46,36 @@
 
 #if !defined(CONFIG_BUILD_FLAT) && defined(__KERNEL__)
 #  undef CONFIG_FS_AIO
+#endif
+
+/****************************************************************************
+ * Name: aio_cleanup
+ *
+ * Description:
+ *   Cancel all pending AIO operations submitted by task 'pid'.  Called
+ *   from the task exit path so a dying task does not leave pending
+ *   containers referencing its soon-to-be-freed aiocb (which usually
+ *   resides on the task's stack).  Queued operations are cancelled before
+ *   they can run; an operation already running on the worker thread is
+ *   waited for, because the worker dereferences the user aiocb until its
+ *   callback returns.  No completion signal is delivered: the owning task
+ *   is gone and signalling it would dereference the very aiocb this
+ *   cleanup protects.
+ *
+ *   When CONFIG_FS_AIO is not selected this is an empty stub.
+ *
+ * Input Parameters:
+ *   pid - ID of the exiting task
+ *
+ * Returned Value:
+ *   None
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_FS_AIO
+void aio_cleanup(pid_t pid);
+#else
+#  define aio_cleanup(pid)
 #endif
 
 /* Work queue support is required.  The low-priority work queue is required
@@ -133,7 +164,9 @@ struct aiocb
 
   struct sigwork_s aio_sigwork;  /* Signal work */
   volatile ssize_t aio_result;   /* Support for aio_error() and aio_return() */
-  FAR void *aio_priv;            /* Used by signal handlers */
+  struct list_node lio_link;     /* Make list of aiocb for lio_listio() */
+  struct sigevent lio_sigevent;  /* Sigevent for lio_listio() */
+  struct sigwork_s lio_sigwork;  /* Signal work for lio_listio() */
 };
 
 /****************************************************************************
@@ -141,29 +174,25 @@ struct aiocb
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
  * Public Function Prototypes
  ****************************************************************************/
 
-int aio_cancel(int fildes, FAR struct aiocb *aiocbp);
-int aio_error(FAR const struct aiocb *aiocbp);
-int aio_fsync(int op, FAR struct aiocb *aiocbp);
-int aio_read(FAR struct aiocb *aiocbp);
-ssize_t aio_return(FAR struct aiocb *aiocbp);
-int aio_suspend(FAR const struct aiocb * const list[], int nent,
-                FAR const struct timespec *timeout);
-int aio_write(FAR struct aiocb *aiocbp);
-int lio_listio(int mode, FAR struct aiocb * const list[], int nent,
-               FAR struct sigevent *sig);
+int aio_cancel(int, FAR struct aiocb *);
+int aio_error(FAR const struct aiocb *);
+int aio_fsync(int, FAR struct aiocb *);
+int aio_read(FAR struct aiocb *);
+ssize_t aio_return(FAR struct aiocb *);
+int aio_suspend(FAR const struct aiocb * const[], int,
+                FAR const struct timespec *);
+int aio_write(FAR struct aiocb *);
+int lio_listio(int, FAR struct aiocb *restrict const[restrict], int,
+               FAR struct sigevent *restrict);
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

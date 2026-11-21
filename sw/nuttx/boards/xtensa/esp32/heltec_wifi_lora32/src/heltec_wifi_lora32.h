@@ -46,13 +46,6 @@
 
 #define BUTTON_BOOT  0
 
-/* LED
- *
- * This is an externally connected LED used for testing.
- */
-
-#define GPIO_LED1             2
-
 /* PCNT Quadrature Encoder IDs */
 
 #define PCNT_QE0_ID           0
@@ -108,9 +101,6 @@
  *
  *   CONFIG_BOARD_LATE_INITIALIZE=y :
  *     Called from board_late_initialize().
- *
- *   CONFIG_BOARD_LATE_INITIALIZE=y && CONFIG_BOARDCTL=y :
- *     Called from the NSH library via board_app_initialize()
  *
  ****************************************************************************/
 

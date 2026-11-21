@@ -26,7 +26,7 @@
 
 #include <nuttx/config.h>
 
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 
 #include <nuttx/wireless/ieee802154/ieee802154_mac.h>
@@ -55,7 +55,7 @@ int nrf52_ieee802154_initialize(void)
   MACHANDLE                  mac;
   int                        ret;
 
-  /* Initialize and register the SPI MRF24J40 device */
+  /* Initialize and register the radio */
 
   radio = nrf52_radioi8_register(NULL);
   if (radio == NULL)

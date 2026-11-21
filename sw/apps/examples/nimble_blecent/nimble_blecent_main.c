@@ -26,6 +26,8 @@
 
 #include <assert.h>
 #include <string.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 /* BLE */
 
@@ -412,7 +414,7 @@ static int blecent_gap_event(FAR struct ble_gap_event *event, FAR void *arg)
             return 0;
           }
 
-        /* An advertisment report was received during GAP discovery. */
+        /* An advertisement report was received during GAP discovery. */
 
         print_adv_fields(&fields);
 
@@ -511,9 +513,11 @@ static int blecent_gap_event(FAR struct ble_gap_event *event, FAR void *arg)
                OS_MBUF_PKTLEN(event->notify_rx.om));
 
         uint8_t notif_data[100]; /* Size depending on the actual size of the
-                                    notification data you have */
+                                  * notification data you have
+                                  */
         uint16_t notif_len;
         int offset = 0;
+
         notif_len  = OS_MBUF_PKTLEN(event->notify_rx.om);
         os_mbuf_copydata(event->notify_rx.om, offset, notif_len, notif_data);
 
@@ -631,12 +635,6 @@ int main(int argc, FAR char **argv)
     {
       ble_hci_sock_set_device(atoi(argv[1]));
     }
-
-#ifndef CONFIG_NSH_ARCHINIT
-  /* Perform architecture-specific initialization */
-
-  boardctl(BOARDIOC_INIT, 0);
-#endif
 
 #ifndef CONFIG_NSH_NETINIT
   /* Bring up the network */

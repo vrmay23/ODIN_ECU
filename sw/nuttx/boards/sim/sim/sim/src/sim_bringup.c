@@ -28,7 +28,7 @@
 #include <nuttx/compiler.h>
 
 #include <sys/types.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/board.h>
 #include <nuttx/clock.h>
@@ -68,6 +68,14 @@
 
 #if defined(CONFIG_INPUT_BUTTONS_LOWER) && defined(CONFIG_SIM_BUTTONS)
 #include <nuttx/input/buttons.h>
+#endif
+
+#ifdef CONFIG_TIMER_WDOG
+#include <nuttx/timers/timer_wdog.h>
+#endif
+
+#ifdef CONFIG_WATCHDOG_WDOG
+#include <nuttx/timers/watchdog_wdog.h>
 #endif
 
 #include "sim_internal.h"
@@ -175,6 +183,7 @@ int sim_bringup(void)
       /* Initialized the RAM MTD */
 
       struct mtd_dev_s *mtd = rammtd_initialize(ramstart, 128 * 1024);
+
       if (mtd == NULL)
         {
           syslog(LOG_ERR, "ERROR: rammtd_initialize failed\n");
@@ -207,6 +216,22 @@ int sim_bringup(void)
            */
 
           smart_initialize(0, mtd, NULL);
+
+#elif defined(CONFIG_FS_XIPFS)
+          /* Mount the XIPFS file system.  rammtd answers BIOC_XIPBASE with
+           * the base of its RAM buffer, which makes it a usable stand-in
+           * for memory mapped NOR: extents are directly addressable, so
+           * the XIP mmap path can be exercised end to end.
+           */
+
+          ret = nx_mount("/dev/rammtd", "/mnt/xipfs", "xipfs", 0,
+                         "autoformat");
+          if (ret < 0)
+            {
+              syslog(LOG_ERR,
+                     "ERROR: Failed to mount XIPFS at /mnt/xipfs: %d\n",
+                     ret);
+            }
 
 #elif defined(CONFIG_FS_SPIFFS)
           /* Mount the SPIFFS file system */
@@ -311,12 +336,10 @@ int sim_bringup(void)
 #ifdef CONFIG_SIM_CAMERA
   /* Initialize and register the simulated video driver */
 
-  sim_camera_initialize();
-
-  ret = capture_initialize(CONFIG_SIM_CAMERA_DEV_PATH);
+  ret = sim_camera_initialize();
   if (ret < 0)
     {
-      syslog(LOG_ERR, "ERROR: capture_initialize() failed: %d\n", ret);
+      syslog(LOG_ERR, "ERROR: sim_camera_initialize() failed: %d\n", ret);
     }
 
 #endif
@@ -348,6 +371,16 @@ int sim_bringup(void)
   if (ret < 0)
     {
       syslog(LOG_ERR, "ERROR: sim_tsc_initialize failed: %d\n", ret);
+    }
+#endif
+
+#ifdef CONFIG_SIM_MOUSE
+  /* Initialize the mouse */
+
+  ret = sim_mouse_initialize(0);
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: sim_mouse_initialize failed: %d\n", ret);
     }
 #endif
 
@@ -484,14 +517,6 @@ int sim_bringup(void)
 #  endif
 #endif
 
-#ifdef CONFIG_RPMSG_VIRTIO_LITE
-#  ifdef CONFIG_SIM_RPMSG_MASTER
-  sim_rpmsg_virtio_init("server-proxy", "proxy", true);
-#  else
-  sim_rpmsg_virtio_init("server-proxy", "server", false);
-#  endif
-#endif
-
 #ifdef CONFIG_RPMSG_PORT_UART
 #  ifdef CONFIG_SIM_RPMSG_MASTER
   sim_rpmsg_port_uart_init("server", "proxy", "/dev/ttyVS0");
@@ -544,6 +569,7 @@ int sim_bringup(void)
   /* Set up a MAC address for the RNDIS device. */
 
   uint8_t mac[6];
+
   mac[0] = (CONFIG_SIM_RNDIS_MACADDR >> (8 * 5)) & 0xff;
   mac[1] = (CONFIG_SIM_RNDIS_MACADDR >> (8 * 4)) & 0xff;
   mac[2] = (CONFIG_SIM_RNDIS_MACADDR >> (8 * 3)) & 0xff;
@@ -566,6 +592,22 @@ int sim_bringup(void)
   if (ret < 0)
     {
       syslog(LOG_ERR, "ERROR: sim_cansock_initialize() failed: %d\n", ret);
+    }
+#endif
+
+#ifdef CONFIG_WATCHDOG_WDOG
+  ret = watchdog_wdog_initialize(CONFIG_WATCHDOG_DEVPATH);
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: watchdog_wdog_initialize failed: %d\n", ret);
+    }
+#endif
+
+#ifdef CONFIG_TIMER_WDOG
+  ret = timer_wdog_initialize(0);
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: timer_wdog_initialize failed: %d\n", ret);
     }
 #endif
 

@@ -30,4 +30,11 @@
 #define UP_RMB() __asm__ __volatile__ ("lfence" ::: "memory")
 #define UP_WMB() __asm__ __volatile__ ("sfence" ::: "memory")
 
+/* Relax hint for spin waiting: PAUSE reduces bus and cache-coherency
+ * contention while polling the lock.  It does not sleep and needs no
+ * wake event.
+ */
+
+#define UP_RELAX() __asm__ __volatile__ ("pause")
+
 #endif /* __ARCH_X86_64_INCLUDE_BARRIERS_H */

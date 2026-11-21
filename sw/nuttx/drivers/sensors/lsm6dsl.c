@@ -38,6 +38,19 @@
  *
  ****************************************************************************/
 
+/* WARNING for developers:
+ *
+ * This driver uses the legacy style of writing sensor drivers for NuttX. The
+ * project has since decided to adopt a new sensor framework in order to
+ * have a consistent API and feature-set.
+ *
+ * Sensors which use the uORB framework are typically suffixed "_uorb". You
+ * can also visit the documentation about the new sensor framework to learn
+ * more.
+ */
+
+#warning "This is a deprecated legacy sensor driver."
+
 /****************************************************************************
  * Included Files
  ****************************************************************************/
@@ -46,7 +59,7 @@
 
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <stdlib.h>
 #include <math.h>
 
@@ -800,23 +813,23 @@ static int lsm6dsl_selftest(FAR struct lsm6dsl_dev_s *priv, uint32_t mode)
 
   switch (mode)
     {
-    case 0:
-      {
-        sninfo("SELFTEST ACCELERO DISABLED\n");
-        lsm6dsl_writereg8(priv, LSM6DSL_CTRL1_XL, 0x00);
-        lsm6dsl_writereg8(priv, LSM6DSL_CTRL5_C, 0x00);
-      }
-      break;
-    case 1:
-      {
-        sninfo("SELFTEST GYRO DISABLED\n");
-        lsm6dsl_writereg8(priv, LSM6DSL_CTRL2_G, 0x00);
-        lsm6dsl_writereg8(priv, LSM6DSL_CTRL5_C, 0x00);
-      }
-      break;
+      case 0:
+        {
+          sninfo("SELFTEST ACCELERO DISABLED\n");
+          lsm6dsl_writereg8(priv, LSM6DSL_CTRL1_XL, 0x00);
+          lsm6dsl_writereg8(priv, LSM6DSL_CTRL5_C, 0x00);
+        }
+        break;
+      case 1:
+        {
+          sninfo("SELFTEST GYRO DISABLED\n");
+          lsm6dsl_writereg8(priv, LSM6DSL_CTRL2_G, 0x00);
+          lsm6dsl_writereg8(priv, LSM6DSL_CTRL5_C, 0x00);
+        }
+        break;
 
-    default:
-      break;
+      default:
+        break;
     }
 
   return OK;
@@ -1101,33 +1114,33 @@ static int lsm6dsl_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
     {
       /* Start converting. Arg: None. */
 
-    case SNIOC_START:
-      ret = priv->ops->start(priv);
-      break;
+      case SNIOC_START:
+        ret = priv->ops->start(priv);
+        break;
 
       /* Stop converting. Arg: None. */
 
-    case SNIOC_STOP:
-      ret = priv->ops->stop(priv);
-      break;
+      case SNIOC_STOP:
+        ret = priv->ops->stop(priv);
+        break;
 
-    case SNIOC_LSM6DSLSENSORREAD:
-      ret = priv->ops->sensor_read(priv,
-                                   (FAR struct lsm6dsl_sensor_data_s *) arg);
-      break;
+      case SNIOC_LSM6DSLSENSORREAD:
+        ret = priv->ops->sensor_read(priv,
+                (FAR struct lsm6dsl_sensor_data_s *) arg);
+        break;
 
-    case SNIOC_START_SELFTEST:
-      ret = priv->ops->selftest(priv, (uint32_t) arg);
-      break;
+      case SNIOC_START_SELFTEST:
+        ret = priv->ops->selftest(priv, (uint32_t) arg);
+        break;
 
       /* Unrecognized commands */
 
-    default:
-      {
-        snerr("ERROR: Unrecognized cmd: %d arg: %lu\n", cmd, arg);
-        ret = -ENOTTY;
-      }
-      break;
+      default:
+        {
+          snerr("ERROR: Unrecognized cmd: %d arg: %lu\n", cmd, arg);
+          ret = -ENOTTY;
+        }
+        break;
     }
 
   return ret;
@@ -1197,7 +1210,7 @@ static int lsm6dsl_register(FAR const char *devpath,
 
   /* Register the character driver */
 
-  ret = register_driver(devpath, &g_fops, 0666, priv);
+  ret = register_driver(devpath, &g_fops, 0600, priv);
   if (ret < 0)
     {
       snerr("ERROR: Failed to register driver: %d\n", ret);

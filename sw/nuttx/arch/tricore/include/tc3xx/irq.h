@@ -31,107 +31,55 @@
  * Included Files
  ****************************************************************************/
 
-#include <nuttx/config.h>
-#include <IfxCpu_Intrinsics.h>
-
 /****************************************************************************
  * Pre-processor Prototypes
  ****************************************************************************/
 
-/* Upper CSA */
+#define TRICORE_UART_RX_IRQ      21
 
-#define REG_UPCXI        0
-#define REG_PSW          1
-#define REG_A10          2
-#define REG_UA11         3
-#define REG_D8           4
-#define REG_D9           5
-#define REG_D10          6
-#define REG_D11          7
-#define REG_A12          8
-#define REG_A13          9
-#define REG_A14          10
-#define REG_A15          11
-#define REG_D12          12
-#define REG_D13          13
-#define REG_D14          14
-#define REG_D15          15
+/* Interrupt router: the IRQ number is the index of the service request
+ * control (SRC) register from TRICORE_SRC_BASE.
+ */
 
-/* Lower CSA */
+#define TRICORE_SRC_BASE         0xf0038000  /* SRC_CPU0SB, IRQ 0 */
+#define TRICORE_SRC_GPSR_BASE    0xf0038990  /* SRC_GPSR0SR0 */
+#define TRICORE_INT_SRB_BASE     0xf0037010  /* INT_SRB0 */
 
-#define REG_LPCXI        0
-#define REG_LA11         1
-#define REG_A2           2
-#define REG_A3           3
-#define REG_D0           4
-#define REG_D1           5
-#define REG_D2           6
-#define REG_D3           7
-#define REG_A4           8
-#define REG_A5           9
-#define REG_A6           10
-#define REG_A7           11
-#define REG_D4           12
-#define REG_D5           13
-#define REG_D6           14
-#define REG_D7           15
+#define TRICORE_SRC_SRPN_MASK    0xff        /* Service request priority */
+#define TRICORE_SRC_SRE          (1 << 10)   /* Service request enable */
+#define TRICORE_SRC_TOS_SHIFT    11          /* Type of service (core) */
+#define TRICORE_SRC_TOS_MASK     (0x7 << TRICORE_SRC_TOS_SHIFT)
+#define TRICORE_SRC_CLRR         (1 << 25)   /* Clear request */
 
-#define REG_RA           REG_UA11
-#define REG_SP           REG_A10
-#define REG_UPC          REG_UA11
+/* TOS of a core: 0 is CPU0, 1 is the DMA, 2 to 6 are CPU1 to CPU5 */
 
-#define REG_LPC          REG_LA11
-
-#define TC_CONTEXT_REGS  (16)
-
-#define XCPTCONTEXT_REGS (TC_CONTEXT_REGS)
-#define XCPTCONTEXT_SIZE (sizeof(void *) * TC_CONTEXT_REGS)
-
-#define NR_IRQS          (255)
-
-/* PSW: Program Status Word Register */
-
-#define PSW_CDE         (1 << 7) /* Bits 7: Call Depth Count Enable */
-#define PSW_IS          (1 << 9) /* Bits 9: Interrupt Stack Control */
-#define PSW_IO          (10)     /* Bits 10-11: Access Privilege Level Control (I/O Privilege) */
-#  define PSW_IO_USER0      (0 << PSW_IO)
-#  define PSW_IO_USER1      (1 << PSW_IO)
-#  define PSW_IO_SUPERVISOR (2 << PSW_IO)
-
-/* PCXI: Previous Context Information and Pointer Register */
-
-#define PCXI_UL         (1 << 20) /* Bits 20: Upper or Lower Context Tag */
-#define PCXI_PIE        (1 << 21) /* Bits 21: Previous Interrupt Enable */
-
-/* FCX: Free CSA List Head Pointer Register */
-
-#define FCX_FCXO        (0)       /* Bits 0-15: FCX Offset Address */
-#define FCX_FCXS        (16)      /* Bits 16-19: FCX Segment Address */
-#define FCX_FCXO_MASK   (0xffff << FCX_FCXO)
-#define FCX_FCXS_MASK   (0xf    << FCX_FCXS)
-#define FCX_FREE        (FCX_FCXS_MASK | FCX_FCXO_MASK) /* Free CSA manipulation */
+#define TRICORE_SRC_TOS_CPU(n)   ((n) == 0 ? 0 : (n) + 1)
 
 /****************************************************************************
  * Public Types
  ****************************************************************************/
 
+/****************************************************************************
+ * Inline functions
+ ****************************************************************************/
+
+/****************************************************************************
+ * Public Data
+ ****************************************************************************/
+
+/****************************************************************************
+ * Public Function Prototypes
+ ****************************************************************************/
+
 #ifndef __ASSEMBLY__
-struct xcptcontext
+#ifdef __cplusplus
+extern "C"
 {
-  /* These are saved copies of the context used during
-   * signal processing.
-   */
+#endif
 
-  uintptr_t *saved_regs;
-
-  /* Register save area with XCPTCONTEXT_SIZE, only valid when:
-   * 1.The task isn't running or
-   * 2.The task is interrupted
-   * otherwise task is running, and regs contain the stale value.
-   */
-
-  uintptr_t *regs;
-};
-#endif /* __ASSEMBLY__ */
+#ifdef __cplusplus
+}
+#endif
+#endif
 
 #endif /* __ARCH_TRICORE_INCLUDE_TC3XX_IRQ_H */

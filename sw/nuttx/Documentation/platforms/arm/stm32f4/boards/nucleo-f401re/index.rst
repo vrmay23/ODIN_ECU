@@ -2,7 +2,7 @@
 ST Nucleo F401RE
 ================
 
-.. tags:: chip:stm32, chip:stm32f4, chip:stm32f401
+.. tags:: arch:arm, chip:stm32f4, part:stm32f401, vendor:st
 
 This page discusses issues unique to NuttX configurations for the ST
 NucleoF401RE boards from ST Micro.  See
@@ -320,7 +320,6 @@ There is nothing in the configuration that currently uses the joystick.
 For testing, you can add the following configuration options to enable the
 analog joystick example at apps/examples/ajoystick::
 
-    CONFIG_NSH_ARCHINIT=y
     CONFIG_EXAMPLES_AJOYSTICK=y
     CONFIG_EXAMPLES_AJOYSTICK_DEVNAME="/dev/ajoy0"
 
@@ -360,7 +359,7 @@ NOTES:
 
    b. Execute 'make menuconfig' in nuttx/ in order to start the
           reconfiguration process.
-          
+
 2. By default, this configuration uses the ARM EABI toolchain
    for Linux.  That can easily be reconfigured, of course.:
 

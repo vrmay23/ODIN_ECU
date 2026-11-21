@@ -29,6 +29,7 @@
 
 #include <nuttx/config.h>
 
+#include <nuttx/list_type.h>
 #include <nuttx/compiler.h>
 #include <nuttx/clock.h>
 #include <nuttx/list.h>
@@ -83,25 +84,22 @@ typedef CODE void (*wdentry_t)(wdparm_t arg);
 
 struct wdog_s
 {
-  struct list_node  node;        /* Supports a doubly linked list */
-  wdparm_t           arg;        /* Callback argument */
-  wdentry_t          func;       /* Function to execute when delay expires */
+  struct list_node node;    /* Supports a doubly linked list */
+  wdparm_t         arg;     /* Callback argument */
+  wdentry_t        func;    /* Function to execute when delay expires */
 #ifdef CONFIG_PIC
-  FAR void          *picbase;    /* PIC base address */
+  FAR void        *picbase; /* PIC base address */
 #endif
-  clock_t            expired;    /* Timer associated with the absolute time */
+  clock_t          expired; /* Timer associated with the absolute time */
 };
 
 /****************************************************************************
- * Pubic Function Prototypes
+ * Public Function Prototypes
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -187,7 +185,7 @@ int wd_start(FAR struct wdog_s *wdog, clock_t delay,
 
   /* Ensure delay is within the range the wdog can handle. */
 
-  if (delay <= WDOG_MAX_DELAY)
+  if (delay >= 0 && delay <= WDOG_MAX_DELAY)
     {
       ret = wd_start_abstick(wdog, clock_delay2abstick(delay), wdentry, arg);
     }
@@ -281,10 +279,10 @@ int wd_start_realtime(FAR struct wdog_s *wdog,
   clock_t ticks;
   int ret;
 
-  flags = enter_critical_section();
+  flags = up_irq_save();
   clock_abstime2ticks(CLOCK_REALTIME, realtime, &ticks);
   ret = wd_start(wdog, ticks, wdentry, arg);
-  leave_critical_section(flags);
+  up_irq_restore(flags);
 
   return ret;
 #else
@@ -308,7 +306,7 @@ int wd_start_realtime(FAR struct wdog_s *wdog,
  *
  * Input Parameters:
  *   wdog     - Pointer of the periodic watchdog.
- *   delay    - Delayed time in system ticks.
+ *   delay    - Positive delay in system ticks.
  *   wdentry  - Function to call on timeout.
  *   arg      - Parameter to pass to wdentry.
  *
@@ -330,7 +328,7 @@ int wd_start_next(FAR struct wdog_s *wdog, clock_t delay,
 {
   /* Ensure delay is within the range the wdog can handle. */
 
-  if (delay > WDOG_MAX_DELAY)
+  if (delay <= 0 || delay > WDOG_MAX_DELAY)
     {
       return -EINVAL;
     }
@@ -373,9 +371,8 @@ int wd_cancel(FAR struct wdog_s *wdog);
  *
  ****************************************************************************/
 
-sclock_t wd_gettime(FAR struct wdog_s *wdog);
+clock_t wd_gettime(FAR struct wdog_s *wdog);
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

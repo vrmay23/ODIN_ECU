@@ -89,6 +89,7 @@ struct sigpendq
 {
   FAR struct sigpendq *flink;    /* Forward link */
   FAR struct tcb_s *tcb;         /* TCB of thread to deliver to */
+  FAR const void *source;        /* The POSIX timer of the signal, or NULL */
   siginfo_t info;                /* Signal information */
   uint8_t   type;                /* (Used to manage allocations) */
 };
@@ -107,6 +108,7 @@ struct sigq_s
   } action;                      /* Signal action */
   sigset_t  mask;                /* Additional signals to mask while the
                                   * the signal-catching function executes */
+  FAR const void *source;        /* The POSIX timer of the signal, or NULL */
   siginfo_t info;                /* Signal information */
   uint8_t   type;                /* (Used to manage allocations) */
 };
@@ -120,7 +122,9 @@ typedef struct sigq_s sigq_t;
  * structures buffers structures.
  */
 
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
 extern  sigactq_t  g_sigactions[CONFIG_SIG_PREALLOC_ACTIONS];
+#endif
 
 /* The g_sigfreeaction data structure is a list of available signal action
  * structures.
@@ -161,6 +165,7 @@ extern sq_queue_t  g_sigpendingirqsignal;
 /* Forward references */
 
 struct task_group_s;
+struct sigwork_s;
 
 /* sig_initializee.c */
 
@@ -168,6 +173,8 @@ void               nxsig_initialize(void);
 
 /* sig_action.c */
 
+void               nxsig_dupactions(FAR struct task_group_s *group,
+                                    FAR struct task_group_s *parent);
 void               nxsig_release_action(FAR sigactq_t *sigact);
 
 /* sig_default.c */
@@ -184,13 +191,26 @@ int                nxsig_default_initialize(FAR struct tcb_s *tcb);
 
 int                nxsig_tcbdispatch(FAR struct tcb_s *stcb,
                                      FAR siginfo_t *info,
-                                     bool group_dispatch);
+                                     bool group_dispatch,
+                                     FAR const void *source, bool limit);
 int                nxsig_dispatch(pid_t pid, FAR siginfo_t *info,
-                                  bool thread);
+                                  bool thread, FAR const void *source,
+                                  bool limit);
+bool               nxsig_source_queued(pid_t pid, FAR const void *source,
+                                       int signo);
+
+/* sig_notification.c */
+
+int                nxsig_notification_source(pid_t pid,
+                                             FAR struct sigevent *event,
+                                             int code,
+                                             FAR struct sigwork_s *work,
+                                             FAR const void *source);
 
 /* sig_cleanup.c */
 
 void               nxsig_cleanup(FAR struct tcb_s *stcb);
+void               nxsig_discard_threadsignals(FAR struct tcb_s *stcb);
 void               nxsig_release(FAR struct task_group_s *group);
 
 /* sig_timedwait.c */
@@ -209,6 +229,15 @@ void               nxsig_release_pendingsigaction(FAR sigq_t *sigq);
 void               nxsig_release_pendingsignal(FAR sigpendq_t *sigpend);
 FAR sigpendq_t    *nxsig_remove_pendingsignal(FAR struct tcb_s *stcb,
                                               int signo);
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
 bool               nxsig_unmask_pendingsignal(void);
+void               nxsig_restoremask(FAR struct tcb_s *rtcb,
+                                     FAR const sigset_t *mask);
+#else
+static inline bool nxsig_unmask_pendingsignal(void)
+{
+  return false;
+}
+#endif
 
 #endif /* __SCHED_SIGNAL_SIGNAL_H */

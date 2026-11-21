@@ -31,7 +31,7 @@
 #include <string.h>
 #include <netdb.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 
 #include <arpa/inet.h>
@@ -300,6 +300,7 @@ int lib_hostfile_lookup(FAR const void *addr, socklen_t len, int type,
            */
 
           FAR char *hostaddr = host->h_addr_list[0];
+
           if (hostaddr != NULL)
             {
               ninfo("Comparing addresses...\n");

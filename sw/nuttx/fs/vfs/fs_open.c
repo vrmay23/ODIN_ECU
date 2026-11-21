@@ -49,52 +49,45 @@
  ****************************************************************************/
 
 /****************************************************************************
- * Name: inode_checkflags
+ * Name: file_checkdir
  *
  * Description:
- *   Check if the access described by 'oflags' is supported on 'inode'
- *
- *   inode_checkflags() is an internal NuttX interface and should not be
- *   called from applications.
- *
- * Input Parameters:
- *   inode  - The inode to check
- *   oflags - open flags.
+ *   Check that the path of an open with O_DIRECTORY is a directory, without
+ *   opening the directory.
  *
  * Returned Value:
- *   Zero (OK) is returned on success.  On failure, a negated errno value is
- *   returned.
+ *   Zero (OK) if the path is a directory, -ENOTDIR if it is not, or the
+ *   negated errno value of the stat method of the file system.
  *
  ****************************************************************************/
 
-static int inode_checkflags(FAR struct inode *inode, int oflags)
+static int file_checkdir(FAR struct inode *inode, FAR const char *relpath)
 {
-  FAR const struct file_operations *ops = inode->u.i_ops;
+#ifndef CONFIG_DISABLE_MOUNTPOINT
+  if (INODE_IS_MOUNTPT(inode))
+    {
+      struct stat buf;
+      int ret;
 
-  if (INODE_IS_PSEUDODIR(inode))
-    {
-      return OK;
-    }
+      if (inode->u.i_mops == NULL || inode->u.i_mops->stat == NULL)
+        {
+          return -ENOSYS;
+        }
 
-  if (ops == NULL)
-    {
-      return -ENXIO;
-    }
+      ret = inode->u.i_mops->stat(inode, relpath, &buf);
+      if (ret < 0)
+        {
+          return ret;
+        }
 
-  if (((oflags & O_RDOK) != 0 && !ops->readv && !ops->read && !ops->ioctl) ||
-      ((oflags & O_WROK) != 0 && !ops->writev && !ops->write && !ops->ioctl))
-    {
-      return -EACCES;
+      return S_ISDIR(buf.st_mode) ? OK : -ENOTDIR;
     }
-  else
-    {
-      return OK;
-    }
+#else
+  UNUSED(relpath);
+#endif
+
+  return INODE_IS_PSEUDODIR(inode) ? OK : -ENOTDIR;
 }
-
-/****************************************************************************
- * Name: file_vopen
- ****************************************************************************/
 
 /****************************************************************************
  * Name: file_vopen
@@ -148,15 +141,19 @@ static int file_vopen(FAR struct file *filep, FAR const char *path,
 
   /* Get an inode for this file */
 
-  SETUP_SEARCH(&desc, path, (oflags & O_NOFOLLOW) != 0);
+  ret = inode_search_setup(&desc, path, (oflags & O_NOFOLLOW) != 0);
+  if (ret < 0)
+    {
+      return ret;
+    }
 
-  ret = inode_find(&desc);
+  ret = inode_find(&desc, &inode);
   if (ret < 0)
     {
 #ifdef CONFIG_PSEUDOFS_FILE
       if ((oflags & O_CREAT) != 0)
         {
-          ret = pseudofile_create(&desc.node, path, mode);
+          ret = pseudofile_create(&inode, path, mode);
         }
 #endif
 
@@ -173,12 +170,31 @@ static int file_vopen(FAR struct file *filep, FAR const char *path,
 
   /* Get the search results */
 
-  inode = desc.node;
   DEBUGASSERT(inode != NULL);
+
+#ifdef CONFIG_FS_LINKS
+  if (INODE_IS_HARDLINK(inode))
+    {
+      /* The inode is a hard link.  The actual inode is referenced
+       * by the i_private field.
+       */
+
+      DEBUGASSERT(inode->i_private != NULL);
+      inode = inode->i_private;
+    }
 
   if (desc.nofollow && INODE_IS_SOFTLINK(inode))
     {
-      return -ELOOP;
+      ret = -ELOOP;
+      goto errout_with_inode;
+    }
+#endif
+
+  if ((INODE_IS_BLOCK(inode) || INODE_IS_MTD(inode)) &&
+      !nxsched_capable(PR_CAP_RAWIO))
+    {
+      ret = -EPERM;
+      goto errout_with_inode;
     }
 
 #if defined(CONFIG_BCH) && \
@@ -197,13 +213,13 @@ static int file_vopen(FAR struct file *filep, FAR const char *path,
       /* Release the inode reference */
 
       inode_release(inode);
-      RELEASE_SEARCH(&desc);
+      inode_search_release(&desc);
 
       /* Get the file structure of the opened character driver proxy */
 
 #ifdef CONFIG_BCH_DEVICE_READONLY
       oflags &= ~O_RDWR;
-      oflags |= O_RDOK;
+      oflags |= O_RDONLY;
 #endif
 
       ret = block_proxy(filep, path, oflags);
@@ -218,9 +234,31 @@ static int file_vopen(FAR struct file *filep, FAR const char *path,
     }
 #endif
 
-  /* Make sure that the inode supports the requested access */
+  /* Enforce directory search (X_OK) on ancestors / mount gates, then
+   * validate open modes.  inode_checkpathperm() takes the tree read lock
+   * for the path walk; for non-mountpoints, hold it again around openperm
+   * so i_mode cannot race with concurrent chmod.
+   */
 
-  ret = inode_checkflags(inode, oflags);
+  ret = inode_checkpathperm(inode, INODE_PATH_AMODE(&desc), 0);
+  if (ret < 0)
+    {
+      goto errout_with_inode;
+    }
+
+#ifndef CONFIG_DISABLE_MOUNTPOINT
+  if (INODE_IS_MOUNTPT(inode))
+    {
+      ret = inode_checkopenperm(inode, oflags);
+    }
+  else
+#endif
+    {
+      inode_rlock();
+      ret = inode_checkopenperm(inode, oflags);
+      inode_runlock();
+    }
+
   if (ret < 0)
     {
       goto errout_with_inode;
@@ -236,9 +274,39 @@ static int file_vopen(FAR struct file *filep, FAR const char *path,
    * because it may also be closed that many times.
    */
 
+  clock_t start_time;
+
+  FS_PROFILE_START(start_time);
+
   if (oflags & O_DIRECTORY)
     {
-      ret = dir_allocate(filep, desc.relpath);
+      /* A file fails with ENOTDIR.  Without a stat method, the opendir
+       * method of the file system decides.
+       */
+
+      ret = file_checkdir(inode, desc.relpath);
+      if ((oflags & O_ACCMODE) == O_RDONLY)
+        {
+          if (ret >= 0 || ret == -ENOSYS)
+            {
+              ret = dir_allocate(filep, desc.relpath);
+            }
+        }
+      else if (ret >= 0)
+        {
+          /* A directory cannot be opened for writing.  O_TMPFILE (it
+           * includes O_DIRECTORY) asks for an unnamed regular file in the
+           * directory.  No file system makes one: fail as Linux does for a
+           * file system without it, so that the caller can use mkstemp()
+           * and unlink().
+           */
+
+#ifdef __O_TMPFILE
+          ret = (oflags & __O_TMPFILE) != 0 ? -EOPNOTSUPP : -EISDIR;
+#else
+          ret = -EISDIR;
+#endif
+        }
     }
 #ifndef CONFIG_DISABLE_MOUNTPOINT
   else if (INODE_IS_MOUNTPT(inode))
@@ -256,12 +324,21 @@ static int file_vopen(FAR struct file *filep, FAR const char *path,
           ret = inode->u.i_ops->open(filep);
         }
     }
+  else if (INODE_IS_PSEUDODIR(inode))
+    {
+      /* A directory: open it below with the directory operations */
+
+      ret = -EISDIR;
+    }
   else
     {
       ret = -ENXIO;
     }
 
-  if (ret == -EISDIR && ((oflags & O_WRONLY) == 0))
+  FS_PROFILE_STOP(start_time, g_fs_profile.total_open_time,
+                  g_fs_profile.opens);
+
+  if (ret == -EISDIR && (oflags & O_ACCMODE) == O_RDONLY)
     {
       ret = dir_allocate(filep, desc.relpath);
     }
@@ -271,10 +348,12 @@ static int file_vopen(FAR struct file *filep, FAR const char *path,
       goto errout_with_inode;
     }
 
-  RELEASE_SEARCH(&desc);
+  inode_search_release(&desc);
 #ifdef CONFIG_FS_NOTIFY
   notify_open(path, filep->f_oflags);
 #endif
+
+  filep->f_oflags &= ~(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC);
   return OK;
 
 errout_with_inode:
@@ -282,7 +361,7 @@ errout_with_inode:
   inode_release(inode);
 
 errout_with_search:
-  RELEASE_SEARCH(&desc);
+  inode_search_release(&desc);
   return ret;
 }
 
@@ -377,7 +456,7 @@ int file_open(FAR struct file *filep, FAR const char *path, int oflags, ...)
 
   if (ret >= OK)
     {
-      atomic_fetch_add(&filep->f_refs, 1);
+      atomic_add(&filep->f_refs, 1);
     }
 
   return ret;

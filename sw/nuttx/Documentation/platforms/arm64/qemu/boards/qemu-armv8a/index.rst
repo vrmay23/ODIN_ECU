@@ -2,7 +2,7 @@
 QEMU ARMv8-A
 ============
 
-.. tags:: chip:virt, arch:arm64
+.. tags:: arch:arm64, chip:qemu, part:virt
 
 This board configuration will use QEMU to emulate generic ARM64 v8-A series
 hardware platform and provides support for these devices:
@@ -10,6 +10,7 @@ hardware platform and provides support for these devices:
 * GICv2 and GICv3 interrupt controllers
 * ARM Generic Timer
 * PL011 UART controller
+* PL031 RTC (optional)
 
 Getting Started
 ===============
@@ -78,6 +79,45 @@ Running with QEMU:
     -net none -chardev stdio,id=con,mux=on -serial chardev:con \
     -mon chardev=con,mode=readline -kernel ./nuttx
 
+S2OPC
+-----
+
+The ``qemu-armv8a:s2opc`` configuration provides the S2OPC OPC UA server
+example.  Build it from the NuttX source directory::
+
+  $ ./tools/configure.sh -l qemu-armv8a:s2opc
+  $ make -j
+
+Run QEMU with user networking and forward host TCP port 4841 to NuttX::
+
+  $ qemu-system-aarch64 -cpu cortex-a53 -nographic \
+      -machine virt,virtualization=on,gic-version=3 \
+      -global virtio-mmio.force-legacy=false \
+      -chardev stdio,id=con,mux=on -serial chardev:con \
+      -mon chardev=con,mode=readline \
+      -netdev user,id=u1,hostfwd=tcp:127.0.0.1:4841-:4841 \
+      -device virtio-net-device,netdev=u1,bus=virtio-mmio-bus.0 \
+      -kernel ./nuttx
+
+The configured NuttX address and endpoint are ``10.0.2.15`` and
+``opc.tcp://10.0.2.15:4841``.  At the NSH prompt, start the server::
+
+  nsh> ping 10.0.2.2
+  nsh> s2opc &
+  s2opc [4:100]
+
+From another host terminal, read the standard server time node through the
+forwarded port::
+
+  $ uaread -u opc.tcp://127.0.0.1:4841 -n i=2258
+
+Stop the server with the task ID printed by NSH::
+
+  nsh> kill -2 4
+
+See :doc:`/applications/examples/s2opc/index` for command-line overrides and
+:doc:`/applications/netutils/s2opc/index` for toolkit configuration.
+
 ------------------------------------------------------------------
 Single Core with virtio network, block, rng, serial driver (GICv3)
 ------------------------------------------------------------------
@@ -90,7 +130,7 @@ Configuring NuttX and compile:
    $ make
    $ dd if=/dev/zero of=./mydisk-1gb.img bs=1M count=1024
 
-Running with QEMU:
+Running with QEMU (VirtIO-MMIO transport):
 
 .. code:: console
 
@@ -107,6 +147,29 @@ Running with QEMU:
      -drive file=./mydisk-1gb.img,if=none,format=raw,id=hd \
      -device virtio-blk-device,bus=virtio-mmio-bus.3,drive=hd \
      -mon chardev=con,mode=readline -kernel ./nuttx
+
+Running with QEMU (VirtIO-PCI transport):
+
+The netnsh configuration also supports VirtIO-PCI transport. To use VirtIO-PCI
+instead of VirtIO-MMIO, run QEMU with PCI devices:
+
+.. code:: console
+
+   $ qemu-system-aarch64 -cpu cortex-a53 -nographic \
+     -machine virt,virtualization=on,gic-version=3 \
+     -chardev stdio,id=con,mux=on -serial chardev:con \
+     -netdev user,id=u1,hostfwd=tcp:127.0.0.1:10023-10.0.2.15:23,hostfwd=tcp:127.0.0.1:15001-10.0.2.15:5001 \
+     -device virtio-net-pci,netdev=u1 \
+     -device virtio-rng-pci \
+     -drive file=./mydisk-1gb.img,if=none,format=raw,id=hd \
+     -device virtio-blk-pci,drive=hd \
+     -mon chardev=con,mode=readline -kernel ./nuttx
+
+.. note::
+
+   The VirtIO-PCI transport uses PCI bus for device discovery and communication,
+   which is different from the memory-mapped VirtIO-MMIO transport. Both transports
+   are supported simultaneously in the netnsh configuration
 
 ------------------------------------------
 Single Core with virtio gpu driver (GICv3)
@@ -163,6 +226,11 @@ Running with QEMU:
     dev/
     mnt/
     proc/
+
+With ``security_model=none``, ``stat()`` shows the owner of the host file.
+To keep the owner, the group and the mode that NuttX gives to its files, use
+``security_model=mapped-xattr``. QEMU then keeps them in extended
+attributes of the host files. See :doc:`/os/filesystem/v9fs`.
 
 --------------------------------------
 Single Core with MTE Expansion (GICv3)
@@ -401,6 +469,16 @@ Running with QEMU:
      -net none -chardev stdio,id=con,mux=on -serial chardev:con \
      -mon chardev=con,mode=readline -kernel ./nuttx
 
+``-semihosting`` is necessary.  A kernel build loads its applications over
+hostfs.  Without the flag the guest traps in ``smh_call`` and stops in
+``AppBringUp``, which looks like a kernel defect and is not one.
+
+A kernel build gives each process its own address environment.  This is the
+only build mode on this board that provides POSIX ``fork()``:  the child
+receives its own copy of the memory of the parent, at the same virtual
+addresses.  ``vfork()`` is available in every build mode.
+
+
 Inter-VM share memory Device (ivshmem)
 --------------------------------------
 
@@ -616,7 +694,7 @@ Status
  Ubuntu PC rather than an Ubuntu at VMWare. For Physical Ubuntu PC, the ostest
  was run for 10 times at least but the crash was never seen again, but it's
  almost crashed every time running the ostest at Virtual Ubuntu in VMWare
- Checking for the the fail point. It's seem at signal routine to access another
+ Checking for the fail point. It's seem at signal routine to access another
  CPU's task context reg will get a NULL pointer, but watch the task context with
  GDB, shows everything as OK. So maybe this is a SMP cache synchronize issue?
  But synchronize operations have been done at thread switch. It is hard to
@@ -659,11 +737,29 @@ Interface      Controller   Driver/Component
 GIC            on-chip      interrupt controller
 PL011 UART     on-chip      serial port
 ARM TIMER      on-chip      system clock
+PL031 RTC      on-chip      RTC (optional)
 ============== ============ ======================
 
 
 The kernel currently does not support other hardware features on this
 QEMU platform.
+
+RTC
+===
+
+The QEMU ``virt`` machine has a PL031 RTC at ``0x09010000`` (SPI 2), which
+QEMU sets from the host clock. Without it, the system time starts at
+``CONFIG_START_YEAR``, and the files on a host share (v9fs, hostfs) seem to
+be from the future. Enable ``CONFIG_RTC``, ``CONFIG_RTC_DATETIME``,
+``CONFIG_RTC_DRIVER``, ``CONFIG_RTC_ARCH`` and ``CONFIG_RTC_PL031``. Then
+``up_rtc_initialize()`` registers the PL031 as the RTC of the system and as
+``/dev/rtc0``, and the system time starts at the host time.
+``CONFIG_QEMU_RTC_PL031_BASE`` and ``CONFIG_QEMU_RTC_PL031_IRQ`` give the
+address and the interrupt.
+
+The PL031 counts whole seconds, so the system time can start up to one
+second behind the host. With ``CONFIG_QEMU_RTC_PL031_SYNC``, the boot waits
+(up to one second) for the RTC second to change.
 
 Debugging with QEMU
 ===================
@@ -923,4 +1019,3 @@ References
 6. Arm Generic Interrupt Controller v3 and v4 Overview
 7. Arm® Generic Interrupt Controller Architecture Specification GIC architecture version 3 and version 4
 8. (DEN0022D.b) Arm Power State Coordination Interface Platform Design Document
-

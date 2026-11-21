@@ -31,7 +31,7 @@
 #include <stdbool.h>
 #include <errno.h>
 #include <string.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <poll.h>
 #include <fcntl.h>
 
@@ -64,7 +64,7 @@ struct battery_monitor_priv_s
   sem_t             wait;
   uint32_t          mask;
   clock_t           interval; /* tick unit */
-  FAR struct pollfd *fds;
+  FAR struct pollfd_s *fds;
   struct work_s     work;
 };
 
@@ -83,7 +83,7 @@ static ssize_t bat_monitor_write(FAR struct file *filep,
 static int     bat_monitor_ioctl(FAR struct file *filep, int cmd,
                                  unsigned long arg);
 static int     bat_monitor_poll(FAR struct file *filep,
-                                FAR struct pollfd *fds, bool setup);
+                                FAR struct pollfd_s *fds, bool setup);
 
 /****************************************************************************
  * Private Data
@@ -110,7 +110,7 @@ static void battery_monitor_work(FAR void *arg)
 {
   FAR struct battery_monitor_priv_s *priv =
     (FAR struct battery_monitor_priv_s *)arg;
-  FAR struct pollfd *fds = priv->fds;
+  FAR struct pollfd_s *fds = priv->fds;
   int semcnt;
 
   if (priv->mask != 0)
@@ -309,6 +309,7 @@ static int bat_monitor_ioctl(FAR struct file *filep, int cmd,
       case BATIOC_STATE:
         {
           FAR int *ptr = (FAR int *)((uintptr_t)arg);
+
           if (ptr)
             {
               ret = dev->ops->state(dev, ptr);
@@ -319,6 +320,7 @@ static int bat_monitor_ioctl(FAR struct file *filep, int cmd,
       case BATIOC_HEALTH:
         {
           FAR int *ptr = (FAR int *)((uintptr_t)arg);
+
           if (ptr)
             {
               ret = dev->ops->health(dev, ptr);
@@ -329,6 +331,7 @@ static int bat_monitor_ioctl(FAR struct file *filep, int cmd,
       case BATIOC_ONLINE:
         {
           FAR bool *ptr = (FAR bool *)((uintptr_t)arg);
+
           if (ptr)
             {
               ret = dev->ops->online(dev, ptr);
@@ -339,6 +342,7 @@ static int bat_monitor_ioctl(FAR struct file *filep, int cmd,
       case BATIOC_VOLTAGE:
         {
           FAR int *voltsp = (FAR int *)((uintptr_t)arg);
+
           if (voltsp)
             {
               ret = dev->ops->voltage(dev, voltsp);
@@ -350,6 +354,7 @@ static int bat_monitor_ioctl(FAR struct file *filep, int cmd,
         {
           FAR struct battery_monitor_current_s *current =
               (FAR struct battery_monitor_current_s *)((uintptr_t)arg);
+
           if (current)
             {
               ret = dev->ops->current(dev, current);
@@ -360,6 +365,7 @@ static int bat_monitor_ioctl(FAR struct file *filep, int cmd,
       case BATIOC_OPERATE:
         {
           FAR int *ptr = (FAR int *)((uintptr_t)arg);
+
           if (ptr)
             {
               ret = dev->ops->operate(dev, (uintptr_t)arg);
@@ -371,6 +377,7 @@ static int bat_monitor_ioctl(FAR struct file *filep, int cmd,
         {
           FAR struct battery_monitor_voltage_s *ptr =
               (FAR struct battery_monitor_voltage_s *)((uintptr_t)arg);
+
           if (ptr)
             {
               ret = dev->ops->cell_voltage(dev, ptr);
@@ -382,6 +389,7 @@ static int bat_monitor_ioctl(FAR struct file *filep, int cmd,
         {
           FAR struct battery_monitor_balance_s *ptr =
               (FAR struct battery_monitor_balance_s *)((uintptr_t)arg);
+
           if (ptr)
             {
               ret = dev->ops->balance(dev, ptr);
@@ -401,6 +409,7 @@ static int bat_monitor_ioctl(FAR struct file *filep, int cmd,
         {
           FAR struct battery_monitor_limits_s *ptr =
               (FAR struct battery_monitor_limits_s *)((uintptr_t)arg);
+
           if (ptr)
             {
               ret = dev->ops->setlimits(dev, ptr);
@@ -412,6 +421,7 @@ static int bat_monitor_ioctl(FAR struct file *filep, int cmd,
         {
           FAR struct battery_monitor_switches_s *ptr =
               (FAR struct battery_monitor_switches_s *)((uintptr_t)arg);
+
           if (ptr)
             {
               ret = dev->ops->chgdsg(dev, ptr);
@@ -431,6 +441,7 @@ static int bat_monitor_ioctl(FAR struct file *filep, int cmd,
         {
           FAR struct battery_monitor_temperature_s *ptr =
               (FAR struct battery_monitor_temperature_s *)((uintptr_t)arg);
+
           if (ptr)
             {
               ret = dev->ops->temperature(dev, ptr);
@@ -441,6 +452,7 @@ static int bat_monitor_ioctl(FAR struct file *filep, int cmd,
       case BATIOC_COULOMBS:
         {
           FAR int *coulombp = (FAR int *)((uintptr_t)arg);
+
           if (coulombp)
             {
               ret = dev->ops->coulombs(dev, coulombp);
@@ -451,6 +463,7 @@ static int bat_monitor_ioctl(FAR struct file *filep, int cmd,
       case BATIOC_CHIPID:
         {
           FAR unsigned int *ptr = (FAR unsigned int *)((uintptr_t)arg);
+
           if (ptr)
             {
               ret = dev->ops->chipid(dev, ptr);
@@ -480,7 +493,7 @@ static int bat_monitor_ioctl(FAR struct file *filep, int cmd,
  ****************************************************************************/
 
 static int bat_monitor_poll(FAR struct file *filep,
-                            FAR struct pollfd *fds, bool setup)
+                            FAR struct pollfd_s *fds, bool setup)
 {
   FAR struct battery_monitor_priv_s *priv = filep->f_priv;
   int ret;
@@ -585,7 +598,7 @@ int battery_monitor_register(FAR const char *devpath,
 
   /* Register the character driver */
 
-  ret = register_driver(devpath, &g_batteryops, 0555, dev);
+  ret = register_driver(devpath, &g_batteryops, 0500, dev);
   if (ret < 0)
     {
       baterr("ERROR: Failed to register driver: %d\n", ret);

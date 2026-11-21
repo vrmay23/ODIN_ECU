@@ -26,10 +26,21 @@ NIMBLE_ROOT = $(APPDIR)/wireless/bluetooth/nimble/mynewt-nimble
 
 ifneq ($(CONFIG_NIMBLE_TINYCRYPT),)
 NIMBLE_CFG_TINYCRYPT = 1
+else
+NIMBLE_CFG_MBEDTLS = 1
 endif
 
 ifneq ($(CONFIG_NIMBLE_MESH),)
 NIMBLE_CFG_MESH = 1
+endif
+
+# Namespace NimBLE Host symbols that are also provided by the Espressif
+# Bluetooth Controller.
+
+ifneq ($(CONFIG_ESPRESSIF_BLE),)
+CFLAGS += -Dos_msys_init=nimble_host_os_msys_init
+CFLAGS += -Dble_sm_alg_gen_dhkey=nimble_host_ble_sm_alg_gen_dhkey
+CFLAGS += -Dble_sm_alg_gen_key_pair=nimble_host_ble_sm_alg_gen_key_pair
 endif
 
 # Skip files that don't build for this port
@@ -64,7 +75,7 @@ CXXFLAGS += $(addprefix ${INCDIR_PREFIX}, $(NIMBLE_ALL_INC))
 
 # NimBLE assumes this flag since it expects undefined macros to be zero value
 
-CFLAGS += -Wno-pointer-to-int-cast -Wno-undef
+CFLAGS += -Wno-undef
 
 # disable printf format checks
 

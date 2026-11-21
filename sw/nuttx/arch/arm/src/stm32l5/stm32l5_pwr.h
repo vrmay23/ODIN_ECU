@@ -40,13 +40,9 @@
 
 #ifndef __ASSEMBLY__
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -70,10 +66,10 @@ extern "C"
  *
  ****************************************************************************/
 
-bool stm32l5_pwr_enableclk(bool enable);
+bool stm32_pwr_enableclk(bool enable);
 
 /****************************************************************************
- * Name: stm32l5_pwr_enablebkp
+ * Name: stm32_pwr_enablebkp
  *
  * Description:
  *   Enables access to the backup domain (RTC registers, RTC backup data
@@ -87,10 +83,10 @@ bool stm32l5_pwr_enableclk(bool enable);
  *
  ****************************************************************************/
 
-bool stm32l5_pwr_enablebkp(bool writable);
+bool stm32_pwr_enablebkp(bool writable);
 
 /****************************************************************************
- * Name: stm32l5_pwr_enableusv
+ * Name: stm32_pwr_enableusv
  *
  * Description:
  *   Enables or disables the USB Supply Valid monitoring.  Setting this bit
@@ -105,10 +101,10 @@ bool stm32l5_pwr_enablebkp(bool writable);
  *
  ****************************************************************************/
 
-bool stm32l5_pwr_enableusv(bool set);
+bool stm32_pwr_enableusv(bool set);
 
 /****************************************************************************
- * Name: stm32l5_pwr_vddio2_valid
+ * Name: stm32_pwr_vddio2_valid
  *
  * Description:
  *   Report that the Vddio2 independent I/Os supply voltage is valid or not.
@@ -123,9 +119,8 @@ bool stm32l5_pwr_enableusv(bool set);
  *
  ****************************************************************************/
 
-bool stm32l5_pwr_vddio2_valid(bool set);
+bool stm32_pwr_vddio2_valid(bool set);
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

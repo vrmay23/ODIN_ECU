@@ -20,7 +20,7 @@
 #
 # ##############################################################################
 
-set(SRCS arm_head.S)
+target_sources(nuttx PRIVATE arm_head.S)
 
 list(
   APPEND
@@ -29,8 +29,6 @@ list(
   arm_doirq.c
   arm_initialstate.c
   arm_prefetchabort.c
-  arm_schedulesigaction.c
-  arm_sigdeliver.c
   arm_syscall.c
   arm_tcbinfo.c
   arm_undefinedinsn.c

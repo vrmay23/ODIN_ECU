@@ -28,6 +28,7 @@
  ****************************************************************************/
 
 #include <nuttx/config.h>
+#include <stdbool.h>
 #include <nuttx/fs/ioctl.h>
 
 /****************************************************************************
@@ -264,6 +265,20 @@
 
 #define SNIOC_SET_MOVING_AVG       _SNIOC(0x006e)
 
+/* IOCTL commands unique to SCL3300 */
+
+/* Command:      SNIOC_SET_OPERATIONAL_MODE
+ * Description:  Select the operation mode
+ *               Reuse from ISL29023
+ * Arg:          enum scl3300_mode_e by value
+ */
+
+/* Command:      SNIOC_SET_POWER_MODE
+ * Description:  Select the idle power policy
+ *               Reuse from LIS3DH
+ * Arg:          enum scl3300_power_e by value
+ */
+
 /* Command:      SNIOC_GET_STATE
  * Description:  Get state for all subscribers, include min_interval,
  *               min_latency and the number of subscribers.
@@ -435,23 +450,14 @@
  * Argument:     Heater configuration.
  */
 
-#define SNIOC_HEAT             _SNIOC(0x009B)
+#define SNIOC_HEAT                    _SNIOC(0x009B)
 
 /* Command:      SNIOC_GET_INFO
  * Description:  Get device information.
  * Argument:     This is the device info pointer.
  */
 
-#define SNIOC_GET_INFO                _SNIOC(0x009B)
-
-#ifdef CONFIG_USENSOR
-/* Command:      SNIOC_SET_INFO
- * Description:  Set device information. Only used by user space.
- * Argument:     This is the device info pointer.
- */
-
-#  define SNIOC_SET_INFO              _SNIOC(0x009C)
-#endif
+#define SNIOC_GET_INFO                _SNIOC(0x009C)
 
 /* Command:      SNIOC_FLUSH
  * Description:  Flush sensor hardware fifo buffer.
@@ -502,7 +508,7 @@
  * Description:  Sets the baud rate of the sensor.
  */
 
-#define SNIOC_SET_BAUD                _SNIOC(0x00A4)      
+#define SNIOC_SET_BAUD                _SNIOC(0x00A4)
 
 /* IOCTL commands unique to the L86XXX and other GNSS modules */
 
@@ -510,6 +516,22 @@
 #define SNIOC_WARM_START              _SNIOC(0X00A6)
 #define SNIOC_COLD_START              _SNIOC(0X00A7)
 #define SNIOC_FULL_COLD_START         _SNIOC(0X00A8)
+
+/* Command:      SNIOC_SET_NONWAKEUP
+ * Description:  Set non-wakeup flag for user.
+ * Argument:     True is non-wakeup, false is wakeup.
+ */
+
+#define SNIOC_SET_NONWAKEUP           _SNIOC(0x00A9)
+
+/* Command:      SNIOC_GNSS_SET_PRIORITY
+ * Description:  Give GNSS priority over other radio activity (e.g. LTE idle)
+ *               so it can acquire satellite window time. The decision of
+ *               when to use it is left to the application.
+ * Argument:     Non-zero enables GNSS priority, zero disables it.
+ */
+
+#define SNIOC_GNSS_SET_PRIORITY       _SNIOC(0x00AA)
 
 /****************************************************************************
  * Public types

@@ -30,10 +30,11 @@
 #include <nuttx/config.h>
 #include "chip.h"
 
-#if !defined(CONFIG_STM32H5_STM32H52XXX) && \
-    !defined(CONFIG_STM32H5_STM32H53XXX) && \
-    !defined(CONFIG_STM32H5_STM32H56XXX) && \
-    !defined(CONFIG_STM32H5_STM32H57XXX)
+#if !defined(CONFIG_STM32_STM32H50XXX) && \
+    !defined(CONFIG_STM32_STM32H52XXX) && \
+    !defined(CONFIG_STM32_STM32H53XXX) && \
+    !defined(CONFIG_STM32_STM32H56XXX) && \
+    !defined(CONFIG_STM32_STM32H57XXX)
 #  warning "SBS not verified on STM32H50x variants."
 #endif
 
@@ -84,6 +85,10 @@
 #define STM32_SBS_ECCNMIR     (STM32_SBS_BASE + STM32_SBS_ECCNMIR_OFFSET)
 
 /* Register Bitfield Definitions ********************************************/
+
+/* ECC NMI mask register (ECCNMIR) */
+
+#define SBS_ECCNMIR_ECCNMI_MASK_EN  (1 << 0) /* Bit 0: Flash ECC NMI masked */
 
 /* Product mode and configuration register (PMCR) */
 

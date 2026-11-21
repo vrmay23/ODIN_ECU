@@ -36,12 +36,14 @@
 #include <string.h>
 #include <errno.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
+#include <termios.h>
 
 #include <arpa/inet.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/irq.h>
+#include <nuttx/poll.h>
 #include <nuttx/signal.h>
 #include <nuttx/wdog.h>
 #include <nuttx/wqueue.h>
@@ -123,7 +125,7 @@ struct slip_driver_s
   struct work_s    irqwork;   /* For deferring interrupt work */
   struct work_s    pollwork;  /* For deferring poll work to the work queue */
   struct file      tty;       /* TTY file */
-  struct pollfd    pollfd;    /* Polling TTY for read- or writeable */
+  struct pollfd_s  pollfd;    /* Polling TTY for read- or writeable */
 
   uint8_t          rxbuf[2 * CONFIG_NET_SLIP_PKTSIZE + 2];
   size_t           rxlen;
@@ -161,7 +163,7 @@ static void slip_receive(FAR struct slip_driver_s *self);
 static void slip_txdone(FAR struct slip_driver_s *self);
 
 static void slip_interrupt_work(FAR void *arg);
-static void slip_pollfd_cb(FAR struct pollfd *pollfd);
+static void slip_pollfd_cb(FAR struct pollfd_s *pollfd);
 static void slip_set_pollfd_events(FAR struct slip_driver_s *self,
                                    short events);
 
@@ -191,7 +193,7 @@ static int  slip_txavail(FAR struct net_driver_s *dev);
  *
  ****************************************************************************/
 
-static void slip_pollfd_cb(FAR struct pollfd *pollfd)
+static void slip_pollfd_cb(FAR struct pollfd_s *pollfd)
 {
   FAR struct slip_driver_s *self = (FAR struct slip_driver_s *)pollfd->arg;
 
@@ -836,6 +838,8 @@ static int slip_ifup(FAR struct net_driver_s *dev)
 
   self->bifup = true;
 
+  netdev_carrier_on(dev);
+
   return OK;
 }
 
@@ -868,6 +872,8 @@ static int slip_ifdown(FAR struct net_driver_s *dev)
   /* Mark the device "down" */
 
   self->bifup = false;
+
+  netdev_carrier_off(dev);
 
   return OK;
 }
@@ -984,6 +990,9 @@ static int slip_txavail(FAR struct net_driver_s *dev)
 int slip_initialize(int intf, FAR const char *devname)
 {
   FAR struct slip_driver_s *self;
+#ifdef CONFIG_SERIAL_TERMIOS
+  struct termios termios;
+#endif
   int ret;
 
   /* Get the interface structure associated with this interface number. */
@@ -1005,6 +1014,22 @@ int slip_initialize(int intf, FAR const char *devname)
       nerr("ERROR: Failed to open %s: %d\n", devname, ret);
       return ret;
     }
+
+#ifdef CONFIG_SERIAL_TERMIOS
+  ret = file_ioctl(&self->tty, TCGETS, &termios);
+  if (ret >= 0)
+    {
+      cfmakeraw(&termios);
+      ret = file_ioctl(&self->tty, TCSETS, &termios);
+    }
+
+  if (ret < 0)
+    {
+      nerr("ERROR: Failed to get termios: %d\n", ret);
+      file_close(&self->tty);
+      return ret;
+    }
+#endif
 
   /* Put the interface in the down state.  This usually amounts to resetting
    * the device and/or calling slip_ifdown().

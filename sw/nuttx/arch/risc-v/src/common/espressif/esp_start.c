@@ -51,24 +51,39 @@
 #include "hal/cache_types.h"
 #include "hal/cache_ll.h"
 #include "hal/cache_hal.h"
+#include "hal/rwdt_ll.h"
 #include "soc/ext_mem_defs.h"
-#include "soc/extmem_reg.h"
-#include "soc/mmu.h"
 #include "soc/reg_base.h"
 #include "spi_flash_mmap.h"
 #include "rom/cache.h"
+#include "soc/soc.h"
+#include "soc/soc_caps.h"
+#ifdef CONFIG_ARCH_CHIP_ESP32P4
+#  include "soc/hp_peri_pms_reg.h"
+#  include "soc/lp_peri_pms_reg.h"
+#endif
 #include "soc/rtc.h"
 
 #include "bootloader_init.h"
+#include "bootloader_sha.h"
 
 #ifdef CONFIG_ESPRESSIF_SIMPLE_BOOT
-#include "bootloader_flash_priv.h"
-#include "esp_rom_uart.h"
+#include "esp_rom_serial_output.h"
 #include "esp_app_format.h"
 #endif
 
+#include "bootloader_mem.h"
+#include "bootloader_flash_priv.h"
 #include "esp_private/startup_internal.h"
 #include "esp_private/spi_flash_os.h"
+#ifdef CONFIG_ESPRESSIF_SPIRAM
+#  include "esp_psram.h"
+#  include "esp_private/esp_psram_extram.h"
+#endif
+
+#if SOC_APM_SUPPORTED
+#  include "hal/apm_hal.h"
+#endif
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -82,31 +97,25 @@
 
 #if defined(CONFIG_ESPRESSIF_BOOTLOADER_MCUBOOT) || \
     defined (CONFIG_ESPRESSIF_SIMPLE_BOOT)
-#ifdef CONFIG_ESPRESSIF_BOOTLOADER_MCUBOOT
-#  define PRIMARY_SLOT_OFFSET   CONFIG_ESPRESSIF_OTA_PRIMARY_SLOT_OFFSET
-#  define MMU_FLASH_MASK        (~(MMU_BLOCK_SIZE - 1))
-#else
-/* Force offset to the beginning of the whole image
- */
-
-#  define PRIMARY_SLOT_OFFSET   0
-#endif
+#  ifdef CONFIG_ESPRESSIF_BOOTLOADER_MCUBOOT
+#    define PRIMARY_SLOT_OFFSET   CONFIG_ESPRESSIF_OTA_PRIMARY_SLOT_OFFSET
+#  else
+#    define PRIMARY_SLOT_OFFSET   0  /* Force offset to the beginning of the whole image */
+#  endif
 #  define HDR_ATTR              __attribute__((section(".entry_addr"))) \
-                                  __attribute__((used))
-#  define FLASH_MMU_TABLE       ((volatile uint32_t*) DR_REG_MMU_TABLE)
-#  define FLASH_MMU_TABLE_SIZE  (ICACHE_MMU_SIZE/sizeof(uint32_t))
-#  define MMU_BLOCK_SIZE        0x00010000  /* 64 KB */
-#  define CACHE_REG             EXTMEM_ICACHE_CTRL1_REG
-#  define CACHE_MASK            (EXTMEM_ICACHE_SHUT_IBUS_M | \
-                                 EXTMEM_ICACHE_SHUT_DBUS_M)
-
+                                __attribute__((used))
 #  define CHECKSUM_ALIGN        16
 #  define IS_PADD(addr) ((addr) == 0)
+#if defined(SOC_TCM_LOW) || defined(SOC_TCM_HIGH)
+#  define IS_TCM(addr)  ((addr) >= SOC_TCM_LOW && (addr) < SOC_TCM_HIGH)
+#else
+#  define IS_TCM(addr) false
+#endif
 #  define IS_DRAM(addr) ((addr) >= SOC_DRAM_LOW && (addr) < SOC_DRAM_HIGH)
 #  define IS_IRAM(addr) ((addr) >= SOC_IRAM_LOW && (addr) < SOC_IRAM_HIGH)
 #  define IS_IROM(addr) ((addr) >= SOC_IROM_LOW && (addr) < SOC_IROM_HIGH)
 #  define IS_DROM(addr) ((addr) >= SOC_DROM_LOW && (addr) < SOC_DROM_HIGH)
-#  define IS_SRAM(addr) (IS_IRAM(addr) || IS_DRAM(addr))
+#  define IS_SRAM(addr) (IS_TCM(addr) || IS_IRAM(addr) || IS_DRAM(addr))
 #  define IS_MMAP(addr) (IS_IROM(addr) || IS_DROM(addr))
 #  ifdef SOC_RTC_FAST_MEM_SUPPORTED
 #    define IS_RTC_FAST_IRAM(addr) \
@@ -129,6 +138,7 @@
 #  define IS_NONE(addr) (!IS_IROM(addr) \
                          && !IS_DROM(addr) \
                          && !IS_IRAM(addr) \
+                         && !IS_TCM(addr) \
                          && !IS_DRAM(addr) \
                          && !IS_RTC_FAST_IRAM(addr) \
                          && !IS_RTC_FAST_DRAM(addr) \
@@ -137,6 +147,8 @@
 
 #  define IS_MAPPING(addr) IS_IROM(addr) || IS_DROM(addr)
 #endif
+
+#define NAPOT_RWX   (PMPCFG_A_NAPOT | PMPCFG_RWX_MASK)
 
 /****************************************************************************
  * Private Types
@@ -153,6 +165,12 @@ extern uint8_t _image_drom_lma[];
 extern uint8_t _image_drom_size[];
 #endif
 
+extern int _vector_table;
+
+#if SOC_INT_CLIC_SUPPORTED
+extern int _mtvt_table;
+#endif
+
 /****************************************************************************
  * ROM Function Prototypes
  ****************************************************************************/
@@ -163,6 +181,7 @@ extern int ets_printf(const char *fmt, ...) printf_like(1, 2);
 #endif
 
 extern void cache_set_idrom_mmu_size(uint32_t irom_size, uint32_t drom_size);
+extern void ets_delay_us(uint32_t us);
 
 /****************************************************************************
  * Private Function Prototypes
@@ -195,27 +214,125 @@ extern uint8_t _rodata_reserved_end[];
  * Private Functions
  ****************************************************************************/
 
+#ifdef CONFIG_ESPRESSIF_SIMPLE_BOOT
 /****************************************************************************
- * Name: calc_mmu_pages
+ * Name: modify_rom_segments_lma
  *
  * Description:
- *   Calculate the number of cache pages to map.
+ *   Retrieve the correct rom segment load address from image
  *
  * Input Parameters:
- *   size  - Size of data to map
- *   vaddr - Virtual address where data will be mapped
+ *   Pointer to irom and drom load addresses
  *
  * Returned Value:
- *   Number of cache MMU pages required to do the mapping.
- *
+ *   0 if OK, -EIO on error
  ****************************************************************************/
 
-#if defined(CONFIG_ESPRESSIF_BOOTLOADER_MCUBOOT) || \
-    defined (CONFIG_ESPRESSIF_SIMPLE_BOOT)
-static inline uint32_t calc_mmu_pages(uint32_t size, uint32_t vaddr)
+int modify_rom_segments_lma(uint32_t *app_irom_start,
+                            uint32_t *app_drom_start)
 {
-  return (size + (vaddr - (vaddr & MMU_FLASH_MASK)) + MMU_BLOCK_SIZE - 1) /
-    MMU_BLOCK_SIZE;
+  esp_image_header_t image_header; /* Header for entire image */
+  esp_image_segment_header_t WORD_ALIGNED_ATTR segment_hdr;
+  bool padding_checksum = false;
+  unsigned int segments = 0;
+  unsigned int ram_segments = 0;
+  unsigned int rom_segments = 0;
+  size_t offset = CONFIG_BOOTLOADER_OFFSET_IN_FLASH;
+
+  /* Read image header */
+
+  if (bootloader_flash_read(offset, &image_header,
+                            sizeof(esp_image_header_t),
+                            true) != ESP_OK)
+    {
+      ets_printf("Failed to load image header!\n");
+      return -EIO;
+    }
+
+  offset += sizeof(esp_image_header_t);
+
+  /* Iterate for segment information parsing */
+
+  while (segments++ < 16 && rom_segments < 2)
+    {
+      /* Read segment header */
+
+      if (bootloader_flash_read(offset, &segment_hdr,
+                                sizeof(esp_image_segment_header_t),
+                                true) != ESP_OK)
+        {
+          ets_printf("failed to read segment header at %x\n", offset);
+          return -EIO;
+        }
+
+      if (IS_NONE(segment_hdr.load_addr))
+        {
+          /* Total segment count = (segments - 1) */
+
+          break;
+        }
+
+      if (IS_RTC_FAST_IRAM(segment_hdr.load_addr) ||
+          IS_RTC_FAST_DRAM(segment_hdr.load_addr) ||
+          IS_RTC_SLOW_DRAM(segment_hdr.load_addr))
+        {
+          /* RTC segment is loaded by ROM bootloader */
+
+          ram_segments++;
+        }
+
+      ets_printf("%s: lma 0x%08x vma 0x%08lx len 0x%-6lx (%lu)\n",
+          IS_NONE(segment_hdr.load_addr) ? "???" :
+            IS_RTC_FAST_IRAM(segment_hdr.load_addr) ||
+            IS_RTC_FAST_DRAM(segment_hdr.load_addr) ||
+            IS_RTC_SLOW_DRAM(segment_hdr.load_addr) ? "rtc" :
+              IS_MMAP(segment_hdr.load_addr) ?
+                IS_IROM(segment_hdr.load_addr) ? "imap" : "dmap" :
+                  IS_PADD(segment_hdr.load_addr) ? "padd" :
+                    IS_TCM(segment_hdr.load_addr) ? "tcm" :
+                      IS_DRAM(segment_hdr.load_addr) ? "dram" : "iram",
+          offset + sizeof(esp_image_segment_header_t),
+          segment_hdr.load_addr, segment_hdr.data_len,
+          segment_hdr.data_len);
+
+      /* Fix drom and irom produced be the linker, as this
+       * is later invalidated by the elf2image command.
+       */
+
+      if (IS_DROM(segment_hdr.load_addr) &&
+          segment_hdr.load_addr == (uint32_t)_image_drom_vma)
+        {
+          *app_drom_start = offset + sizeof(esp_image_segment_header_t);
+          rom_segments++;
+        }
+
+      if (IS_IROM(segment_hdr.load_addr) &&
+          segment_hdr.load_addr == (uint32_t)_image_irom_vma)
+        {
+          *app_irom_start = offset + sizeof(esp_image_segment_header_t);
+          rom_segments++;
+        }
+
+      if (IS_SRAM(segment_hdr.load_addr))
+        {
+          ram_segments++;
+        }
+
+      offset += sizeof(esp_image_segment_header_t) + segment_hdr.data_len;
+      if (ram_segments == image_header.segment_count && !padding_checksum)
+        {
+          offset += (CHECKSUM_ALIGN - 1) - (offset % CHECKSUM_ALIGN) + 1;
+          padding_checksum = true;
+        }
+    }
+
+  if (segments == 0 || segments == 16)
+    {
+      ets_printf("Error parsing segments\n");
+    }
+
+  ets_printf("total segments stored %d\n", segments - 1);
+  return 0;
 }
 #endif
 
@@ -245,113 +362,6 @@ static int map_rom_segments(uint32_t app_drom_start, uint32_t app_drom_vaddr,
   uint32_t app_irom_vaddr_aligned = app_irom_vaddr & MMU_FLASH_MASK;
   uint32_t app_drom_start_aligned = app_drom_start & MMU_FLASH_MASK;
   uint32_t app_drom_vaddr_aligned = app_drom_vaddr & MMU_FLASH_MASK;
-#ifdef CONFIG_ESPRESSIF_SIMPLE_BOOT
-  esp_image_header_t image_header; /* Header for entire image */
-  esp_image_segment_header_t WORD_ALIGNED_ATTR segment_hdr;
-  bool padding_checksum = false;
-  unsigned int segments = 0;
-  unsigned int ram_segments = 0;
-  unsigned int rom_segments = 0;
-  size_t offset = CONFIG_BOOTLOADER_OFFSET_IN_FLASH;
-#endif
-
-#ifdef CONFIG_ESPRESSIF_SIMPLE_BOOT
-
-  /* Read image header */
-
-  if (bootloader_flash_read(offset, &image_header,
-                            sizeof(esp_image_header_t),
-                            true) != ESP_OK)
-    {
-      ets_printf("Failed to load image header!\n");
-      abort();
-    }
-
-  offset += sizeof(esp_image_header_t);
-
-  /* Iterate for segment information parsing */
-
-  while (segments++ < 16 && rom_segments < 2)
-    {
-      /* Read segment header */
-
-      if (bootloader_flash_read(offset, &segment_hdr,
-                                sizeof(esp_image_segment_header_t),
-                                true) != ESP_OK)
-        {
-          ets_printf("failed to read segment header at %x\n", offset);
-          abort();
-        }
-
-      if (IS_NONE(segment_hdr.load_addr))
-        {
-          /* Total segment count = (segments - 1) */
-
-          break;
-        }
-
-      if (IS_RTC_FAST_IRAM(segment_hdr.load_addr) ||
-          IS_RTC_FAST_DRAM(segment_hdr.load_addr) ||
-          IS_RTC_SLOW_DRAM(segment_hdr.load_addr))
-        {
-          /* RTC segment is loaded by ROM bootloader */
-
-          ram_segments++;
-        }
-
-      ets_printf("%s: lma 0x%08x vma 0x%08lx len 0x%-6lx (%lu)\n",
-          IS_NONE(segment_hdr.load_addr) ? "???" :
-            IS_RTC_FAST_IRAM(segment_hdr.load_addr) ||
-            IS_RTC_FAST_DRAM(segment_hdr.load_addr) ||
-            IS_RTC_SLOW_DRAM(segment_hdr.load_addr) ? "rtc" :
-              IS_MMAP(segment_hdr.load_addr) ?
-                IS_IROM(segment_hdr.load_addr) ? "imap" : "dmap" :
-                  IS_PADD(segment_hdr.load_addr) ? "padd" :
-                    IS_DRAM(segment_hdr.load_addr) ? "dram" : "iram",
-          offset + sizeof(esp_image_segment_header_t),
-          segment_hdr.load_addr, segment_hdr.data_len,
-          segment_hdr.data_len);
-
-      /* Fix drom and irom produced be the linker, as this
-       * is later invalidated by the elf2image command.
-       */
-
-      if (IS_DROM(segment_hdr.load_addr) &&
-          segment_hdr.load_addr == (uint32_t)_image_drom_vma)
-        {
-          app_drom_start = offset + sizeof(esp_image_segment_header_t);
-          app_drom_start_aligned = app_drom_start & MMU_FLASH_MASK;
-          rom_segments++;
-        }
-
-      if (IS_IROM(segment_hdr.load_addr) &&
-          segment_hdr.load_addr == (uint32_t)_image_irom_vma)
-        {
-          app_irom_start = offset + sizeof(esp_image_segment_header_t);
-          app_irom_start_aligned = app_irom_start & MMU_FLASH_MASK;
-          rom_segments++;
-        }
-
-      if (IS_SRAM(segment_hdr.load_addr))
-        {
-          ram_segments++;
-        }
-
-      offset += sizeof(esp_image_segment_header_t) + segment_hdr.data_len;
-      if (ram_segments == image_header.segment_count && !padding_checksum)
-        {
-          offset += (CHECKSUM_ALIGN - 1) - (offset % CHECKSUM_ALIGN) + 1;
-          padding_checksum = true;
-        }
-    }
-
-  if (segments == 0 || segments == 16)
-    {
-      ets_printf("Error parsing segments\n");
-    }
-
-  ets_printf("total segments stored %d\n", segments - 1);
-#endif
 
   cache_hal_disable(CACHE_LL_LEVEL_EXT_MEM, CACHE_TYPE_ALL);
 
@@ -373,6 +383,7 @@ static int map_rom_segments(uint32_t app_drom_start, uint32_t app_drom_vaddr,
 
   cache_bus_mask_t bus_mask = cache_ll_l1_get_bus(0, app_drom_vaddr_aligned,
                                                   app_drom_size);
+
   cache_ll_l1_enable_bus(0, bus_mask);
   bus_mask = cache_ll_l1_get_bus(0, app_irom_vaddr_aligned, app_irom_size);
   cache_ll_l1_enable_bus(0, bus_mask);
@@ -381,6 +392,12 @@ static int map_rom_segments(uint32_t app_drom_start, uint32_t app_drom_vaddr,
   cache_ll_l1_enable_bus(1, bus_mask);
   bus_mask = cache_ll_l1_get_bus(1, app_irom_vaddr_aligned, app_irom_size);
   cache_ll_l1_enable_bus(1, bus_mask);
+#endif
+
+#if SOC_CACHE_INTERNAL_MEM_VIA_L1CACHE
+  cache_ll_invalidate_addr(CACHE_LL_LEVEL_ALL, CACHE_TYPE_ALL,
+                           CACHE_LL_ID_ALL, app_irom_vaddr_aligned,
+                           actual_mapped_len);
 #endif
 
   /* ------------------Enable Cache----------------------------------- */
@@ -409,8 +426,9 @@ static int map_rom_segments(uint32_t app_drom_start, uint32_t app_drom_vaddr,
 #if defined(CONFIG_ARCH_CHIP_ESP32C6) || defined(CONFIG_ARCH_CHIP_ESP32H2)
 static void IRAM_ATTR NOINLINE_ATTR recalib_bbpll(void)
 {
-    rtc_cpu_freq_config_t old_config;
-    rtc_clk_cpu_freq_get_config(&old_config);
+  rtc_cpu_freq_config_t old_config;
+
+  rtc_clk_cpu_freq_get_config(&old_config);
 
   if (old_config.source == SOC_CPU_CLK_SRC_PLL
 #ifdef CONFIG_ARCH_CHIP_ESP32H2
@@ -428,16 +446,74 @@ static void IRAM_ATTR NOINLINE_ATTR recalib_bbpll(void)
  * Public Functions
  ****************************************************************************/
 
+extern void esp_chip_revision_check(void);
+
+/****************************************************************************
+ * Name: riscv_soc_initialize
+ *
+ * Description:
+ *   Initialize SoC-specific initialization.
+ *
+ * Input Parameters:
+ *   None
+ *
+ * Returned Value:
+ *   None
+ *
+ ****************************************************************************/
+
+void weak_function riscv_soc_initialize(void)
+{
+  sys_startup_fn();
+}
+
+/****************************************************************************
+ * Name: sys_startup_fn
+ *
+ * Description:
+ *   Execute the system layer startup function for the current CPU core.
+ *   This function calls the appropriate startup function from the per-CPU
+ *   startup function array (g_startup_fn) based on the current core ID.
+ *   The SYS_STARTUP_FN() macro retrieves the core ID, indexes into the
+ *   g_startup_fn array, and invokes the corresponding startup function.
+ *
+ * Input Parameters:
+ *   None
+ *
+ * Returned Value:
+ *   None
+ *
+ ****************************************************************************/
+
+void sys_startup_fn(void)
+{
+  SYS_STARTUP_FN();
+}
+
 /****************************************************************************
  * Name: __esp_start
  ****************************************************************************/
 
 void __esp_start(void)
 {
+  esp_err_t ret;
+
+  esp_cpu_intr_set_ivt_addr(&_vector_table);
+
+#if SOC_INT_CLIC_SUPPORTED
+  /* When hardware vectored interrupts are enabled in CLIC,
+   * the CPU jumps to this base address + 4 * interrupt_id.
+   */
+
+  esp_cpu_intr_set_mtvt_addr(&_mtvt_table);
+#endif
+
 #ifdef CONFIG_ESP_ROM_NEEDS_SET_CACHE_MMU_SIZE
   uint32_t _instruction_size;
   uint32_t cache_mmu_irom_size;
 #endif
+
+  bootloader_clear_bss_section();
 
 #ifdef CONFIG_ESPRESSIF_SIMPLE_BOOT
   if (bootloader_init() != 0)
@@ -445,8 +521,12 @@ void __esp_start(void)
       ets_printf("Hardware init failed, aborting\n");
       while (true);
     }
-#else
-  bootloader_clear_bss_section();
+#endif
+
+  /* Initialize the per CPU areas */
+
+#ifdef CONFIG_RISCV_PERCPU_SCRATCH
+  riscv_percpu_add_hart(0);
 #endif
 
 #if defined(CONFIG_ESPRESSIF_BOOTLOADER_MCUBOOT) || \
@@ -458,6 +538,13 @@ void __esp_start(void)
   uint32_t app_drom_start = partition_offset + (uint32_t)_image_drom_lma;
   uint32_t app_drom_size  = (uint32_t)_image_drom_size;
   uint32_t app_drom_vaddr = (uint32_t)_image_drom_vma;
+
+#ifdef CONFIG_ESPRESSIF_SIMPLE_BOOT
+  if (modify_rom_segments_lma(&app_irom_start, &app_drom_start) != 0)
+    {
+      while (true);
+    }
+#endif
 
   if (map_rom_segments(app_drom_start, app_drom_vaddr, app_drom_size,
                        app_irom_start, app_irom_vaddr, app_irom_size) != 0)
@@ -494,17 +581,57 @@ void __esp_start(void)
 
   esp_rtc_init();
 
+  esp_mspi_pin_init();
+
   /* Configure SPI Flash chip state */
 
   spi_flash_init_chip_state();
 
   esp_mmu_map_init();
 
+#ifdef CONFIG_ESPRESSIF_SPIRAM
+  ret = esp_psram_chip_init();
+  if (ret != ESP_OK)
+    {
+#  ifndef CONFIG_ESPRESSIF_SPIRAM_IGNORE_NOTFOUND
+      PANIC();
+#  endif
+    }
+
+#  ifdef CONFIG_ESPRESSIF_SPIRAM_BOOT_INIT
+  if (ret == ESP_OK)
+    {
+      ret = esp_psram_init();
+      if (ret != ESP_OK)
+        {
+#    ifndef CONFIG_ESPRESSIF_SPIRAM_IGNORE_NOTFOUND
+          PANIC();
+#    endif
+        }
+    }
+#  endif
+#endif
+
   /* Configures the CPU clock, RTC slow and fast clocks, and performs
    * RTC slow clock calibration.
    */
 
   esp_clk_init();
+
+  esp_mspi_pin_reserve();
+
+  bootloader_init_mem();
+
+#ifdef CONFIG_ESPRESSIF_SPIRAM_MEMTEST
+  if (esp_psram_is_initialized() && !esp_psram_extram_test())
+    {
+      PANIC();
+    }
+#endif
+
+#ifdef CONFIG_ESPRESSIF_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+  esp_psram_bss_init();
+#endif
 
   /* Disable clock of unused peripherals */
 
@@ -526,6 +653,8 @@ void __esp_start(void)
   riscv_earlyserialinit();
 #endif
 
+  esp_chip_revision_check();
+
   showprogress("A");
 
   /* Setup the syscall table needed by the ROM code */
@@ -540,6 +669,7 @@ void __esp_start(void)
    */
 
   wdt_hal_context_t rwdt_ctx = RWDT_HAL_CONTEXT_DEFAULT();
+
   wdt_hal_write_protect_disable(&rwdt_ctx);
   wdt_hal_set_flashboot_en(&rwdt_ctx, false);
   wdt_hal_disable(&rwdt_ctx);
@@ -553,13 +683,9 @@ void __esp_start(void)
 
   showprogress("D");
 
-  SYS_STARTUP_FN();
-
-  showprogress("E");
-
-  /* Bring up NuttX */
-
   nx_start();
+
+  UNUSED(ret);
 
   for (; ; );
 }

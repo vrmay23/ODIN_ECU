@@ -30,7 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/board.h>
@@ -84,6 +84,10 @@
   /* Entry point name must have been provided */
 
 #      error CONFIG_INIT_ENTRYPOINT must be defined
+#    endif
+
+#    ifndef CONFIG_BUILD_PROTECTED
+int CONFIG_INIT_ENTRYPOINT(int argc, FAR char *argv[]);
 #    endif
 
 #  elif defined(CONFIG_INIT_FILE)
@@ -318,7 +322,9 @@ static inline void nx_start_application(void)
    * configured.
    */
 
+  boards_trace_begin();
   board_late_initialize();
+  boards_trace_end();
 #endif
 
 #ifdef CONFIG_COREDUMP

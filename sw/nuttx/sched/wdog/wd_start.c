@@ -32,7 +32,7 @@
 #include <unistd.h>
 #include <sched.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <errno.h>
 
 #include <nuttx/irq.h>
@@ -104,7 +104,7 @@
  *
  ****************************************************************************/
 
-static inline_function void wd_expiration(clock_t ticks)
+static inline_function clock_t wd_expiration(clock_t ticks)
 {
   FAR struct wdog_s *wdog;
   irqstate_t         flags;
@@ -113,6 +113,8 @@ static inline_function void wd_expiration(clock_t ticks)
   clock_t     next_ticks = ticks;
 
   flags = enter_critical_section();
+
+  wd_update_expire(ticks);
 
   wd_set_nested(true);
 
@@ -154,10 +156,12 @@ static inline_function void wd_expiration(clock_t ticks)
 
   if (next_ticks != ticks)
     {
-      wd_timer_start(wd_next_expire());
+      wd_timer_start(next_ticks, true);
     }
 
   leave_critical_section(flags);
+
+  return next_ticks;
 }
 
 /****************************************************************************
@@ -188,9 +192,40 @@ bool wd_insert(FAR struct wdog_s *wdog, clock_t expired,
   FAR struct wdog_s *curr;
   FAR struct wdog_s *head;
 
+  wdog->func = wdentry;
+  up_getpicbase(&wdog->picbase);
+  wdog->arg = arg;
+  wdog->expired = expired;
+
+  /* Empty list: insert directly as the first active watchdog. */
+
+  if (list_is_empty(&g_wdactivelist))
+    {
+      list_add_head(&g_wdactivelist, &wdog->node);
+      return true;
+    }
+
   /* Traverse the watchdog list */
 
   head = list_first_entry(&g_wdactivelist, struct wdog_s, node);
+
+  /* New earliest expiration: insert at the head and reassess timer. */
+
+  if (!clock_compare(head->expired, expired))
+    {
+      list_add_head(&g_wdactivelist, &wdog->node);
+      return true;
+    }
+
+  curr = list_last_entry(&g_wdactivelist, struct wdog_s, node);
+
+  /* New latest expiration: append at the tail without scanning. */
+
+  if (clock_compare(curr->expired, expired))
+    {
+      list_add_tail(&g_wdactivelist, &wdog->node);
+      return false;
+    }
 
   list_for_every_entry(&g_wdactivelist, curr, struct wdog_s, node)
     {
@@ -210,11 +245,6 @@ bool wd_insert(FAR struct wdog_s *wdog, clock_t expired,
    */
 
   list_add_before(&curr->node, &wdog->node);
-
-  wdog->func = wdentry;
-  up_getpicbase(&wdog->picbase);
-  wdog->arg = arg;
-  wdog->expired = expired;
 
   /* Return whether the head of the watchdog list has changed. */
 
@@ -281,7 +311,7 @@ int wd_start_abstick(FAR struct wdog_s *wdog, clock_t ticks,
 
       /* If the wdog is canceling, restarting the wdog is not allowed. */
 
-#ifdef CONFIG_SCHED_TICKLESS
+#if defined(CONFIG_SCHED_TICKLESS) || defined(CONFIG_HRTIMER)
       /* We need to reassess timer if the watchdog
        * list head has changed.
        */
@@ -302,7 +332,7 @@ int wd_start_abstick(FAR struct wdog_s *wdog, clock_t ticks,
            * changed, then this will pick that new delay.
            */
 
-          wd_timer_start(wd_next_expire());
+          wd_timer_start(wd_next_expire(), false);
         }
 #else
       UNUSED(reassess);
@@ -350,9 +380,23 @@ int wd_start_abstick(FAR struct wdog_s *wdog, clock_t ticks,
  *
  ****************************************************************************/
 
+#ifndef CONFIG_HRTIMER
 void wd_timer(clock_t ticks)
 {
   /* Check if there are any active watchdogs to process */
 
   wd_expiration(ticks);
 }
+#else
+uint64_t wd_timer(const hrtimer_t *timer, uint64_t expired)
+{
+  /* Check if there are any active watchdogs to process */
+
+  clock_t  tick = div_const(expired, NSEC_PER_TICK);
+  clock_t delay = wd_expiration(tick) - tick;
+  uint64_t nsec = delay <= HRTIMER_MAX_DELAY / NSEC_PER_TICK ?
+                  TICK2NSEC(delay) : HRTIMER_MAX_DELAY;
+
+  return nsec;
+}
+#endif

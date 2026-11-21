@@ -106,21 +106,30 @@ static void nxtask_reset_task(FAR struct tcb_s *tcb, bool remove)
 
 #ifdef HAVE_GROUP_MEMBERS
   group_kill_children(tcb);
+
+  /* The task group is reused after a restart.  It is no longer exiting once
+   * all of the old child threads have been removed.
+   */
+
+  tcb->group->tg_flags &= ~GROUP_FLAG_EXITING;
 #endif
 
   /* Remove the TCB from whatever list it is in.  After this point, the TCB
-   * should no longer be accessible to the system
+   * should no longer be accessible to the system.  nxtask_recover() has
+   * already removed a task that waits on a semaphore.
    */
 
-  if (remove)
+  if (remove && tcb->task_state != TSTATE_WAIT_SEM)
     {
       nxsched_remove_readytorun(tcb);
     }
 
   /* Deallocate anything left in the TCB's signal queues */
 
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
   nxsig_cleanup(tcb);             /* Deallocate Signal lists */
   sigemptyset(&tcb->sigprocmask); /* Reset sigprocmask */
+#endif
 
   /* Reset the current task priority  */
 
@@ -304,6 +313,7 @@ errout_with_lock:
 int task_restart(pid_t pid)
 {
   int ret = nxtask_restart(pid);
+
   if (ret < 0)
     {
       set_errno(-ret);

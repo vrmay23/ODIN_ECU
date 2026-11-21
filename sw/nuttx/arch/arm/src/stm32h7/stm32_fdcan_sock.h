@@ -31,7 +31,7 @@
 
 #include "hardware/stm32_fdcan.h"
 
-#ifdef CONFIG_STM32H7_FDCAN
+#ifdef CONFIG_STM32_FDCAN
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -43,13 +43,9 @@
 
 #ifndef __ASSEMBLY__
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 #ifndef CONFIG_NETDEV_LATEINIT
@@ -99,11 +95,10 @@ int stm32_fdcansockinitialize(int intf);
 
 #endif
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif
 
 #endif /* __ASSEMBLY__ */
-#endif /* CONFIG_STM32H7_FDCAN */
+#endif /* CONFIG_STM32_FDCAN */
 #endif /* __ARCH_ARM_SRC_STM32H7_STM32_FDCAN_SOCK_H */

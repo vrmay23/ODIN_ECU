@@ -24,10 +24,9 @@
 #define __INCLUDE_NUTTX_TIMERS_PWM_H
 
 /* For the purposes of this driver, a PWM device is any device that generates
- * periodic output pulses s of controlled frequency and pulse width.  Such a
- * device might be used, for example, to perform pulse-width modulated output
- * or frequency/pulse-count modulated output (such as might be needed to
- * control a stepper motor).
+ * periodic output pulses of controlled frequency and pulse width. Such a
+ * device might be used, for example, to perform pulse-width modulated
+ * output.
  *
  * The PWM driver is split into two parts:
  *
@@ -42,6 +41,7 @@
  ****************************************************************************/
 
 #include <nuttx/config.h>
+#include <stdbool.h>
 #include <nuttx/compiler.h>
 
 #include <fixedmath.h>
@@ -52,16 +52,13 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
+#ifndef CONFIG_PWM_NCHANNELS
+#  define CONFIG_PWM_NCHANNELS 1
+#endif
+
 /* Configuration ************************************************************/
 
 /* CONFIG_PWM - Enables because PWM driver support
- * CONFIG_PWM_PULSECOUNT - Some hardware will support generation of a fixed
- *   number of pulses.  This might be used, for example to support a stepper
- *   motor.  If the hardware will support a fixed pulse count, then this
- *   configuration should be set to enable the capability.
- * CONFIG_PWM_MULTICHAN - Enables support for multiple output channels per
- *   timer.  If selected, then CONFIG_PWM_NCHANNELS must be provided to
- *   indicated the maximum number of supported PWM output channels.
  * CONFIG_DEBUG_PWM_INFO - This will generate output that can be use to
  *   debug the PWM driver.
  */
@@ -97,11 +94,7 @@
  *  characteristics of the pulsed output.
  *
  * PWMIOC_START - Start the pulsed output.  The PWMIOC_SETCHARACTERISTICS
- *  command must have previously been sent. If CONFIG_PWM_PULSECOUNT is
- *  defined and the pulse count was configured to a non-zero value, then
- *  this ioctl call will, by default, block until the programmed pulse count
- *  completes.  That default blocking behavior can be overridden by using
- *  the O_NONBLOCK flag when the PWM driver is opened.
+ *  command must have previously been sent.
  *
  *  ioctl argument:  None
  *
@@ -127,6 +120,13 @@
 #define PWMIOC_STOP                    _PWMIOC(4)
 #define PWMIOC_FAULTS_FETCH_AND_CLEAR  _PWMIOC(5)
 
+#define PWMIOC_SETOUTPUTIDLE           _PWMIOC(6)
+#define PWMIOC_GETOUTPUTSTATE          _PWMIOC(7)
+#define PWMIOC_ENABLENOTIFY            _PWMIOC(8)
+#define PWMIOC_DISABLENOTIFY           _PWMIOC(9)
+#define PWMIOC_GETPOWERSTATE           _PWMIOC(10)
+#define PWMIOC_SETPOWERSTATE           _PWMIOC(11)
+
 /* PWM channel polarity *****************************************************/
 
 /* These are helper definitions for setting PWM channel output polarity to
@@ -151,15 +151,40 @@
 #define PWM_DCPOL_LOW            1   /* Logical zero */
 #define PWM_DCPOL_HIGH           2   /* Logical one  */
 
+/* Edge notification types */
+
+#define PWM_EDGE_RISING          0x00
+#define PWM_EDGE_FALLING         0x01
+#define PWM_EDGE_BOTH            0x02
+
+/* Power state definitions */
+
+#define PWM_FULL_POWER           0x00
+
 /****************************************************************************
  * Public Types
  ****************************************************************************/
+
+/* Output state query parameter */
+
+struct pwm_output_state_s
+{
+  int8_t channel;
+  bool state;                       /* Output: true=HIGH, false=LOW */
+};
+
+/* Edge notification parameter */
+
+struct pwm_notify_s
+{
+  int8_t channel;
+  uint8_t edge;                     /* PWM_EDGE_RISING/FALLING/BOTH */
+};
 
 /* If the PWM peripheral supports multiple output channels, then this
  * structure describes the output state on one channel.
  */
 
-#ifdef CONFIG_PWM_MULTICHAN
 struct pwm_chan_s
 {
   ub16_t duty;
@@ -173,36 +198,24 @@ struct pwm_chan_s
 #endif
   uint8_t cpol;
   uint8_t dcpol;
-  int8_t channel;
+  int8_t channel;                    /* Channel number: 1~N=active, 0=skip, -1=end */
 };
+
+#ifdef CONFIG_PWM_FREQUENCY_FIXED
+typedef ub32_t pwm_freq_t;
+#else
+typedef uint32_t pwm_freq_t;
 #endif
 
 /* This structure describes the characteristics of the pulsed output */
 
 struct pwm_info_s
 {
-  uint32_t           frequency; /* Frequency of the pulse train */
+  pwm_freq_t         frequency; /* Frequency of the pulse train */
 
-#ifdef CONFIG_PWM_MULTICHAN
-                                /* Per-channel output state */
+  /* Per-channel output state */
 
   struct pwm_chan_s  channels[CONFIG_PWM_NCHANNELS];
-
-#else
-  ub16_t             duty;      /* Duty of the pulse train, "1"-to-"0" duration.
-                                 * Maximum: 65535/65536 (0x0000ffff)
-                                 * Minimum:     1/65536 (0x00000001) */
-#ifdef CONFIG_PWM_DEADTIME
-  ub16_t dead_time_a;           /* Dead time value for main output */
-  ub16_t dead_time_b;           /* Dead time value for complementary output */
-#endif
-#  ifdef CONFIG_PWM_PULSECOUNT
-  uint32_t           count;     /* The number of pulse to generate.  0 means to
-                                 * generate an indefinite number of pulses */
-#  endif
-  uint8_t cpol;                 /* Channel polarity */
-  uint8_t dcpol;                /* Disabled channel polarity */
-#endif /* CONFIG_PWM_MULTICHAN */
 
   FAR void           *arg;      /* User provided argument to be used in the
                                  * lower half */
@@ -232,17 +245,11 @@ struct pwm_ops_s
 
   /* (Re-)initialize the timer resources and start the pulsed output. The
    * start method should return an error if it cannot start the timer with
-   * the given parameter (frequency, duty, or optionally pulse count)
+   * the given parameter (frequency or duty)
    */
 
-#ifdef CONFIG_PWM_PULSECOUNT
-  CODE int (*start)(FAR struct pwm_lowerhalf_s *dev,
-                    FAR const struct pwm_info_s *info,
-                    FAR void *handle);
-#else
   CODE int (*start)(FAR struct pwm_lowerhalf_s *dev,
                     FAR const struct pwm_info_s *info);
-#endif
 
   /* Stop the pulsed output and reset the timer resources */
 
@@ -252,6 +259,36 @@ struct pwm_ops_s
 
   CODE int (*ioctl)(FAR struct pwm_lowerhalf_s *dev,
                     int cmd, unsigned long arg);
+
+  /* Set channel output to configured idle state immediately. */
+
+  CODE int (*set_output_idle)(FAR struct pwm_lowerhalf_s *dev,
+                              int channel);
+
+  /* Read channel output state (HIGH/LOW). */
+
+  CODE int (*get_output_state)(FAR struct pwm_lowerhalf_s *dev,
+                               int channel, FAR bool *state);
+
+  /* Enable edge notification, must cancel pending interrupts. */
+
+  CODE int (*enable_notify)(FAR struct pwm_lowerhalf_s *dev,
+                            int channel, uint8_t edge);
+
+  /* Disable edge notification. */
+
+  CODE int (*disable_notify)(FAR struct pwm_lowerhalf_s *dev,
+                             int channel);
+
+  /* Get current power state. */
+
+  CODE int (*get_power_state)(FAR struct pwm_lowerhalf_s *dev,
+                              FAR uint8_t *state);
+
+  /* Execute power state transition. */
+
+  CODE int (*set_power_state)(FAR struct pwm_lowerhalf_s *dev,
+                              uint8_t state);
 };
 
 /* This structure is the generic form of state structure used by lower half
@@ -288,11 +325,8 @@ struct pwm_lowerhalf_s
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -327,51 +361,9 @@ extern "C"
 int pwm_register(FAR const char *path, FAR struct pwm_lowerhalf_s *dev);
 
 /****************************************************************************
- * Name: pwm_expired
- *
- * Description:
- *   If CONFIG_PWM_PULSECOUNT is defined and the pulse count was configured
- *   to a non-zero value, then the "upper half" driver will wait for the
- *   pulse count to expire.  The sequence of expected events is as follows:
- *
- *   1. The upper half driver calls the start method, providing the lower
- *      half driver with the pulse train characteristics.  If a fixed
- *      number of pulses is required, the 'count' value will be nonzero.
- *   2. The lower half driver's start() method must verify that it can
- *      support the request pulse train (frequency, duty, AND pulse count).
- *      If it cannot, it should return an error.  If the pulse count is
- *      non-zero, it should set up the hardware for that number of pulses
- *      and return success.  NOTE:  That is CONFIG_PWM_PULSECOUNT is
- *      defined, the start() method receives an additional parameter
- *      that must be used in this callback.
- *   3. When the start() method returns success, the upper half driver
- *      will "sleep" until the pwm_expired method is called.
- *   4. When the lower half detects that the pulse count has expired
- *      (probably through an interrupt), it must call the pwm_expired
- *      interface using the handle that was previously passed to the
- *      start() method
- *
- * Input Parameters:
- *   handle - This is the handle that was provided to the lower-half
- *     start() method.
- *
- * Returned Value:
- *   None
- *
- * Assumptions:
- *   This function may be called from an interrupt handler.
- *
- ****************************************************************************/
-
-#ifdef CONFIG_PWM_PULSECOUNT
-void pwm_expired(FAR void *handle);
-#endif
-
-/****************************************************************************
  * Platform-Independent "Lower-Half" PWM Driver Interfaces
  ****************************************************************************/
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

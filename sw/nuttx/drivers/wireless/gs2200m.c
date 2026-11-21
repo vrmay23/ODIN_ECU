@@ -44,13 +44,16 @@
 #include <stdio.h>
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <poll.h>
 
 #include <nuttx/ascii.h>
 #include <nuttx/arch.h>
+#include <nuttx/fs/fs.h>
 #include <nuttx/spi/spi.h>
 #include <nuttx/kmalloc.h>
+#include <nuttx/lib/lib.h>
+#include <nuttx/poll.h>
 #include <nuttx/wqueue.h>
 #include <nuttx/mutex.h>
 #include <nuttx/signal.h>
@@ -175,7 +178,7 @@ struct notif_q_s
 struct gs2200m_dev_s
 {
   FAR char             *path;
-  FAR struct pollfd    *pfd;
+  FAR struct pollfd_s  *pfd;
   struct notif_q_s     notif_q;
   FAR struct spi_dev_s *spi;
   struct work_s        irq_work;
@@ -206,7 +209,7 @@ static ssize_t gs2200m_write(FAR struct file *filep, FAR const char *buff,
                              size_t len);
 static int     gs2200m_ioctl(FAR struct file *filep, int cmd,
                              unsigned long arg);
-static int     gs2200m_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int     gs2200m_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                             bool setup);
 
 /* Interrupt handler and work queue handler */
@@ -711,7 +714,7 @@ static ssize_t gs2200m_read(FAR struct file *filep, FAR char *buffer,
   ret = nxmutex_lock(&dev->dev_lock);
   if (ret < 0)
     {
-      /* Return if a signal is received or if the the task was canceled
+      /* Return if a signal is received or if the task was canceled
        * while we were waiting.
        */
 
@@ -1067,18 +1070,18 @@ static void _parse_pkt_in_s0(FAR struct pkt_ctx_s *pkt_ctx,
 {
   switch (*(pkt_ctx->ptr))
     {
-    case ASCII_CR:
-    case ASCII_LF:
-      break;
+      case ASCII_CR:
+      case ASCII_LF:
+        break;
 
-    case ASCII_ESC:
-      pkt_ctx->state = PKT_ESC_START;
-      break;
+      case ASCII_ESC:
+        pkt_ctx->state = PKT_ESC_START;
+        break;
 
-    default:
-      pkt_ctx->head = pkt_ctx->ptr;
-      pkt_ctx->state = PKT_EVENT;
-      break;
+      default:
+        pkt_ctx->head = pkt_ctx->ptr;
+        pkt_ctx->state = PKT_EVENT;
+        break;
     }
 }
 
@@ -1270,7 +1273,7 @@ static void _parse_pkt_in_s4(FAR struct pkt_ctx_s *pkt_ctx,
 
       memset(addr, 0, sizeof(addr));
       memset(port, 0, sizeof(port));
-      n = sscanf((FAR const char *)pkt_ctx->ptr, "%s %s\t", addr, port);
+      n = sscanf((FAR const char *)pkt_ctx->ptr, "%16s %5s\t", addr, port);
       ASSERT(2 == n);
 
       wlinfo("from (%s:%s)\n", addr, port);
@@ -1330,29 +1333,29 @@ static enum pkt_type_e _parse_pkt(FAR uint8_t *p, uint16_t len,
     {
       switch (pkt_ctx.state)
         {
-        case PKT_START:
-          _parse_pkt_in_s0(&pkt_ctx, pkt_dat);
-          break;
+          case PKT_START:
+            _parse_pkt_in_s0(&pkt_ctx, pkt_dat);
+            break;
 
-        case PKT_EVENT:
-          _parse_pkt_in_s1(&pkt_ctx, pkt_dat);
-          break;
+          case PKT_EVENT:
+            _parse_pkt_in_s1(&pkt_ctx, pkt_dat);
+            break;
 
-        case PKT_ESC_START:
-          _parse_pkt_in_s2(&pkt_ctx, pkt_dat);
-          break;
+          case PKT_ESC_START:
+            _parse_pkt_in_s2(&pkt_ctx, pkt_dat);
+            break;
 
-        case PKT_BULK_DATA_TCP:
-          _parse_pkt_in_s3(&pkt_ctx, pkt_dat);
-          break;
+          case PKT_BULK_DATA_TCP:
+            _parse_pkt_in_s3(&pkt_ctx, pkt_dat);
+            break;
 
-        case PKT_BULK_DATA_UDP:
-          _parse_pkt_in_s4(&pkt_ctx, pkt_dat);
-          break;
+          case PKT_BULK_DATA_UDP:
+            _parse_pkt_in_s4(&pkt_ctx, pkt_dat);
+            break;
 
-        default:
-          PANIC();
-          break;
+          default:
+            PANIC();
+            break;
         }
     }
 
@@ -1716,7 +1719,7 @@ static enum pkt_type_e gs2200m_join_network(FAR struct gs2200m_dev_s *dev,
   ASSERT(3 == pkt_dat.n);
 
   n = sscanf(pkt_dat.msg[1] + 1,
-             " %[^:]:%[^:]:%[^ ]",
+             " %16[^:]:%16[^:]:%16[^ ]",
              addr[0], addr[1], addr[2]);
   ASSERT(3 == n);
 
@@ -2209,6 +2212,7 @@ static enum pkt_type_e gs2200m_get_cstatus(FAR struct gs2200m_dev_s *dev,
       int  p[2];
       char type[8];
       char mode[8];
+
       memset(type, 0, sizeof(type));
       memset(mode, 0, sizeof(mode));
       n = sscanf(pkt_dat.msg[i], "%c %7s %6s %d %d %d.%d.%d.%d",
@@ -2233,6 +2237,7 @@ static enum pkt_type_e gs2200m_get_cstatus(FAR struct gs2200m_dev_s *dev,
           else
             {
               char addr[20];
+
               msg->addr.sin_port = HTONS(p[1]);
               snprintf(addr, sizeof(addr),
                        "%d.%d.%d.%d", a[0], a[1], a[2], a[3]);
@@ -2793,7 +2798,7 @@ static int gs2200m_ioctl_iwreq(FAR struct gs2200m_dev_s *dev,
           goto errout;
         }
 
-      n = sscanf(pkt_dat.msg[2], "BSSID=%c:%c:%c:%c:%c:%c %s",
+      n = sscanf(pkt_dat.msg[2], "BSSID=%c:%c:%c:%c:%c:%c %63s",
                  &res->u.ap_addr.sa_data[0], &res->u.ap_addr.sa_data[1],
                  &res->u.ap_addr.sa_data[2], &res->u.ap_addr.sa_data[3],
                  &res->u.ap_addr.sa_data[4], &res->u.ap_addr.sa_data[5],
@@ -2812,7 +2817,7 @@ static int gs2200m_ioctl_iwreq(FAR struct gs2200m_dev_s *dev,
           goto errout;
         }
 
-      n = sscanf(pkt_dat.msg[2], "%s CHANNEL=%" SCNd32 " %s",
+      n = sscanf(pkt_dat.msg[2], "%63s CHANNEL=%" SCNd32 " %63s",
                  cmd, &res->u.freq.m, cmd2);
       ASSERT(3 == n);
       wlinfo("CHANNEL:%" PRId32 "\n", res->u.freq.m);
@@ -2879,7 +2884,7 @@ static int gs2200m_ioctl_ifreq(FAR struct gs2200m_dev_s *dev,
                );
         break;
 
-    case SIOCSIFADDR:
+      case SIOCSIFADDR:
         memcpy(&dev->net_dev.d_ipaddr,
                &inaddr->sin_addr, sizeof(inaddr->sin_addr)
                );
@@ -2911,6 +2916,7 @@ static int gs2200m_ioctl_ifreq(FAR struct gs2200m_dev_s *dev,
   if (false == getreq && OK == ret)
     {
       char inetaddr[INET_ADDRSTRLEN];
+
       memcpy(&in[0], &dev->net_dev.d_ipaddr, sizeof(in[0]));
       memcpy(&in[1], &dev->net_dev.d_netmask, sizeof(in[1]));
       memcpy(&in[2], &dev->net_dev.d_draddr, sizeof(in[2]));
@@ -3097,7 +3103,7 @@ static int gs2200m_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
  * Name: gs2200m_poll
  ****************************************************************************/
 
-static int gs2200m_poll(FAR struct file *filep, FAR struct pollfd *fds,
+static int gs2200m_poll(FAR struct file *filep, FAR struct pollfd_s *fds,
                         bool setup)
 {
   FAR struct inode *inode;
@@ -3519,7 +3525,7 @@ FAR void *gs2200m_register(FAR const char *devpath,
       goto errout;
     }
 
-  ret = register_driver(devpath, &g_gs2200m_fops, 0666, dev);
+  ret = register_driver(devpath, &g_gs2200m_fops, 0600, dev);
   if (ret < 0)
     {
       wlerr("Failed to register driver: %d\n", ret);

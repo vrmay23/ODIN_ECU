@@ -28,15 +28,13 @@
 
 #include <stdint.h>
 #include <assert.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/irq.h>
+#include <nuttx/spinlock.h>
 
 #include "tricore_internal.h"
-
-#include "IfxSrc.h"
-#include "IfxCpu.h"
 
 /****************************************************************************
  * Private Functions
@@ -69,6 +67,74 @@ static inline void tricore_color_intstack(void)
 #endif
 
 /****************************************************************************
+ * Private Data
+ ****************************************************************************/
+
+static spinlock_t g_irqlock = SP_UNLOCKED;
+static int g_irqmap_count = 1;
+
+/****************************************************************************
+ * Private Functions
+ ****************************************************************************/
+
+/****************************************************************************
+ * Name: tricore_src_init
+ *
+ * Description:
+ *   Route a service request to a service provider (TOS), a core or for
+ *   example the DMA, with a priority and clear a pending request.  The
+ *   enable bit is left as it is.
+ *
+ ****************************************************************************/
+
+static void tricore_src_init(volatile uint32_t *src, int tos, int srpn)
+{
+  uint32_t regval = *src;
+
+  regval &= ~(TRICORE_SRC_SRPN_MASK | TRICORE_SRC_TOS_MASK);
+#ifdef TRICORE_SRC_VM_MASK
+  regval &= ~TRICORE_SRC_VM_MASK;
+#endif
+
+  regval |= (srpn & TRICORE_SRC_SRPN_MASK) |
+            ((tos << TRICORE_SRC_TOS_SHIFT) & TRICORE_SRC_TOS_MASK);
+  *src = regval | TRICORE_SRC_CLRR;
+}
+
+#ifdef CONFIG_ARCH_HAVE_IRQTRIGGER
+/****************************************************************************
+ * Name: tricore_gpsrinitialize
+ *
+ * Description:
+ *   Perform gpsr initialization for the CPU
+ *
+ ****************************************************************************/
+
+static void tricore_gpsrinitialize(void)
+{
+  int cpu = up_cpu_index();
+  int tos = TRICORE_SRC_TOS_CPU(cpu);
+  int i;
+
+  /* Cpux gpsr init */
+
+  for (i = 0; i < 6; i++)
+    {
+      int irq = TRICORE_GPSR_IRQNUM(i, cpu);
+
+      tricore_src_init(TRICORE_IRQ2SRC(irq), tos, IRQ_TO_NDX(irq));
+    }
+
+  /* Cpucs gpsr init */
+
+#ifndef CONFIG_ARCH_CHIP_TC3XX
+  tricore_src_init(TRICORE_IRQ2SRC(TRICORE_GPSR_IRQNUM(6, cpu)), tos,
+                   IRQ_TO_NDX(TRICORE_GPSR_IRQNUM(6, cpu)));
+#endif
+}
+#endif
+
+/****************************************************************************
  * Public Functions
  ****************************************************************************/
 
@@ -82,7 +148,13 @@ static inline void tricore_color_intstack(void)
 
 void up_irq_enable(void)
 {
-  IfxCpu_enableInterrupts();
+#ifdef CONFIG_ARCH_HIPRI_INTERRUPT
+  tricore_mtcr(TRICORE_CPU_ICR,
+               tricore_mfcr(TRICORE_CPU_ICR) & ~TRICORE_ICR_CCPN_MASK);
+  UP_ISB();
+#endif
+
+  __asm__ __volatile__ ("enable" : : : "memory");
 }
 
 /****************************************************************************
@@ -91,6 +163,10 @@ void up_irq_enable(void)
 
 void up_irqinitialize(void)
 {
+#ifdef CONFIG_ARCH_HAVE_IRQTRIGGER
+  tricore_gpsrinitialize();
+#endif
+
   tricore_color_intstack();
   up_irq_enable();
 }
@@ -105,9 +181,11 @@ void up_irqinitialize(void)
 
 void up_disable_irq(int irq)
 {
-  volatile Ifx_SRC_SRCR *src = &SRC_CPU_CPU0_SB + irq;
+  volatile uint32_t *src = TRICORE_IRQ2SRC(irq);
 
-  IfxSrc_disable(src);
+  /* Disable and clear, keep SRPN */
+
+  *src = (*src & TRICORE_SRC_SRPN_MASK) | TRICORE_SRC_TOS_MASK;
 }
 
 /****************************************************************************
@@ -120,31 +198,12 @@ void up_disable_irq(int irq)
 
 void up_enable_irq(int irq)
 {
-  volatile Ifx_SRC_SRCR *src = &SRC_CPU_CPU0_SB + irq;
+  volatile uint32_t *src = TRICORE_IRQ2SRC(irq);
 
-  IfxSrc_init(src, IfxSrc_Tos_cpu0, irq);
-  IfxSrc_enable(src);
+  tricore_src_init(src, TRICORE_SRC_TOS_CPU(up_cpu_index()),
+                   IRQ_TO_NDX(irq));
+  *src |= TRICORE_SRC_SRE;
 }
-
-#ifdef CONFIG_ARCH_HAVE_IRQTRIGGER
-
-/****************************************************************************
- * Name: up_trigger_irq
- *
- * Description:
- *   Trigger an IRQ by software.
- *
- ****************************************************************************/
-
-void up_trigger_irq(int irq, cpu_set_t cpuset)
-{
-  (void) cpuset;
-  volatile Ifx_SRC_SRCR *src = &SRC_CPU_CPU0_SB + irq;
-
-  IfxSrc_setRequest(src);
-}
-
-#endif
 
 /****************************************************************************
  * Name: up_affinity_irq
@@ -156,17 +215,17 @@ void up_trigger_irq(int irq, cpu_set_t cpuset)
 
 void up_affinity_irq(int irq, cpu_set_t cpuset)
 {
-  volatile Ifx_SRC_SRCR *src = &SRC_CPU_CPU0_SB + irq;
-  int irq_prio = src->B.SRPN;
+  volatile uint32_t *src = TRICORE_IRQ2SRC(irq);
 
-  IfxSrc_disable(src);
+  *src &= ~TRICORE_SRC_SRE;
 
   /* Only support interrupt routing mode 0,
    * so routing to the first cpu in cpuset.
    */
 
-  IfxSrc_init(src, ffs(cpuset) - 1, irq_prio);
-  IfxSrc_enable(src);
+  tricore_src_init(src, TRICORE_SRC_TOS_CPU(ffs(cpuset) - 1),
+                   *src & TRICORE_SRC_SRPN_MASK);
+  *src |= TRICORE_SRC_SRE;
 }
 
 /****************************************************************************
@@ -179,4 +238,55 @@ void up_affinity_irq(int irq, cpu_set_t cpuset)
 
 void tricore_ack_irq(int irq)
 {
+  *TRICORE_IRQ2SRC(irq) |= TRICORE_SRC_CLRR;
+}
+
+#ifdef CONFIG_ARCH_HAVE_IRQTRIGGER
+/****************************************************************************
+ * Name: up_trigger_irq
+ *
+ * Description:
+ *   Trigger an IRQ by software. May not be supported by all architectures.
+ *
+ ****************************************************************************/
+
+void up_trigger_irq(int irq, cpu_set_t cpuset)
+{
+  *(volatile uint32_t *)(TRICORE_INT_SRB_BASE + up_cpu_index() * 4) =
+    cpuset;
+}
+#endif
+
+/****************************************************************************
+ * Name: up_irq_to_ndx
+ *
+ * Description:
+ *   Irq to ndx
+ *
+ ****************************************************************************/
+
+int up_irq_to_ndx(int irq)
+{
+  volatile uint32_t *src = TRICORE_IRQ2SRC(irq);
+  irqstate_t flags;
+  int ndx;
+
+  ndx = *src & TRICORE_SRC_SRPN_MASK;
+  if (ndx != 0)
+    {
+      return ndx;
+    }
+
+  flags = spin_lock_irqsave(&g_irqlock);
+  ndx = *src & TRICORE_SRC_SRPN_MASK;
+  if (ndx == 0)
+    {
+      ndx = g_irqmap_count++;
+      g_irqrevmap[ndx] = irq;
+      *src = (*src & ~TRICORE_SRC_SRPN_MASK) | ndx;
+    }
+
+  spin_unlock_irqrestore(&g_irqlock, flags);
+
+  return ndx;
 }

@@ -24,10 +24,21 @@ set(SRCS)
 
 if(CONFIG_WATCHDOG)
   list(APPEND SRCS watchdog.c)
+  if(CONFIG_WATCHDOG_WDOG)
+    list(APPEND SRCS watchdog_wdog.c)
+  endif()
+endif()
+
+if(CONFIG_WATCHDOG_CMSDK)
+  list(APPEND SRCS cmsdk_wdt.c)
 endif()
 
 if(CONFIG_TIMER)
   list(APPEND SRCS timer.c)
+endif()
+
+if(CONFIG_TIMER_WDOG)
+  list(APPEND SRCS timer_wdog.c)
 endif()
 
 if(CONFIG_TIMER_ARCH)
@@ -48,6 +59,17 @@ endif()
 
 if(CONFIG_RTC_PCF85263)
   list(APPEND SRCS pcf85263.c)
+endif()
+
+if(CONFIG_RTC_PCF8563)
+  list(APPEND SRCS pcf8563.c)
+endif()
+
+if(CONFIG_TIMER_SP804)
+  list(APPEND SRCS sp804_oneshot.c)
+  if(CONFIG_TIMER)
+    list(APPEND SRCS sp804_timer.c)
+  endif()
 endif()
 
 if(CONFIG_RTC_PL031)
@@ -80,6 +102,14 @@ endif()
 
 if(CONFIG_PWM)
   list(APPEND SRCS pwm.c)
+endif()
+
+if(CONFIG_PULSECOUNT)
+  list(APPEND SRCS pulsecount.c)
+endif()
+
+if(CONFIG_DSHOT)
+  list(APPEND SRCS dshot.c)
 endif()
 
 if(CONFIG_CAPTURE)

@@ -45,10 +45,11 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <signal.h>
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <pthread.h>
 
 #include <arpa/inet.h>
@@ -91,6 +92,7 @@
 #define DHCP_OPTION_ROUTER      3
 #define DHCP_OPTION_DNS_SERVER  6
 #define DHCP_OPTION_HOST_NAME   12
+#define DHCP_OPTION_NTP_SERVER  42
 #define DHCP_OPTION_REQ_IPADDR  50
 #define DHCP_OPTION_LEASE_TIME  51
 #define DHCP_OPTION_MSG_TYPE    53
@@ -156,6 +158,21 @@ static const uint8_t magic_cookie[4] =
  * Private Functions
  ****************************************************************************/
 
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
+/****************************************************************************
+ * Name: dhcpc_wakeup
+ *
+ * Description:
+ *   An empty handler for SIGQUIT.  dhcpc_cancel() sends SIGQUIT to break
+ *   dhcpc_run() out of recv(); an ignored signal need not interrupt recv().
+ *
+ ****************************************************************************/
+
+static void dhcpc_wakeup(int signo)
+{
+}
+#endif
+
 /****************************************************************************
  * Name: dhcpc_add<option>
  ****************************************************************************/
@@ -164,6 +181,7 @@ static FAR uint8_t *dhcpc_addhostname(FAR const char *hostname,
                                       FAR uint8_t *optptr)
 {
   int len = strlen(hostname);
+
   *optptr++ = DHCP_OPTION_HOST_NAME;
   *optptr++ = len;
   memcpy(optptr, hostname, len);
@@ -210,10 +228,11 @@ static FAR uint8_t *dhcpc_addclientid(FAR uint8_t *clientid,
 static FAR uint8_t *dhcpc_addreqoptions(FAR uint8_t *optptr)
 {
   *optptr++ = DHCP_OPTION_REQ_LIST;
-  *optptr++ = 3;
+  *optptr++ = 4;
   *optptr++ = DHCP_OPTION_SUBNET_MASK;
   *optptr++ = DHCP_OPTION_ROUTER;
   *optptr++ = DHCP_OPTION_DNS_SERVER;
+  *optptr++ = DHCP_OPTION_NTP_SERVER;
   return optptr;
 }
 
@@ -411,6 +430,39 @@ static uint8_t dhcpc_parseoptions(FAR struct dhcpc_state *presult,
               }
             break;
 
+          case DHCP_OPTION_NTP_SERVER:
+
+            /* Get the NTP server addresses in network order.
+             * DHCP option 42 can contain multiple IPv4 addresses,
+             * each 4 bytes long.
+             */
+
+            if (optptr + 2 <= end)
+              {
+                uint8_t optlen = *(optptr + 1);
+                uint8_t num_ntp = optlen / 4;
+                uint8_t i;
+
+                if (num_ntp > CONFIG_NETUTILS_DHCPC_NTP_SERVERS)
+                  {
+                    num_ntp = CONFIG_NETUTILS_DHCPC_NTP_SERVERS;
+                  }
+
+                presult->num_ntpaddr = 0;
+                for (i = 0; i < num_ntp && (optptr + 2 + i * 4 + 4) <= end;
+                     i++)
+                  {
+                    memcpy(&presult->ntpaddr[i].s_addr, optptr + 2 + i * 4,
+                           4);
+                    presult->num_ntpaddr++;
+                  }
+              }
+            else
+              {
+                nerr("Packet too short (NTP address missing)\n");
+              }
+            break;
+
           case DHCP_OPTION_MSG_TYPE:
 
             /* Get message type */
@@ -441,7 +493,7 @@ static uint8_t dhcpc_parseoptions(FAR struct dhcpc_state *presult,
 
           case DHCP_OPTION_LEASE_TIME:
 
-              /* Get lease time (in seconds) in host order */
+            /* Get lease time (in seconds) in host order */
 
             if (optptr + 6 <= end)
               {
@@ -457,7 +509,7 @@ static uint8_t dhcpc_parseoptions(FAR struct dhcpc_state *presult,
 
           case DHCP_OPTION_T1_TIME:
 
-              /* Get renewal (T1) time (in seconds) in host order */
+            /* Get renewal (T1) time (in seconds) in host order */
 
             if (optptr + 6 <= end)
               {
@@ -473,7 +525,7 @@ static uint8_t dhcpc_parseoptions(FAR struct dhcpc_state *presult,
 
           case DHCP_OPTION_T2_TIME:
 
-              /* Get rebinding (T2) time (in seconds) in host order */
+            /* Get rebinding (T2) time (in seconds) in host order */
 
             if (optptr + 6 <= end)
               {
@@ -533,8 +585,16 @@ static void *dhcpc_run(void *args)
   struct dhcpc_state result;
   int ret;
 
+#ifndef CONFIG_ENABLE_ALL_SIGNALS
+  pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+  pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL);
+#endif
+
   while (1)
     {
+#ifndef CONFIG_ENABLE_ALL_SIGNALS
+      pthread_testcancel();
+#endif
       ret = dhcpc_request(pdhcpc, &result);
       if (ret == OK)
         {
@@ -701,7 +761,9 @@ void dhcpc_close(FAR void *handle)
 void dhcpc_cancel(FAR void *handle)
 {
   struct dhcpc_state_s *pdhcpc = (struct dhcpc_state_s *)handle;
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
   sighandler_t old;
+#endif
   int ret;
 
   if (pdhcpc)
@@ -710,7 +772,8 @@ void dhcpc_cancel(FAR void *handle)
 
       if (pdhcpc->thread)
         {
-          old = signal(SIGQUIT, SIG_IGN);
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
+          old = signal(SIGQUIT, dhcpc_wakeup);
 
           /* Signal the dhcpc_run */
 
@@ -719,6 +782,9 @@ void dhcpc_cancel(FAR void *handle)
             {
               nerr("ERROR: pthread_kill DHCPC thread\n");
             }
+#else
+          pthread_cancel(pdhcpc->thread);
+#endif
 
           /* Wait for the end of dhcpc_run */
 
@@ -729,7 +795,9 @@ void dhcpc_cancel(FAR void *handle)
             }
 
           pdhcpc->thread = 0;
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
           signal(SIGQUIT, old);
+#endif
         }
     }
 }
@@ -815,13 +883,6 @@ int dhcpc_request(FAR void *handle, FAR struct dhcpc_state *presult)
                         (uint32_t)ntohl(presult->serverid.s_addr));
                   pdhcpc->ipaddr.s_addr   = presult->ipaddr.s_addr;
                   pdhcpc->serverid.s_addr = presult->serverid.s_addr;
-
-                  /* Temporarily use the address offered by the server
-                   * and break out of the loop.
-                   */
-
-                  netlib_set_ipv4addr(pdhcpc->interface,
-                                      &presult->ipaddr);
                   state = STATE_HAVE_OFFER;
                 }
             }
@@ -838,7 +899,7 @@ int dhcpc_request(FAR void *handle, FAR struct dhcpc_state *presult)
               return ERROR;
             }
         }
-      while (state == STATE_INITIAL && TICK2MSEC(clock() - start) <
+      while (state == STATE_INITIAL && CLOCK2MSEC(clock() - start) <
              CONFIG_NETUTILS_DHCPC_RECV_TIMEOUT_MS);
     }
   while (state == STATE_INITIAL &&
@@ -865,8 +926,12 @@ int dhcpc_request(FAR void *handle, FAR struct dhcpc_state *presult)
         }
 
       /* Send the REQUEST message to obtain the lease that was offered to
-       * us.
+       * us.  The offered address must not be used before the server has
+       * acknowledged it, so the REQUEST is sent from the address we had
+       * before (0.0.0.0 when unconfigured), as RFC 2131 requires.
        */
+
+      netlib_set_ipv4addr(pdhcpc->interface, &oldaddr);
 
       ninfo("Send REQUEST\n");
       if (dhcpc_sendmsg(pdhcpc, presult, DHCPREQUEST) < 0)
@@ -874,6 +939,12 @@ int dhcpc_request(FAR void *handle, FAR struct dhcpc_state *presult)
           return ERROR;
         }
 
+      /* Temporarily use the offered address so that a unicast ACK can be
+       * received.  Without UDP write buffers sendto() has returned only
+       * after the REQUEST was sent with the old source address.
+       */
+
+      netlib_set_ipv4addr(pdhcpc->interface, &pdhcpc->ipaddr);
       retries++;
 
       /* Get the ACK/NAK response to the REQUEST (or timeout) */
@@ -944,16 +1015,19 @@ int dhcpc_request(FAR void *handle, FAR struct dhcpc_state *presult)
               return ERROR;
             }
         }
-      while (state == STATE_HAVE_OFFER && TICK2MSEC(clock() - start) <
+      while (state == STATE_HAVE_OFFER && CLOCK2MSEC(clock() - start) <
              CONFIG_NETUTILS_DHCPC_RECV_TIMEOUT_MS);
     }
   while (state == STATE_HAVE_OFFER &&
          retries < CONFIG_NETUTILS_DHCPC_RETRIES);
 
-  /* If no DHCPLEASE received here, error out */
+  /* If no DHCPLEASE received here, drop the offered address and error
+   * out.
+   */
 
   if (state != STATE_HAVE_LEASE)
     {
+      netlib_set_ipv4addr(pdhcpc->interface, &oldaddr);
       return ERROR;
     }
 
@@ -973,6 +1047,7 @@ int dhcpc_request(FAR void *handle, FAR struct dhcpc_state *presult)
   if (presult->num_dnsaddr > 0)
     {
       uint8_t i;
+
       for (i = 0; i < presult->num_dnsaddr; i++)
         {
           ninfo("Got DNS server %d: %u.%u.%u.%u\n", i,
@@ -980,6 +1055,22 @@ int dhcpc_request(FAR void *handle, FAR struct dhcpc_state *presult)
                 ip4_addr2(presult->dnsaddr[i].s_addr),
                 ip4_addr3(presult->dnsaddr[i].s_addr),
                 ip4_addr4(presult->dnsaddr[i].s_addr));
+        }
+    }
+
+  /* Print all NTP servers received */
+
+  if (presult->num_ntpaddr > 0)
+    {
+      uint8_t i;
+
+      for (i = 0; i < presult->num_ntpaddr; i++)
+        {
+          ninfo("Got NTP server %d: %u.%u.%u.%u\n", i,
+                ip4_addr1(presult->ntpaddr[i].s_addr),
+                ip4_addr2(presult->ntpaddr[i].s_addr),
+                ip4_addr3(presult->ntpaddr[i].s_addr),
+                ip4_addr4(presult->ntpaddr[i].s_addr));
         }
     }
 

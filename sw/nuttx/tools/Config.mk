@@ -41,7 +41,12 @@ endif
 ifeq ($(CONFIG_WINDOWS_NATIVE),y)
   export SHELL=cmd
 else
-  BASHCMD := $(shell command -v bash 2> /dev/null)
+  # Look for bash once; sub-makes get BASHCMD from the environment.
+
+  ifeq ($(origin BASHCMD),undefined)
+    BASHCMD := $(shell command -v bash 2> /dev/null)
+    export BASHCMD
+  endif
   ifneq ($(BASHCMD),)
     export SHELL=$(BASHCMD)
     ifeq ($(V),)
@@ -443,6 +448,21 @@ endef
 # Note: The fileN strings may not contain spaces or  characters that may be
 # interpreted strangely by the shell
 #
+# Purely additive: $(AR) only adds or replaces the members it's given, it
+# never removes anything already in the archive. That's exactly right for
+# a target that many independent callers each contribute a partial object
+# list to over the life of a build (apps/libapps.a, built up one
+# subdirectory's objects at a time via apps/Make.defs' ARLOCK, which wraps
+# this same macro as `flock $1.lock $(call ARCHIVE, $1, $2)` to serialize
+# concurrent contributions under -j) -- rebuilding from scratch on every
+# call would only ever leave the last contributor's objects behind. Use
+# ARCHIVE_REBUILD instead for the other shape: a single Makefile archiving
+# its own complete, self-contained object list in one call.
+#
+# This has to stay a single command, not two separate recipe lines: flock
+# execs its argument directly rather than handing it to a shell, so a
+# second recipe line here would run outside the lock entirely.
+#
 # Depends on these settings defined in board-specific Make.defs file
 # installed at $(TOPDIR)/Make.defs:
 #
@@ -455,6 +475,61 @@ endef
 
 define ARCHIVE
 	$(AR) $1  $2
+endef
+
+# ARCHIVE_REBUILD - Replace an archive's entire contents with a list of files
+# Example: $(call ARCHIVE_REBUILD, archive-file, "file1 file2 file3 ...")
+#
+# For the common case ARCHIVE itself doesn't cover: a single Makefile
+# archiving its own complete object list ($(OBJS), derived from CSRCS/
+# ASRCS) in one call, as nearly every "$(BIN): $(OBJS)" rule in the tree
+# does (libs/libc, libs/libm, sched, drivers, fs, mm, net, graphics,
+# video, binfmt, crypto, boards, arch/*/src, ...). There, $2 is meant to
+# be the archive's entire, authoritative contents, not one contribution
+# among several -- so remove any pre-existing archive-file first. Without
+# that, a Kconfig change that alters which files CSRCS puts in $2 (e.g.
+# one implementation of a function replacing another under a different
+# filename) leaves whatever was archived under the old configuration
+# lingering in the .a indefinitely across an incremental build: best case
+# dead weight, worst case a stale, outdated definition the linker picks up
+# instead of the current one, silently or as a "multiple definition" error
+# if the two coexist. Rebuilding the archive from scratch every time this
+# rule fires costs a few milliseconds even for a large (700+ member)
+# library, which is worth paying to not carry that risk.
+#
+# Depends on these settings defined in board-specific Make.defs file
+# installed at $(TOPDIR)/Make.defs:
+#
+#   AR - The command to invoke the archiver (includes any options)
+#
+# Depends on this settings defined in board-specific defconfig file installed
+# at $(TOPDIR)/.config:
+#
+#   CONFIG_WINDOWS_NATIVE - Defined for a Windows native build
+
+define ARCHIVE_REBUILD
+	$(Q) rm -f $1
+	$(AR) $1  $2
+endef
+
+# ARCHIVE_ADDLIB - Add all the members of a static library to an archive
+# Example: $(call ARCHIVE_ADDLIB, archive-file, library-file)
+#
+# Used to merge a pre-built library (e.g. the binary host library of a
+# wireless chip vendor) into a NuttX library, so that it is linked like the
+# rest of the code without architecture or board specific link rules. Only
+# the library members that are referenced are pulled in by the linker.
+#
+# The members are copied as they are with an ar MRI script, which keeps the
+# members that share the same name (extracting them with 'ar x' would not).
+#
+# Depends on these settings defined in board-specific Make.defs file
+# installed at $(TOPDIR)/Make.defs:
+#
+#   AR - The command to invoke the archiver (includes any options)
+
+define ARCHIVE_ADDLIB
+	$(Q) printf "OPEN %s\nADDLIB %s\nSAVE\nEND\n" $1 $2 | $(firstword $(AR)) -M
 endef
 
 # PRELINK - Prelink a list of files
@@ -614,9 +689,13 @@ endef
 #            if it is not provided or is empty.
 # Example: $(call DOWNLOAD,$(FOO_URL_BASE),$(FOO_TARBALL),foo.out,foo-)
 
+DOWNLOAD_RETRY ?= 5
+DOWNLOAD_DELAY ?= 5
+DOWNLOAD_TIMEOUT ?= 30
+
 define DOWNLOAD
 	$(ECHO_BEGIN)"Downloading: $(if $3,$3,$2) "
-	$(Q) curl -L $(if $(V),,-Ss) $(1)/$(2) -o $(if $(3),$(3),$(2))
+	$(Q) curl -L $(if $(V),,-Ss) --connect-timeout $(DOWNLOAD_TIMEOUT) --retry $(DOWNLOAD_RETRY) --retry-delay $(DOWNLOAD_DELAY) $(1)/$(2) -o $(if $(3),$(3),$(2))
 	$(ECHO_END)
 endef
 
@@ -630,10 +709,20 @@ endef
 define CLONE
 	$(ECHO_BEGIN)"Clone: $(if $3,$3,$2) "
 	if [ -z $3 ]; then \
-		git clone --quiet $1 $2; \
+		for i in 1 2 3 4 5; do \
+			git clone --quiet $1 $2 && break; \
+			if [ $$i -eq 5 ]; then exit 1; fi; \
+			rm -rf $2; \
+			sleep 5; \
+		done; \
 	else \
 		if [ ! -d $3 ]; then \
-			git clone --quiet $1 $3; \
+			for i in 1 2 3 4 5; do \
+				git clone --quiet $1 $3 && break; \
+				if [ $$i -eq 5 ]; then exit 1; fi; \
+				rm -rf $3; \
+				sleep 5; \
+			done; \
 		fi; \
 		$(DIRLINK) $3 $2; \
 	fi
@@ -718,19 +807,34 @@ endif
 # Invoke make
 
 define MAKE_template
-	+$(Q) $(MAKE) -C $(1) $(2) APPDIR="$(APPDIR)"
+	+$(Q) $(MAKE) -C $(1) $(2) APPDIR="$(APPDIR)" TOPDIR="$(TOPDIR)"
 
 endef
 
 define SDIR_template
 $(1)_$(2):
-	+$(Q) $(MAKE) -C $(1) $(2) APPDIR="$(APPDIR)"
+	+$(Q) $(MAKE) -C $(1) $(2) APPDIR="$(APPDIR)" TOPDIR="$(TOPDIR)"
 
 endef
 
-export DEFINE_PREFIX ?= $(subst X,,${shell $(DEFINE) "$(CC)" X 2> ${EMPTYFILE}})
-export INCDIR_PREFIX ?= $(subst "X",,${shell $(INCDIR) "$(CC)" X 2> ${EMPTYFILE}})
-export INCSYSDIR_PREFIX ?= $(subst "X",,${shell $(INCDIR) -s "$(CC)" X 2> ${EMPTYFILE}})
+ifeq ($(origin DEFINE_PREFIX),undefined)
+  DEFINE_PREFIX := $(subst X,,${shell $(DEFINE) "$(CC)" X 2> ${EMPTYFILE}})
+endif
+ifeq ($(origin INCDIR_PREFIX),undefined)
+  # $(INCDIR) points at tools/incdir, a host binary that may not be
+  # built yet when Config.mk is first parsed. Fall back to the
+  # always-present tools/incdir.sh so the parse-time evaluation always
+  # succeeds.
+  INCDIR_PREFIX := $(subst "X",,${shell $(INCDIR) "$(CC)" X 2> ${EMPTYFILE} \
+                                  || "$(TOPDIR)/tools/incdir.sh" "$(CC)" X 2> ${EMPTYFILE}})
+endif
+ifeq ($(origin INCSYSDIR_PREFIX),undefined)
+  INCSYSDIR_PREFIX := $(subst "X",,${shell $(INCDIR) -s "$(CC)" X 2> ${EMPTYFILE} \
+                                     || "$(TOPDIR)/tools/incdir.sh" -s "$(CC)" X 2> ${EMPTYFILE}})
+endif
+export DEFINE_PREFIX
+export INCDIR_PREFIX
+export INCSYSDIR_PREFIX
 
 # ARCHxxx means the predefined setting(either toolchain, arch, or system specific)
 ARCHDEFINES += ${DEFINE_PREFIX}__NuttX__
@@ -746,7 +850,9 @@ ifeq ($(CONFIG_LIBCXX),y)
   ARCHXXINCLUDES += ${INCSYSDIR_PREFIX}$(TOPDIR)$(DELIM)include$(DELIM)libcxx
 else ifeq ($(CONFIG_UCLIBCXX),y)
   ARCHXXINCLUDES += ${INCSYSDIR_PREFIX}$(TOPDIR)$(DELIM)include$(DELIM)uClibc++
-else
+endif
+
+ifeq ($(CONFIG_LIBMINIABI),y)
   ARCHXXINCLUDES += ${INCSYSDIR_PREFIX}$(TOPDIR)$(DELIM)include$(DELIM)cxx
   ifeq ($(CONFIG_ETL),y)
     ARCHXXINCLUDES += ${INCSYSDIR_PREFIX}$(TOPDIR)$(DELIM)include$(DELIM)etl
@@ -794,3 +900,17 @@ LOWERMAP = A a B b C c D d E e F f G g H h I i J j K k L l M m N n O o P p Q q R
 
 UPPER_CASE = $(call ULMAP,$(UPPERMAP),$(1))
 LOWER_CASE = $(call ULMAP,$(LOWERMAP),$(1))
+
+# Iterable sections "zero-touch" mode: supplement the board linker script
+# with the central INSERT fragment (include/nuttx/linker/common-insert.ld,
+# which collects the per-subsystem iterable sections) instead of requiring
+# the board script to include common-rom.ld.
+#
+# The fragment is added through ARCHSCRIPT (not EXTRALINKCMDS) because GNU
+# ld requires the INSERT script to come BEFORE the script that defines the
+# target section on the command line; this file is included by the board
+# Make.defs before it appends its own script, so the fragment lands first.
+
+ifeq ($(CONFIG_ITERABLE_SECTIONS_LINKER_INSERT),y)
+  ARCHSCRIPT += $(TOPDIR)$(DELIM)include$(DELIM)nuttx$(DELIM)linker$(DELIM)common-insert.ld
+endif

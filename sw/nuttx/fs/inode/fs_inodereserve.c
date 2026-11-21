@@ -30,6 +30,7 @@
 #include <errno.h>
 
 #include <nuttx/kmalloc.h>
+#include <nuttx/sched.h>
 #include <nuttx/fs/fs.h>
 
 #include "inode/inode.h"
@@ -52,6 +53,7 @@ static ino_t g_ino;
 static int inode_namelen(FAR const char *name)
 {
   FAR const char *tmp = name;
+
   while (*tmp && *tmp != '/')
     {
       tmp++;
@@ -82,18 +84,30 @@ static FAR struct inode *inode_alloc(FAR const char *name, mode_t mode)
 {
   FAR struct inode *inode;
   int namelen;
+#if defined(CONFIG_PSEUDOFS_ATTRIBUTES) && defined(CONFIG_SCHED_USER_IDENTITY)
+  FAR struct tcb_s *rtcb;
+#endif
 
   namelen = inode_namelen(name);
   inode   = fs_heap_zalloc(FSNODE_SIZE(namelen));
   if (inode)
     {
-      inode->i_ino   = g_ino++;
+      inode->i_ino   = ++g_ino;
       atomic_set(&inode->i_crefs, 1);
 #ifdef CONFIG_PSEUDOFS_ATTRIBUTES
       inode->i_mode  = mode;
       clock_gettime(CLOCK_REALTIME, &inode->i_atime);
       inode->i_mtime = inode->i_atime;
       inode->i_ctime = inode->i_atime;
+#  if defined(CONFIG_SCHED_USER_IDENTITY)
+      rtcb = nxsched_self();
+      if (rtcb != NULL && rtcb->group != NULL)
+        {
+          inode->i_owner = rtcb->group->tg_euid;
+          inode->i_group = rtcb->group->tg_egid;
+        }
+
+#  endif
 #endif
       inode_namecpy(inode->i_name, name);
     }
@@ -194,16 +208,24 @@ int inode_reserve(FAR const char *path,
 
   /* Find the location to insert the new subtree */
 
-  SETUP_SEARCH(&desc, path, false);
+  ret = inode_search_setup(&desc, path, false);
+  if (ret < 0)
+    {
+      return ret;
+    }
 
-  ret = inode_search(&desc);
-  if (ret >= 0)
+  ret = inode_search(&desc, NULL);
+  if (ret != -ENOENT)
     {
       /* It is an error if the node already exists in the tree (or if it
        * lies within a mountpoint, we don't distinguish here).
        */
 
-      ret = -EEXIST;
+      if (ret >= 0)
+        {
+          ret = -EEXIST;
+        }
+
       goto errout_with_search;
     }
 
@@ -212,6 +234,19 @@ int inode_reserve(FAR const char *path,
   name   = desc.path;
   left   = desc.peer;
   parent = desc.parent;
+
+  if (parent != NULL)
+    {
+      /* Search the ancestors and the parent (X_OK), then require write on
+       * the parent.  Caller holds the inode tree lock.
+       */
+
+      ret = inode_checkpathperm(parent, W_OK | X_OK, INODE_CHECK_LOCKED);
+      if (ret < 0)
+        {
+          goto errout_with_search;
+        }
+    }
 
   for (; ; )
     {
@@ -223,6 +258,7 @@ int inode_reserve(FAR const char *path,
        */
 
       FAR const char *nextname = inode_nextname(name);
+
       if (*nextname != '\0')
         {
           /* Insert an operationless node */
@@ -258,7 +294,17 @@ int inode_reserve(FAR const char *path,
       break;
     }
 
+#ifdef CONFIG_PSEUDOFS_ATTRIBUTES
+  /* The directory that received the new entry was modified */
+
+  if (ret >= 0 && desc.parent != NULL)
+    {
+      clock_gettime(CLOCK_REALTIME, &desc.parent->i_ctime);
+      desc.parent->i_mtime = desc.parent->i_ctime;
+    }
+#endif
+
 errout_with_search:
-  RELEASE_SEARCH(&desc);
+  inode_search_release(&desc);
   return ret;
 }

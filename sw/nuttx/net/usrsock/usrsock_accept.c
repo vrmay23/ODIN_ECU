@@ -29,7 +29,7 @@
 
 #include <assert.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/net/net.h>
 #include <nuttx/net/usrsock.h>
@@ -297,6 +297,7 @@ int usrsock_accept(FAR struct socket *psock, FAR struct sockaddr *addr,
         {
           ninfo("usockid=%d; remote closed (EOF).\n", conn->usockid);
 
+          conn->flags &= ~USRSOCK_EVENT_RECVFROM_AVAIL;
           ret = -EPIPE;
           goto errout_free_conn;
         }

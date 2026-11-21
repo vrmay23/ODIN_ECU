@@ -26,6 +26,7 @@
 
 #include <nuttx/config.h>
 
+#include <sys/param.h>
 #include <sys/types.h>
 #include <string.h>
 #include <assert.h>
@@ -33,7 +34,7 @@
 #include <sched.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <stdio.h>
 
 #include <nuttx/fs/fs.h>
@@ -45,6 +46,7 @@
 #include <nuttx/spawn.h>
 #include <nuttx/spinlock.h>
 #include <nuttx/lib/lib.h>
+#include <nuttx/nuttx.h>
 
 #ifdef CONFIG_FDCHECK
 #  include <nuttx/fdcheck.h>
@@ -57,6 +59,23 @@
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
+
+/****************************************************************************
+ * Name: fdlist_limit
+ *
+ * Description:
+ *   Return the RLIMIT_NOFILE soft limit of the task group that owns the
+ *   list: a new file descriptor must be below it.
+ *
+ ****************************************************************************/
+
+static inline int fdlist_limit(FAR struct fdlist *list)
+{
+  FAR struct task_group_s *group =
+    container_of(list, struct task_group_s, tg_fdlist);
+
+  return MIN(group->tg_rlimit_nofile.rlim_cur, OPEN_MAX);
+}
 
 /****************************************************************************
  * Name: fdlist_get_by_index
@@ -75,7 +94,7 @@ static void fdlist_get_by_index(FAR struct fdlist *list,
   *filep = fdp1->f_file;
   if (*filep != NULL)
     {
-      atomic_fetch_add(&(*filep)->f_refs, 1);
+      atomic_add(&(*filep)->f_refs, 1);
     }
 
   spin_unlock_irqrestore_notrace(&list->fl_lock, flags);
@@ -98,13 +117,14 @@ static int fdlist_extend(FAR struct fdlist *list, size_t row)
   int i;
   int j;
 
+retry:
   orig_rows = list->fl_rows;
   if (row <= orig_rows)
     {
       return 0;
     }
 
-  if (CONFIG_NFILE_DESCRIPTORS_PER_BLOCK * (orig_rows + 1) > OPEN_MAX)
+  if (CONFIG_NFILE_DESCRIPTORS_PER_BLOCK * row > OPEN_MAX)
     {
       fdlist_dump(list);
       return -EMFILE;
@@ -137,12 +157,16 @@ static int fdlist_extend(FAR struct fdlist *list, size_t row)
 
   flags = spin_lock_irqsave_notrace(&list->fl_lock);
 
-  /* To avoid race condition, if the file list is updated by other threads
-   * and list rows is greater or equal than temp list,
-   * release the obsolete buffers
+  /* Another thread may have extended the list while we were allocating the
+   * buffers above.  We must not release the temporary buffers while holding
+   * fl_lock, because fs_heap_free() -> mm_lock() -> nxmutex_lock() may
+   * sleep, which spin_lock_irqsave() forbids.  Drop the lock, release the
+   * temporary
+   * buffers and retry instead.  For the rows the winning thread already
+   * published, retry re-reads orig_rows and returns 0 from the top.
    */
 
-  if (orig_rows != list->fl_rows && list->fl_rows >= row)
+  if (list->fl_rows != orig_rows)
     {
       spin_unlock_irqrestore_notrace(&list->fl_lock, flags);
 
@@ -153,7 +177,7 @@ static int fdlist_extend(FAR struct fdlist *list, size_t row)
 
       fs_heap_free(fds);
 
-      return OK;
+      goto retry;
     }
 
   if (list->fl_fds != NULL)
@@ -319,7 +343,7 @@ int fdlist_dup3(FAR struct fdlist *list, int fd1, int fd2, int flags)
 
   /* Get the file descriptor list.  It should not be NULL in this context. */
 
-  if (fd2 < 0)
+  if (fd2 < 0 || fd2 >= fdlist_limit(list))
     {
       return -EBADF;
     }
@@ -568,6 +592,7 @@ int fdlist_dupfile(FAR struct fdlist *list, int oflags, int minfd,
 {
   FAR struct fd *fdp;
   irqstate_t flags;
+  int limit;
   int ret;
   int i;
   int j;
@@ -577,6 +602,12 @@ int fdlist_dupfile(FAR struct fdlist *list, int oflags, int minfd,
 #ifdef CONFIG_FDCHECK
   minfd = fdcheck_restore(minfd);
 #endif
+
+  limit = fdlist_limit(list);
+  if (minfd >= limit)
+    {
+      return -EINVAL;
+    }
 
   i = minfd / CONFIG_NFILE_DESCRIPTORS_PER_BLOCK;
   j = minfd % CONFIG_NFILE_DESCRIPTORS_PER_BLOCK;
@@ -605,7 +636,15 @@ int fdlist_dupfile(FAR struct fdlist *list, int oflags, int minfd,
           fdp = &list->fl_fds[i][j];
           if (fdp->f_file == NULL)
             {
-              atomic_fetch_add(&filep->f_refs, 1);
+              /* The lowest free descriptor is beyond RLIMIT_NOFILE */
+
+              if (i * CONFIG_NFILE_DESCRIPTORS_PER_BLOCK + j >= limit)
+                {
+                  spin_unlock_irqrestore_notrace(&list->fl_lock, flags);
+                  return -EMFILE;
+                }
+
+              atomic_add(&filep->f_refs, 1);
               fdp->f_file        = filep;
               fdp->f_cloexec     = !!(oflags & O_CLOEXEC);
  #ifdef CONFIG_FDSAN
@@ -681,6 +720,14 @@ int file_allocate_from_inode(FAR struct inode *inode, int oflags, off_t pos,
  * Description:
  *   Copy parent task's file descriptors to child task.
  *
+ * Input Parameters:
+ *   plist   - The descriptor list of the parent
+ *   clist   - The descriptor list of the child
+ *   actions - The spawn file actions, or NULL
+ *   exec    - True when the child is a new program (exec(), posix_spawn(),
+ *             task_create()): leave out the close-on-exec descriptors.
+ *             False for fork() and vfork(): keep them, with their flag.
+ *
  * Returned Value:
  *   Zero (OK) is returned on success; a negated errno value is returned on
  *   any failure.
@@ -689,7 +736,7 @@ int file_allocate_from_inode(FAR struct inode *inode, int oflags, off_t pos,
 
 int fdlist_copy(FAR struct fdlist *plist, FAR struct fdlist *clist,
                 FAR const posix_spawn_file_actions_t *actions,
-                bool cloexec)
+                bool exec)
 {
   bool fcloexec;
   int ret;
@@ -726,7 +773,7 @@ int fdlist_copy(FAR struct fdlist *plist, FAR struct fdlist *clist,
               continue;
             }
 
-          fcloexec = cloexec && fdp->f_cloexec;
+          fcloexec = exec && fdp->f_cloexec;
 
           /* Skip file dup if file action is unnecessary to duplicate */
 
@@ -758,9 +805,13 @@ int fdlist_copy(FAR struct fdlist *plist, FAR struct fdlist *clist,
               return ret;
             }
 
-          /* Assign filep to the child's descriptor list. Omit the flags */
+          /* Assign filep to the child's descriptor list.  A fork() child
+           * keeps the close-on-exec flag of each descriptor (POSIX); the
+           * descriptors that a new program keeps have none.
+           */
 
-          fdlist_install(clist, fd, filep, fdp, 0, true);
+          fdlist_install(clist, fd, filep, fdp,
+                         !exec && fdp->f_cloexec ? O_CLOEXEC : 0, true);
           file_put(filep);
         }
     }
@@ -836,7 +887,7 @@ void file_ref(FAR struct file *filep)
   /* This interface is used to increase the reference count of filep */
 
   DEBUGASSERT(filep);
-  atomic_fetch_add(&filep->f_refs, 1);
+  atomic_add(&filep->f_refs, 1);
 }
 
 /****************************************************************************
@@ -862,7 +913,7 @@ int file_put(FAR struct file *filep)
 
   /* If refs is zero, the close() had called, closing it now. */
 
-  if (atomic_fetch_sub(&filep->f_refs, 1) == 1)
+  if (atomic_sub(&filep->f_refs, 1) == 1)
     {
       ret = file_close(filep);
       if (ret < 0)

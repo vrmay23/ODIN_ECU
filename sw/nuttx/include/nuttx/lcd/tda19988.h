@@ -106,11 +106,8 @@ struct tda19988_lower_s
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /****************************************************************************
@@ -121,12 +118,12 @@ extern "C"
  * Name: tda19988_register
  *
  * Description:
- *   Create and register the the TDA19988 driver at 'devpath'
+ *   Create and register the TDA19988 driver at 'devpath'
  *
  * Input Parameters:
  *   devpath - The location to register the TDA19988 driver instance.  The
  *             standard location would be a path like /dev/hdmi0.
- *   lower   - The interface to the the TDA19988 lower half driver.
+ *   lower   - The interface to the TDA19988 lower half driver.
  *
  * Returned Value:
  *   On success, non-NULL handle is returned that may be subsequently used
@@ -189,7 +186,6 @@ int tda19988_videomode(TDA19988_HANDLE handle,
 ssize_t tda19988_read_edid(TDA19988_HANDLE handle, off_t offset,
                            FAR uint8_t *buffer, size_t buflen);
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

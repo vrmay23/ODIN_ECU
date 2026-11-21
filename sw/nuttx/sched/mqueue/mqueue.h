@@ -48,7 +48,9 @@
 
 #define MQ_MAX_BYTES   CONFIG_MQ_MAXMSGSIZE
 #define MQ_MAX_MSGS    16
-#define MQ_PRIO_MAX    _POSIX_MQ_PRIO_MAX
+#ifndef MQ_PRIO_MAX
+#  define MQ_PRIO_MAX  UCHAR_MAX
+#endif
 
 #define MQ_MSG_SIZE(n) (sizeof(struct mqueue_msg_s) + (n) - 1)
 
@@ -83,26 +85,23 @@ struct mqueue_msg_s
  ****************************************************************************/
 
 #ifdef __cplusplus
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /* The g_msgfree is a list of messages that are available for general use.
  * The number of messages in this list is a system configuration item.
  */
 
-EXTERN struct list_node g_msgfree;
+extern struct list_node g_msgfree;
 
 /* The g_msgfreeirq is a list of messages that are reserved for use by
  * interrupt handlers.
  */
 
-EXTERN struct list_node g_msgfreeirq;
+extern struct list_node g_msgfreeirq;
 
-EXTERN spinlock_t g_msgfreelock;
+extern spinlock_t g_msgfreelock;
 
 /****************************************************************************
  * Public Function Prototypes
@@ -128,21 +127,20 @@ void nxmq_wait_irq(FAR struct tcb_s *wtcb, int errcode);
 int nxmq_wait_receive(FAR struct mqueue_inode_s *msgq,
                       FAR struct mqueue_msg_s **rcvmsg,
                       FAR const struct timespec *abstime,
-                      sclock_t ticks);
+                      clock_t ticks);
 void nxmq_notify_receive(FAR struct mqueue_inode_s *msgq);
 
 /* mq_sndinternal.c *********************************************************/
 
 int nxmq_wait_send(FAR struct mqueue_inode_s *msgq,
                    FAR const struct timespec *abstime,
-                   sclock_t ticks);
+                   clock_t ticks);
 void nxmq_notify_send(FAR struct mqueue_inode_s *msgq);
 
 /* mq_recover.c *************************************************************/
 
 void nxmq_recover(FAR struct tcb_s *tcb);
 
-#undef EXTERN
 #ifdef __cplusplus
 }
 #endif

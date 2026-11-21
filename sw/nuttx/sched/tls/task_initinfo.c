@@ -77,21 +77,14 @@ static void task_init_stream(FAR struct streamlist *list)
       stream[i].fs_flags   |= __FS_FLAG_LBF; /* Line buffering */
 
 #  endif /* CONFIG_STDIO_LINEBUFFER */
+#endif /* !CONFIG_STDIO_DISABLE_BUFFERING && CONFIG_STDIO_BUFFER_SIZE > 0 */
 
       /* Save the file description and open flags.  Setting the
        * file descriptor locks this stream.
        */
 
       stream[i].fs_cookie   = (FAR void *)(intptr_t)i;
-      stream[i].fs_oflags   = i ? O_WROK : O_RDONLY;
-
-      /* Assign custom callbacks to NULL. */
-
-      stream[i].fs_iofunc.read  = NULL;
-      stream[i].fs_iofunc.write = NULL;
-      stream[i].fs_iofunc.seek  = NULL;
-      stream[i].fs_iofunc.close = NULL;
-#endif /* !CONFIG_STDIO_DISABLE_BUFFERING && CONFIG_STDIO_BUFFER_SIZE > 0 */
+      stream[i].fs_oflags   = i ? O_WRONLY : O_RDONLY;
     }
 }
 #endif
@@ -132,11 +125,18 @@ int task_init_info(FAR struct task_group_s *group)
 
   /* Initialize user space mutex */
 
-  nxmutex_init(&info->ta_lock);
+  nxrmutex_init(&info->ta_lock);
   group->tg_info = info;
 
 #ifdef CONFIG_PTHREAD_ATFORK
   list_initialize(&info->ta_atfork);
+#endif
+
+#if defined(CONFIG_LIBC_ELF) || defined(CONFIG_BINFMT_LOADABLE)
+  /* The ELF objects that the task group loads with dlopen() */
+
+  nxrmutex_init(&info->ta_modlock);
+  list_initialize(&info->ta_modules);
 #endif
 
 #ifdef CONFIG_FILE_STREAM

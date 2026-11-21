@@ -9,6 +9,7 @@ exclude-file = .codespell-ignore-lines
 skip =
   LICENSE,
   */CODEOWNERS,
+  */system/zbus/images/*,
 
 # Ignore seemingly misspelled words.
 #   lowercase: case insensitive
@@ -23,9 +24,10 @@ ignore-words-list =
   als,
   ameba,
   ARCHTYPE,
-  BU,
+  bu,
   DAA,
   dout,
+  ehr,
   emac,
   eeeprom,
   extint,
@@ -41,6 +43,7 @@ ignore-words-list =
   infor,
   inport,
   ist,
+  lief,
   lod,
   mot,
   mis,
@@ -51,13 +54,14 @@ ignore-words-list =
   parm,
   parms,
   pres,
-  RCALL,
+  rcall,
   REGONS,
   SAIs,
   sie,
   ser,
   servent,
   synopsys,
+  TBE,
   TE,
   TIMOUT,
   THRE,

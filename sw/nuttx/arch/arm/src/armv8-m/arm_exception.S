@@ -169,12 +169,14 @@ exception_common:
 	vstmdbeq	r1!, {s16-s31}			/* Save the non-volatile FP context */
 	subne		r1, #(4*SW_FPU_REGS)
 
+#ifdef CONFIG_ARM_HAVE_MVE
 	/* the FPSCR[18:16] LTPSIZE field must be set to 0b100 for
 	 * "Tail predication not applied" as it's reset value.
 	 */
 
 	mov		r0, #ARMV8M_FPSCR_LTPSIZE_NONE
 	vmsr		fpscr, r0
+#endif
 #endif
 
 	stmdb		r1!, {r2-r12,r14}		/* Save the remaining registers plus the SP/PRIMASK values */
@@ -205,9 +207,11 @@ exception_common:
 	 */
 	tst		r14, #EXC_RETURN_THREAD_MODE		/* Nonzero if context on thread mode */
 	beq		3f					/* Branch if context already on the handle mode */
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
 	sub		r2, r1, #XCPTCONTEXT_SIZE		/* Reserve signal context */
 	bic		r2, r2, #7				/* Get the stack pointer with 8-byte alignment */
 	mov		sp, r2					/* Instantiate the aligned stack */
+#endif
 3:
 #endif
 	mov		fp,	r1

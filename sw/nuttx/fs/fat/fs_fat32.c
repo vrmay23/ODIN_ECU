@@ -37,7 +37,7 @@
 #include <assert.h>
 #include <fcntl.h>
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 
 #include <nuttx/kmalloc.h>
 #include <nuttx/fs/fs.h>
@@ -69,17 +69,37 @@ static int     fat_open(FAR struct file *filep, FAR const char *relpath,
 static int     fat_close(FAR struct file *filep);
 static ssize_t fat_read(FAR struct file *filep, FAR char *buffer,
                  size_t buflen);
+#ifndef CONFIG_FS_FAT_READONLY
 static ssize_t fat_write(FAR struct file *filep, FAR const char *buffer,
                  size_t buflen);
+#endif
 static off_t   fat_seek(FAR struct file *filep, off_t offset, int whence);
 static int     fat_ioctl(FAR struct file *filep, int cmd,
                  unsigned long arg);
 
+#ifndef CONFIG_FS_FAT_READONLY
 static int     fat_sync(FAR struct file *filep);
+#endif
 static int     fat_dup(FAR const struct file *oldp, FAR struct file *newp);
 static int     fat_fstat(FAR const struct file *filep,
                  FAR struct stat *buf);
+#ifndef CONFIG_FS_FAT_READONLY
 static int     fat_truncate(FAR struct file *filep, off_t length);
+#endif
+
+static FAR struct fat_shared_s *
+               fat_shared_find(FAR struct fat_mountpt_s *fs,
+                 off_t dirsector, uint16_t dirindex);
+static int     fat_shared_invalidate(FAR struct fat_mountpt_s *fs,
+                 FAR struct fat_shared_s *shared);
+static void    fat_shared_reset_cursors(FAR struct fat_mountpt_s *fs,
+                 FAR struct fat_shared_s *shared);
+static int     fat_shared_release(FAR struct fat_mountpt_s *fs,
+                 FAR struct fat_shared_s *shared);
+#ifndef CONFIG_FS_FAT_READONLY
+static int     fat_shrinkshared(FAR struct fat_mountpt_s *fs,
+                 FAR struct fat_file_s *ff, off_t length);
+#endif
 
 static int     fat_opendir(FAR struct inode *mountpt,
                  FAR const char *relpath, FAR struct fs_dirent_s **dir);
@@ -98,6 +118,7 @@ static int     fat_unbind(FAR void *handle,
 static int     fat_statfs(FAR struct inode *mountpt,
                  FAR struct statfs *buf);
 
+#ifndef CONFIG_FS_FAT_READONLY
 static int     fat_unlink(FAR struct inode *mountpt,
                  FAR const char *relpath);
 static int     fat_mkdir(FAR struct inode *mountpt, FAR const char *relpath,
@@ -105,14 +126,59 @@ static int     fat_mkdir(FAR struct inode *mountpt, FAR const char *relpath,
 static int     fat_rmdir(FAR struct inode *mountpt, FAR const char *relpath);
 static int     fat_rename(FAR struct inode *mountpt,
                  FAR const char *oldrelpath, FAR const char *newrelpath);
+#endif
 static int     fat_stat_common(FAR struct fat_mountpt_s *fs,
-                 FAR uint8_t *direntry, FAR struct stat *buf);
+                 FAR uint8_t *direntry,
+                 FAR const struct fat_shared_s *shared,
+                 FAR struct stat *buf);
 static int     fat_stat_file(FAR struct fat_mountpt_s *fs,
-                 FAR uint8_t *direntry, FAR struct stat *buf);
+                 FAR uint8_t *direntry,
+                 FAR const struct fat_shared_s *shared,
+                 FAR struct stat *buf);
 static int     fat_stat_root(FAR struct fat_mountpt_s *fs,
                  FAR struct stat *buf);
 static int     fat_stat(struct inode *mountpt, const char *relpath,
                  FAR struct stat *buf);
+
+#ifdef CONFIG_FS_FAT_READONLY
+static int fat_sync(FAR struct file *filep)
+{
+  (void)filep;
+  return OK;
+}
+
+static int fat_unlink(FAR struct inode *mountpt, FAR const char *relpath)
+{
+  (void)mountpt;
+  (void)relpath;
+  return -EROFS;
+}
+
+static int fat_mkdir(FAR struct inode *mountpt, FAR const char *relpath,
+                     mode_t mode)
+{
+  (void)mountpt;
+  (void)relpath;
+  (void)mode;
+  return -EROFS;
+}
+
+static int fat_rmdir(FAR struct inode *mountpt, FAR const char *relpath)
+{
+  (void)mountpt;
+  (void)relpath;
+  return -EROFS;
+}
+
+static int fat_rename(FAR struct inode *mountpt, FAR const char *oldrelpath,
+                      FAR const char *newrelpath)
+{
+  (void)mountpt;
+  (void)oldrelpath;
+  (void)newrelpath;
+  return -EROFS;
+}
+#endif
 
 /****************************************************************************
  * Public Data
@@ -128,11 +194,19 @@ const struct mountpt_operations g_fat_operations =
   fat_open,          /* open */
   fat_close,         /* close */
   fat_read,          /* read */
+#ifdef CONFIG_FS_FAT_READONLY
+  NULL,              /* write */
+#else
   fat_write,         /* write */
+#endif
   fat_seek,          /* seek */
   fat_ioctl,         /* ioctl */
   NULL,              /* mmap */
+#ifdef CONFIG_FS_FAT_READONLY
+  NULL,              /* truncate */
+#else
   fat_truncate,      /* truncate */
+#endif
   NULL,              /* poll */
   NULL,              /* readv */
   NULL,              /* writev */
@@ -164,6 +238,264 @@ const struct mountpt_operations g_fat_operations =
  ****************************************************************************/
 
 /****************************************************************************
+ * Name: fat_shared_find
+ *
+ * Description:
+ *   Find the canonical open-file object for the directory entry at
+ *   (dirsector, dirindex).  Objects marked pending (unlinked) are detached
+ *   from the directory namespace and never match, so a directory-entry
+ *   slot reused by a new file always yields a new object.
+ *
+ * Input Parameters:
+ *   fs        - The mountpoint private data (caller holds fs_lock)
+ *   dirsector - Sector containing the directory entry
+ *   dirindex  - Index of the directory entry
+ *
+ * Returned Value:
+ *   The matching shared object, or NULL if the file is not open.
+ *
+ ****************************************************************************/
+
+static FAR struct fat_shared_s *
+fat_shared_find(FAR struct fat_mountpt_s *fs,
+                off_t dirsector, uint16_t dirindex)
+{
+  FAR struct fat_shared_s *shared;
+
+  for (shared = fs->fs_shared; shared != NULL; shared = shared->s_next)
+    {
+      if (!shared->s_pending &&
+          shared->s_dirsector == dirsector &&
+          shared->s_dirindex == dirindex)
+        {
+          return shared;
+        }
+    }
+
+  return NULL;
+}
+
+/****************************************************************************
+ * Name: fat_shared_invalidate
+ *
+ * Description:
+ *   Flush (and invalidate) the private sector caches of every open handle
+ *   attached to a shared object.  Used before the underlying cluster chain
+ *   is cut down so that dirty data is written back while the chain is
+ *   still intact.
+ *
+ ****************************************************************************/
+
+static int fat_shared_invalidate(FAR struct fat_mountpt_s *fs,
+                                 FAR struct fat_shared_s *shared)
+{
+  FAR struct fat_file_s *ff;
+  int ret = OK;
+  int tmp;
+
+  for (ff = fs->fs_head; ff != NULL; ff = ff->ff_next)
+    {
+      if (ff->ff_shared == shared)
+        {
+          tmp = fat_ffcacheinvalidate(fs, ff);
+          if (tmp < 0 && ret == OK)
+            {
+              ret = tmp;
+            }
+        }
+    }
+
+  return ret;
+}
+
+/****************************************************************************
+ * Name: fat_shared_reset_cursors
+ *
+ * Description:
+ *   Reset the traversal state of every open handle attached to a shared
+ *   object back to the start of the file.  Used after the chain is cut
+ *   down (truncate) so that no handle keeps a cursor into freed clusters.
+ *
+ ****************************************************************************/
+
+static void fat_shared_reset_cursors(FAR struct fat_mountpt_s *fs,
+                                     FAR struct fat_shared_s *shared)
+{
+  FAR struct fat_file_s *ff;
+
+  for (ff = fs->fs_head; ff != NULL; ff = ff->ff_next)
+    {
+      if (ff->ff_shared == shared)
+        {
+          ff->ff_currentcluster   = shared->s_startcluster;
+          ff->ff_currentsector    = 0;
+          ff->ff_sectorsincluster = fs->fs_fatsecperclus;
+          ff->ff_pos              = 0;
+        }
+    }
+}
+
+/****************************************************************************
+ * Name: fat_shared_release
+ *
+ * Description:
+ *   Drop one reference to a canonical open-file object.  When the last
+ *   reference disappears, unlink the object and, if the file was
+ *   unlinked while open, finally free its cluster chain.
+ *
+ *   The caller must hold fs_lock.
+ *
+ ****************************************************************************/
+
+static int fat_shared_release(FAR struct fat_mountpt_s *fs,
+                              FAR struct fat_shared_s *shared)
+{
+  FAR struct fat_shared_s *curr;
+  FAR struct fat_shared_s *prev;
+  uint32_t startcluster;
+  bool pending;
+  int ret = OK;
+
+  DEBUGASSERT(shared->s_refs > 0);
+
+  if (--shared->s_refs > 0)
+    {
+      return OK;
+    }
+
+  for (prev = NULL, curr = fs->fs_shared;
+       curr != NULL && curr != shared;
+       prev = curr, curr = curr->s_next);
+
+  if (curr != NULL)
+    {
+      if (prev != NULL)
+        {
+          prev->s_next = shared->s_next;
+        }
+      else
+        {
+          fs->fs_shared = shared->s_next;
+        }
+    }
+
+  /* Keep a deleted file's chain until the last open handle closes.  An
+   * empty file has no chain (start cluster 0); chains allocated by
+   * writes after the unlink are part of the shared chain and are freed
+   * here as well.
+   */
+
+  startcluster = shared->s_startcluster;
+  pending      = shared->s_pending;
+
+  fs_heap_free(shared);
+
+  if (pending && startcluster >= 2)
+    {
+      ret = fat_removechain(fs, startcluster);
+      if (ret < 0)
+        {
+          return ret;
+        }
+
+      ret = fat_updatefsinfo(fs);
+    }
+
+  return ret;
+}
+
+/****************************************************************************
+ * Name: fat_shrinkshared
+ *
+ * Description:
+ *   Trim the shared cluster chain to a non-zero length.  Used for unlinked
+ *   files and to release clusters allocated by a failed extension without
+ *   changing the directory entry.
+ *
+ *   The caller holds fs_lock and has already invalidated attached caches.
+ *
+ ****************************************************************************/
+
+#ifndef CONFIG_FS_FAT_READONLY
+static int fat_shrinkshared(FAR struct fat_mountpt_s *fs,
+                            FAR struct fat_file_s *ff, off_t length)
+{
+  FAR struct fat_shared_s *shared = ff->ff_shared;
+  off_t clustersize;
+  off_t remaining;
+  int32_t lastcluster;
+  int32_t cluster;
+  int ret;
+
+  DEBUGASSERT(length > 0 && length <= shared->s_size);
+
+  lastcluster = shared->s_startcluster;
+
+  /* Find the cluster chain to be removed, mirroring fat_dirshrink().
+   * Start with the cluster after the current one (which we know
+   * contains data).
+   */
+
+  cluster = fat_getcluster(fs, lastcluster);
+  if (cluster < 0)
+    {
+      return cluster;
+    }
+
+  clustersize = fs->fs_fatsecperclus * fs->fs_hwsectorsize;
+  remaining   = length;
+
+  while (cluster >= 2 && cluster < (int32_t)(fs->fs_nclusters + 2))
+    {
+      /* Will there be data in the next cluster after the shrinkage? */
+
+      if (remaining <= clustersize)
+        {
+          /* Keep the retained cluster allocated and terminate its chain.
+           * A zero FAT entry would mark this live cluster as free.
+           */
+
+          ret = fat_putcluster(fs, lastcluster, FAT_EOF);
+          if (ret < 0)
+            {
+              return ret;
+            }
+
+          /* Then free the remainder of the chain */
+
+          ret = fat_removechain(fs, cluster);
+          if (ret < 0)
+            {
+              return ret;
+            }
+
+          /* Setup FSINFO to reuse the removed cluster next */
+
+          fs->fs_fsinextfree = cluster - 1;
+          break;
+        }
+
+      /* Then set up to remove the next cluster */
+
+      lastcluster = cluster;
+      cluster     = fat_getcluster(fs, cluster);
+
+      if (cluster < 0)
+        {
+          return cluster;
+        }
+
+      remaining  -= clustersize;
+    }
+
+  shared->s_size = length;
+  fat_shared_reset_cursors(fs, shared);
+
+  return fat_updatefsinfo(fs);
+}
+#endif /* !CONFIG_FS_FAT_READONLY */
+
+/****************************************************************************
  * Name: fat_open
  ****************************************************************************/
 
@@ -174,12 +506,25 @@ static int fat_open(FAR struct file *filep, FAR const char *relpath,
   FAR struct inode *inode;
   FAR struct fat_mountpt_s *fs;
   FAR struct fat_file_s *ff;
+  FAR struct fat_shared_s *shared = NULL;
   uint8_t *direntry;
   int ret;
 
   /* Sanity checks */
 
   DEBUGASSERT(filep->f_priv == NULL);
+
+#ifdef CONFIG_FS_FAT_READONLY
+  /* In read-only mode, reject any attempt to open a file for writing or
+   * to create/truncate a file.
+   */
+
+  if ((oflags & O_ACCMODE) != O_RDONLY ||
+      (oflags & (O_CREAT | O_TRUNC | O_APPEND)) != 0)
+    {
+      return -EROFS;
+    }
+#endif
 
   /* Get the mountpoint inode reference from the file structure and the
    * mountpoint private data from the inode structure
@@ -253,7 +598,7 @@ static int fat_open(FAR struct file *filep, FAR const char *relpath,
       /* Check if the caller has sufficient privileges to open the file */
 
       readonly = ((DIR_GETATTRIBUTES(direntry) & FATATTR_READONLY) != 0);
-      if (((oflags & O_WRONLY) != 0) && readonly)
+      if ((oflags & O_ACCMODE) != O_RDONLY && readonly)
         {
           ret = -EACCES;
           goto errout_with_lock;
@@ -265,14 +610,43 @@ static int fat_open(FAR struct file *filep, FAR const char *relpath,
        * access is ignored.
        */
 
-      if ((oflags & (O_TRUNC | O_WRONLY)) == (O_TRUNC | O_WRONLY))
+      if ((oflags & O_TRUNC) != 0 && (oflags & O_ACCMODE) != O_RDONLY)
         {
-          /* Truncate the file to zero length */
+          /* Truncate the file to zero length.  If the file is already
+           * open elsewhere, the shared state is updated as well so that
+           * all handles observe the truncation.
+           */
+
+          FAR struct fat_shared_s *truncshared;
+
+          truncshared = fat_shared_find(fs, fs->fs_currentsector,
+                                        dirinfo.dir.fd_index);
+          if (truncshared != NULL)
+            {
+              ret = fat_shared_invalidate(fs, truncshared);
+              if (ret < 0)
+                {
+                  goto errout_with_lock;
+                }
+
+              /* The directory entry may not describe the live chain yet. */
+
+              DIR_PUTFSTCLUSTHI(direntry, truncshared->s_startcluster >> 16);
+              DIR_PUTFSTCLUSTLO(direntry,
+                               truncshared->s_startcluster & 0xffff);
+            }
 
           ret = fat_dirtruncate(fs, direntry);
           if (ret < 0)
             {
               goto errout_with_lock;
+            }
+
+          if (truncshared != NULL)
+            {
+              truncshared->s_startcluster = 0;
+              truncshared->s_size         = 0;
+              fat_shared_reset_cursors(fs, truncshared);
             }
         }
 
@@ -339,26 +713,49 @@ static int fat_open(FAR struct file *filep, FAR const char *relpath,
       goto errout_with_struct;
     }
 
+  /* Attach to the canonical open-file object for this directory entry,
+   * creating it when this is the first open.  All opens of the same file
+   * share the directory-entry location, start cluster and size, so every
+   * handle keeps observing the file across writes, truncates and renames.
+   */
+
+  shared = fat_shared_find(fs, fs->fs_currentsector,
+                           dirinfo.dir.fd_index);
+  if (shared == NULL)
+    {
+      shared = fs_heap_zalloc(sizeof(struct fat_shared_s));
+      if (!shared)
+        {
+          ret = -ENOMEM;
+          goto errout_with_buffer;
+        }
+
+      shared->s_refs         = 1;
+      shared->s_pending      = false;
+      shared->s_attr         = DIR_GETATTRIBUTES(direntry);
+      shared->s_dirindex     = dirinfo.dir.fd_index;
+      shared->s_dirsector    = fs->fs_currentsector;
+      shared->s_size         = DIR_GETFILESIZE(direntry);
+      shared->s_startcluster =
+        ((uint32_t)DIR_GETFSTCLUSTHI(direntry) << 16) |
+          DIR_GETFSTCLUSTLO(direntry);
+
+      shared->s_next = fs->fs_shared;
+      fs->fs_shared  = shared;
+    }
+  else
+    {
+      shared->s_refs++;
+    }
+
   /* Initialize the file private data (only need to initialize non-zero
    * elements).
    */
 
   ff->ff_oflags           = oflags;
-
-  /* Save information that can be used later to recover the directory entry */
-
-  ff->ff_dirsector        = fs->fs_currentsector;
-  ff->ff_dirindex         = dirinfo.dir.fd_index;
-
-  /* File cluster/size info */
-
-  ff->ff_startcluster     =
-    ((uint32_t)DIR_GETFSTCLUSTHI(direntry) << 16) |
-      DIR_GETFSTCLUSTLO(direntry);
-
-  ff->ff_currentcluster   = ff->ff_startcluster;
+  ff->ff_shared           = shared;
+  ff->ff_currentcluster   = shared->s_startcluster;
   ff->ff_sectorsincluster = fs->fs_fatsecperclus;
-  ff->ff_size             = DIR_GETFILESIZE(direntry);
 
   /* Attach the private date to the struct file instance */
 
@@ -379,12 +776,47 @@ static int fat_open(FAR struct file *filep, FAR const char *relpath,
    * the file.
    */
 
-  if ((oflags & (O_APPEND | O_WRONLY)) == (O_APPEND | O_WRONLY))
+  if ((oflags & O_APPEND) && (oflags & O_ACCMODE) != O_RDONLY)
     {
-      off_t offset = fat_seek(filep, ff->ff_size, SEEK_SET);
+      FAR struct fat_file_s *prevff;
+      FAR struct fat_file_s *currff;
+      off_t offset;
+
+      offset = fat_seek(filep, shared->s_size, SEEK_SET);
       if (offset < 0)
         {
+          /* Detach again.  The handle is already on fs_head, so
+           * remove it first, then drop the shared reference.  The
+           * object cannot be pending since it was just looked up or
+           * created from a live directory entry.
+           */
+
+          ret = nxmutex_lock(&fs->fs_lock);
+          if (ret >= 0)
+            {
+              for (prevff = NULL, currff = fs->fs_head;
+                   currff != NULL && currff != ff;
+                   prevff = currff, currff = currff->ff_next);
+
+              if (currff != NULL)
+                {
+                  if (prevff != NULL)
+                    {
+                      prevff->ff_next = ff->ff_next;
+                    }
+                  else
+                    {
+                      fs->fs_head = ff->ff_next;
+                    }
+                }
+
+              fat_shared_release(fs, shared);
+              nxmutex_unlock(&fs->fs_lock);
+            }
+
+          fat_io_free(ff->ff_buffer, fs->fs_hwsectorsize);
           fs_heap_free(ff);
+          filep->f_priv = NULL;
           return (int)offset;
         }
     }
@@ -394,6 +826,14 @@ static int fat_open(FAR struct file *filep, FAR const char *relpath,
   /* Error exits -- goto's are nasty things, but they sure can make error
    * handling a lot simpler.
    */
+
+errout_with_buffer:
+  if (shared != NULL)
+    {
+      fat_shared_release(fs, shared);
+    }
+
+  fat_io_free(ff->ff_buffer, fs->fs_hwsectorsize);
 
 errout_with_struct:
   fs_heap_free(ff);
@@ -413,6 +853,7 @@ static int fat_close(FAR struct file *filep)
   FAR struct fat_file_s *ff;
   FAR struct fat_file_s *currff;
   FAR struct fat_file_s *prevff;
+  FAR struct fat_shared_s *shared;
   FAR struct fat_mountpt_s *fs;
   int ret = OK;
 
@@ -422,11 +863,12 @@ static int fat_close(FAR struct file *filep)
 
   /* Recover our private data from the struct file instance */
 
-  ff    = filep->f_priv;
-  inode = filep->f_inode;
-  fs    = inode->i_private;
+  ff     = filep->f_priv;
+  shared = ff->ff_shared;
+  inode  = filep->f_inode;
+  fs     = inode->i_private;
 
-  DEBUGASSERT(fs != NULL);
+  DEBUGASSERT(fs != NULL && shared != NULL);
 
   /* Check for the forced mount condition */
 
@@ -440,24 +882,49 @@ static int fat_close(FAR struct file *filep)
 
       ret = fat_sync(filep);
 
-      /* Remove the file structure from the list of open files in the
-       * mountpoint structure.
+      if (nxmutex_lock(&fs->fs_lock) == OK)
+        {
+          /* Remove the file structure from the list of open files in the
+           * mountpoint structure.
+           */
+
+          for (prevff = NULL, currff = fs->fs_head;
+               currff && currff != ff;
+               prevff = currff, currff = currff->ff_next);
+
+          if (currff)
+            {
+              if (prevff)
+                {
+                  prevff->ff_next = ff->ff_next;
+                }
+              else
+                {
+                  fs->fs_head = ff->ff_next;
+                }
+            }
+
+          /* Drop the shared reference.  When the last handle of an
+           * unlinked file goes away, this frees the deferred cluster
+           * chain.
+           */
+
+          ret = fat_shared_release(fs, shared);
+
+          nxmutex_unlock(&fs->fs_lock);
+        }
+    }
+  else
+    {
+      /* Forced unmount: the mountpoint (and its shared list) is already
+       * gone, so only drop the reference without touching fs lists or
+       * the media.  The chain of an unlinked file cannot be reclaimed
+       * here; its clusters stay allocated.
        */
 
-      for (prevff = NULL, currff = fs->fs_head;
-           currff && currff != ff;
-           prevff = currff, currff = currff->ff_next);
-
-      if (currff)
+      if (--shared->s_refs == 0)
         {
-          if (prevff)
-            {
-              prevff->ff_next = ff->ff_next;
-            }
-          else
-            {
-              fs->fs_head = ff->ff_next;
-            }
+          fs_heap_free(shared);
         }
     }
 
@@ -569,8 +1036,7 @@ out:
  *   ->ff_currentsector    - the sector index where ->f_pos is located
  *   ->ff_currentcluster   - the cluster index where ->f_pos is located
  *   ->ff_sectorsincluster - sectors remaining in cluster
- *   ->ff_startcluster     - the first cluster of the file when writing an
- *                           empty file
+ *   ->s_startcluster      - (shared) first cluster for empty files
  *
  * Returned Value:
  *   Zero (OK) is returned on success; A negated errno value is returned on
@@ -583,6 +1049,7 @@ static int fat_get_sectors(FAR struct file *filep, bool read)
   FAR struct inode *inode = filep->f_inode;
   FAR struct fat_mountpt_s *fs = inode->i_private;
   FAR struct fat_file_s *ff = filep->f_priv;
+  FAR struct fat_shared_s *shared = ff->ff_shared;
   int i;
   int num_clu;
   int new_num_clu;
@@ -593,10 +1060,10 @@ static int fat_get_sectors(FAR struct file *filep, bool read)
   int zero_end;
   int clu_size = fs->fs_fatsecperclus * fs->fs_hwsectorsize;
 
-  num_clu = DIV_ROUND_UP(ff->ff_size, clu_size);
+  num_clu = DIV_ROUND_UP(ff->ff_shared->s_size, clu_size);
   new_num_clu = DIV_ROUND_UP(filep->f_pos + 1, clu_size);
 
-  if (ff->ff_startcluster == 0)
+  if (ff->ff_shared->s_startcluster == 0)
     {
       /* empty file */
 
@@ -616,7 +1083,7 @@ static int fat_get_sectors(FAR struct file *filep, bool read)
     {
       /* Traverse the FATchain from the first cluster of the file */
 
-      cluster = ff->ff_startcluster;
+      cluster = ff->ff_shared->s_startcluster;
       num_traversed = 1;
     }
 
@@ -646,14 +1113,15 @@ static int fat_get_sectors(FAR struct file *filep, bool read)
    * |        |    (1)   |      (2)         | (3) |        |      |
    * +-------------------+------------------+---------------------+
    *          ^                                   ^
-   *          ff_size                             f_pos
+   *          s_size                              f_pos
    */
 
-  /* zero area (1) */
+  /* zero area (1): there is none if s_size is on a cluster boundary */
 
-  if (i == num_clu && filep->f_pos > ff->ff_size && ff->ff_size)
+  if (i == num_clu && filep->f_pos > shared->s_size &&
+      (shared->s_size & (clu_size - 1)) != 0)
     {
-      zero_start = ff->ff_size & (clu_size - 1);
+      zero_start = ff->ff_shared->s_size & (clu_size - 1);
 
       if (num_clu == new_num_clu)
         {
@@ -679,6 +1147,11 @@ static int fat_get_sectors(FAR struct file *filep, bool read)
     {
       cluster = fat_extendchain(fs, cluster);
 
+      if (cluster == 0)
+        {
+          return -ENOSPC;
+        }
+
       if (cluster < 2 || cluster >= fs->fs_nclusters + 2)
         {
           return -EIO;
@@ -692,15 +1165,20 @@ static int fat_get_sectors(FAR struct file *filep, bool read)
           return ret;
         }
 
-      if (ff->ff_startcluster == 0)
+      if (ff->ff_shared->s_startcluster == 0)
         {
-          ff->ff_startcluster = cluster;
+          ff->ff_shared->s_startcluster = cluster;
         }
     }
 
   if (i == new_num_clu - 1)
     {
       cluster = fat_extendchain(fs, cluster);
+
+      if (cluster == 0)
+        {
+          return -ENOSPC;
+        }
 
       if (cluster < 2 || cluster >= fs->fs_nclusters + 2)
         {
@@ -719,15 +1197,15 @@ static int fat_get_sectors(FAR struct file *filep, bool read)
             }
         }
 
-      if (ff->ff_startcluster == 0)
+      if (ff->ff_shared->s_startcluster == 0)
         {
-          ff->ff_startcluster = cluster;
+          ff->ff_shared->s_startcluster = cluster;
         }
     }
 
-  if (filep->f_pos > ff->ff_size)
+  if (filep->f_pos > ff->ff_shared->s_size)
     {
-      ff->ff_size = filep->f_pos;
+      ff->ff_shared->s_size = filep->f_pos;
     }
 
 out:
@@ -802,7 +1280,7 @@ static ssize_t fat_read(FAR struct file *filep, FAR char *buffer,
 
   /* Check if the file was opened with read access */
 
-  if ((ff->ff_oflags & O_RDOK) == 0)
+  if ((ff->ff_oflags & O_ACCMODE) == O_WRONLY)
     {
       ret = -EACCES;
       goto errout_with_lock;
@@ -810,7 +1288,7 @@ static ssize_t fat_read(FAR struct file *filep, FAR char *buffer,
 
   /* Check that the file position is not past the end of the file */
 
-  if (filep->f_pos > ff->ff_size)
+  if (filep->f_pos > ff->ff_shared->s_size)
     {
       /* Return EOF */
 
@@ -821,7 +1299,7 @@ static ssize_t fat_read(FAR struct file *filep, FAR char *buffer,
     {
       /* Get the number of bytes left in the file */
 
-      bytesleft = ff->ff_size - filep->f_pos;
+      bytesleft = ff->ff_shared->s_size - filep->f_pos;
 
       /* Truncate read count so that it does not exceed the number of bytes
        * left in the file.
@@ -969,13 +1447,14 @@ errout_with_lock:
  * Name: fat_write
  ****************************************************************************/
 
+#ifndef CONFIG_FS_FAT_READONLY
 static ssize_t fat_write(FAR struct file *filep, FAR const char *buffer,
                          size_t buflen)
 {
   FAR struct inode *inode;
   FAR struct fat_mountpt_s *fs;
   FAR struct fat_file_s *ff;
-  unsigned int byteswritten;
+  unsigned int byteswritten = 0;
   unsigned int writesize;
   FAR uint8_t *userbuffer = (FAR uint8_t *)buffer;
   int sectorindex;
@@ -1020,7 +1499,7 @@ static ssize_t fat_write(FAR struct file *filep, FAR const char *buffer,
 
   /* Check if the file was opened for write access */
 
-  if ((ff->ff_oflags & O_WROK) == 0)
+  if ((ff->ff_oflags & O_ACCMODE) == O_RDONLY)
     {
       ret = -EACCES;
       goto errout_with_lock;
@@ -1028,10 +1507,17 @@ static ssize_t fat_write(FAR struct file *filep, FAR const char *buffer,
 
   /* Check if the file size would exceed the range of off_t */
 
-  if (buflen > OFF_MAX || ff->ff_size > OFF_MAX - (off_t)buflen)
+  if (buflen > OFF_MAX || ff->ff_shared->s_size > OFF_MAX - (off_t)buflen)
     {
       ret = -EFBIG;
       goto errout_with_lock;
+    }
+
+  /* With O_APPEND, each write starts at the end of the file */
+
+  if ((filep->f_oflags & O_APPEND) != 0)
+    {
+      filep->f_pos = ff->ff_shared->s_size;
     }
 
   /* Loop until either (1) all data has been transferred, or (2) an
@@ -1039,7 +1525,6 @@ static ssize_t fat_write(FAR struct file *filep, FAR const char *buffer,
    * cache (ff_currentsector)
    */
 
-  byteswritten = 0;
   sectorindex = filep->f_pos & SEC_NDXMASK(fs);
 
   while (buflen > 0)
@@ -1132,7 +1617,7 @@ fat_write_restart:
            */
 
           if ((sectorindex == 0) && ((buflen >= fs->fs_hwsectorsize) ||
-              ((filep->f_pos + buflen) >= ff->ff_size)))
+              ((filep->f_pos + buflen) >= ff->ff_shared->s_size)))
             {
               /* Flush unwritten data in the sector cache. */
 
@@ -1199,9 +1684,9 @@ fat_write_restart:
 
       /* Update the file size */
 
-      if (filep->f_pos > ff->ff_size)
+      if (filep->f_pos > ff->ff_shared->s_size)
         {
-          ff->ff_size = filep->f_pos;
+          ff->ff_shared->s_size = filep->f_pos;
         }
     }
 
@@ -1210,8 +1695,19 @@ fat_write_restart:
 
 errout_with_lock:
   nxmutex_unlock(&fs->fs_lock);
+
+  /* Return the bytes that were written before the error, if any.  The
+   * next write then reports the error.
+   */
+
+  if (byteswritten > 0)
+    {
+      return byteswritten;
+    }
+
   return ret;
 }
+#endif /* !CONFIG_FS_FAT_READONLY */
 
 /****************************************************************************
  * Name: fat_seek
@@ -1250,23 +1746,23 @@ static off_t fat_seek(FAR struct file *filep, off_t offset, int whence)
   switch (whence)
     {
       case SEEK_SET: /* The offset is set to offset bytes. */
-          position = offset;
-          break;
+        position = offset;
+        break;
 
       case SEEK_CUR: /* The offset is set to its current location plus
                       * offset bytes. */
 
-          position = offset + filep->f_pos;
-          break;
+        position = offset + filep->f_pos;
+        break;
 
       case SEEK_END: /* The offset is set to the size of the file plus
                       * offset bytes. */
 
-          position = offset + ff->ff_size;
-          break;
+        position = offset + ff->ff_shared->s_size;
+        break;
 
       default:
-          return -EINVAL;
+        return -EINVAL;
     }
 
   /* Invalid arguments are entered, returns an error. */
@@ -1288,7 +1784,7 @@ static off_t fat_seek(FAR struct file *filep, off_t offset, int whence)
   if (position / fs->fs_hwsectorsize == filep->f_pos / fs->fs_hwsectorsize)
     {
       filep->f_pos = position;
-      return OK;
+      return position;
     }
 
   /* Make sure that the mount is still healthy */
@@ -1316,11 +1812,412 @@ static off_t fat_seek(FAR struct file *filep, off_t offset, int whence)
   filep->f_pos = position;
 
   nxmutex_unlock(&fs->fs_lock);
-  return OK;
+  return position;
 
 errout_with_lock:
   nxmutex_unlock(&fs->fs_lock);
   return ret;
+}
+
+/****************************************************************************
+ * Name: fat_findlfnstart
+ *
+ * Description:
+ *   Given a short filename directory entry position, find the start of
+ *   the LFN sequence (if any). Returns the index of the first LFN entry
+ *   or the original index if no LFN exists.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_FAT_LFN
+static int fat_findlfnstart(FAR struct fat_mountpt_s *fs,
+                            off_t sector, uint16_t index,
+                            FAR off_t *lfnsector, FAR uint16_t *lfnindex)
+{
+  FAR uint8_t *direntry;
+  uint8_t seqno;
+  int ret;
+
+  *lfnsector = sector;
+  *lfnindex = index;
+  seqno = 1;
+
+  while (index > 0 || sector > fs->fs_database)
+    {
+      uint16_t previndex;
+      off_t prevsector;
+
+      /* Move to previous entry */
+
+      if (index > 0)
+        {
+          previndex = index - 1;
+          prevsector = sector;
+        }
+      else
+        {
+          /* Need to go to previous sector */
+
+          prevsector = sector - 1;
+          if (prevsector < fs->fs_database)
+            {
+              break;
+            }
+
+          previndex = DIRSEC_NDIRS(fs) - 1;
+        }
+
+      /* Read the previous sector */
+
+      ret = fat_fscacheread(fs, prevsector);
+      if (ret < 0)
+        {
+          return ret;
+        }
+
+      direntry = &fs->fs_buffer[DIRSEC_BYTENDX(fs, previndex)];
+
+      /* Check if this is an LFN entry */
+
+      if (DIR_GETATTRIBUTES(direntry) != LDDIR_LFNATTR)
+        {
+          break;
+        }
+
+      /* Verify sequence number */
+
+      if ((LDIR_GETSEQ(direntry) & LDIR0_SEQ_MASK) != seqno)
+        {
+          break;
+        }
+
+      /* Update position to this LFN entry */
+
+      *lfnsector = prevsector;
+      *lfnindex = previndex;
+      sector = prevsector;
+      index = previndex;
+
+      /* Check if this is the last (first appearing) LFN entry */
+
+      if ((LDIR_GETSEQ(direntry) & LDIR0_LAST) != 0)
+        {
+          break;
+        }
+
+      seqno++;
+    }
+
+  return OK;
+}
+#endif
+
+/****************************************************************************
+ * Name: fat_getfilepath
+ *
+ * Description:
+ *   Build the relative file path by traversing parent directories.
+ *   Uses ".." directory entries to walk up the directory tree.
+ *
+ ****************************************************************************/
+
+static int fat_getfilepath(FAR struct fat_mountpt_s *fs,
+                           FAR struct fat_file_s *ff,
+                           FAR char *path, size_t pathlen)
+{
+  struct fat_dirent_s fdir;
+  FAR uint8_t *direntry;
+  char names[PATH_MAX];
+  struct dirent entry;
+  size_t totallen = 0;
+  off_t currdircluster;
+  off_t parentcluster;
+  size_t pathbaselen;
+  uint16_t dirindex;
+  size_t namelen;
+  off_t dirsector;
+  int ret;
+
+  names[0] = '\0';
+  dirsector = ff->ff_shared->s_dirsector;
+  dirindex = ff->ff_shared->s_dirindex;
+
+  /* An unlinked file has no path anymore */
+
+  if (ff->ff_shared->s_pending)
+    {
+      return -ENOENT;
+    }
+
+  /* Remove trailing slash from path if present */
+
+  pathbaselen = strlen(path);
+  if (pathbaselen > 0 && path[pathbaselen - 1] == '/')
+    {
+      path[pathbaselen - 1] = '\0';
+      pathbaselen--;
+    }
+
+  /* Loop to traverse parent directories */
+
+  while (dirsector != 0)
+    {
+      off_t readsector = dirsector;
+      uint16_t readindex = dirindex;
+      off_t currsector;
+      off_t searchcluster;
+      unsigned int idx = 0;
+      bool found = false;
+      bool fat1x_root = false;
+
+#ifdef CONFIG_FAT_LFN
+      /* Find the start of LFN sequence for this entry */
+
+      ret = fat_findlfnstart(fs, dirsector, dirindex,
+                             &readsector, &readindex);
+      if (ret < 0)
+        {
+          return ret;
+        }
+#endif
+
+      /* Read the directory sector containing this entry */
+
+      ret = fat_fscacheread(fs, readsector);
+      if (ret < 0)
+        {
+          return ret;
+        }
+
+      /* Get the directory entry and extract the filename */
+
+      memset(&fdir, 0, sizeof(fdir));
+      fdir.dir.fd_currsector = readsector;
+      fdir.dir.fd_index = readindex;
+
+      ret = fat_dirname2path(fs, (FAR struct fs_dirent_s *)&fdir, &entry);
+      if (ret < 0)
+        {
+          return ret;
+        }
+
+      /* Skip "." and ".." entries - these are special directory entries */
+
+      if (entry.d_name[0] == '.' &&
+          (entry.d_name[1] == '\0' ||
+           (entry.d_name[1] == '.' && entry.d_name[2] == '\0')))
+        {
+          /* This is "." or "..", skip to root check */
+
+          break;
+        }
+
+      /* Prepend this name to the accumulated path */
+
+      namelen = strlen(entry.d_name);
+      if (totallen + namelen + 2 > sizeof(names))
+        {
+          return -ENAMETOOLONG;
+        }
+
+      if (totallen > 0)
+        {
+          memmove(names + namelen + 1, names, totallen + 1);
+          names[namelen] = '/';
+          memcpy(names, entry.d_name, namelen);
+          totallen += namelen + 1;
+        }
+      else
+        {
+          memcpy(names, entry.d_name, namelen + 1);
+          totallen = namelen;
+        }
+
+      /* Determine the cluster of the directory containing this entry */
+
+      if (dirsector < fs->fs_database)
+        {
+          /* Already in root directory (FAT12/16), done */
+
+          break;
+        }
+
+      currdircluster = ((dirsector - fs->fs_database) /
+                        fs->fs_fatsecperclus) + 2;
+
+      /* Check if we're already at root directory (FAT32), done */
+
+      if (fs->fs_type == FSTYPE_FAT32 && currdircluster == fs->fs_rootbase)
+        {
+          break;
+        }
+
+      /* Read the first sector of current directory to get ".." entry */
+
+      ret = fat_fscacheread(fs, fat_cluster2sector(fs, currdircluster));
+      if (ret < 0)
+        {
+          return ret;
+        }
+
+      /* ".." entry is at index 1, get parent cluster */
+
+      direntry = &fs->fs_buffer[DIR_SIZE];
+      parentcluster = ((off_t)DIR_GETFSTCLUSTHI(direntry) << 16) |
+                      DIR_GETFSTCLUSTLO(direntry);
+
+      /* If parent cluster is 0 or root, search in root directory */
+
+      if (parentcluster == 0 ||
+          (fs->fs_type == FSTYPE_FAT32 && parentcluster == fs->fs_rootbase))
+        {
+          /* Root directory */
+
+          if (fs->fs_type == FSTYPE_FAT32)
+            {
+              /* FAT32: root directory starts at fs_rootbase cluster */
+
+              searchcluster = fs->fs_rootbase;
+              currsector = fat_cluster2sector(fs, fs->fs_rootbase);
+              if (currsector < 0)
+                {
+                  return (int)currsector;
+                }
+            }
+          else
+            {
+              /* FAT12/16: root directory is before data area */
+
+              fat1x_root = true;
+              searchcluster = 0;
+              currsector = fs->fs_rootbase;
+            }
+        }
+      else
+        {
+          /* Regular parent directory */
+
+          searchcluster = parentcluster;
+          currsector = fat_cluster2sector(fs, parentcluster);
+          if (currsector < 0)
+            {
+              return (int)currsector;
+            }
+        }
+
+      /* Search in parent directory for entry pointing to current dir */
+
+      while (!found)
+        {
+          ret = fat_fscacheread(fs, currsector);
+          if (ret < 0)
+            {
+              return ret;
+            }
+
+          for (; idx < DIRSEC_NDIRS(fs); idx++)
+            {
+              off_t cluster;
+#ifdef CONFIG_FAT_LFN
+              uint8_t attr;
+#endif
+
+              direntry = &fs->fs_buffer[idx * DIR_SIZE];
+
+              if (direntry[0] == DIR0_ALLEMPTY)
+                {
+                  return -ENOENT;
+                }
+
+              if (direntry[0] == DIR0_EMPTY)
+                {
+                  continue;
+                }
+
+#ifdef CONFIG_FAT_LFN
+              /* Skip LFN entries */
+
+              attr = DIR_GETATTRIBUTES(direntry);
+              if (attr == LDDIR_LFNATTR)
+                {
+                  continue;
+                }
+
+              if ((attr & FATATTR_DIRECTORY) == 0)
+#else
+              if ((DIR_GETATTRIBUTES(direntry) & FATATTR_DIRECTORY) == 0)
+#endif
+                {
+                  continue;
+                }
+
+              /* Skip "." and ".." */
+
+              if (direntry[0] == '.')
+                {
+                  continue;
+                }
+
+              cluster = ((off_t)DIR_GETFSTCLUSTHI(direntry) << 16) |
+                        DIR_GETFSTCLUSTLO(direntry);
+
+              if (cluster == currdircluster)
+                {
+                  dirsector = currsector;
+                  dirindex = idx;
+                  found = true;
+                  break;
+                }
+            }
+
+          if (!found)
+            {
+              idx = 0;
+              currsector++;
+
+              /* Check if we need to move to next cluster/sector */
+
+              if (fat1x_root)
+                {
+                  /* FAT12/16 root directory: check sector limit */
+
+                  if (currsector >= fs->fs_database)
+                    {
+                      return -ENOENT;
+                    }
+                }
+              else if ((currsector - fat_cluster2sector(fs, searchcluster))
+                        >= fs->fs_fatsecperclus)
+                {
+                  /* Move to next cluster */
+
+                  searchcluster = fat_getcluster(fs, searchcluster);
+                  if (searchcluster < 2 ||
+                      searchcluster >= fs->fs_nclusters + 2)
+                    {
+                      return -ENOENT;
+                    }
+
+                  currsector = fat_cluster2sector(fs, searchcluster);
+                }
+            }
+        }
+    }
+
+  /* Copy the constructed path to output */
+
+  if (pathbaselen + totallen + 2 > pathlen)
+    {
+      return -ENAMETOOLONG;
+    }
+
+  if (totallen > 0)
+    {
+      path[pathbaselen] = '/';
+      memcpy(path + pathbaselen + 1, names, totallen + 1);
+    }
+
+  return OK;
 }
 
 /****************************************************************************
@@ -1368,6 +2265,27 @@ static int fat_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       return ret;
     }
 
+  switch (cmd)
+    {
+      case FIOC_FILEPATH:
+        {
+          FAR char *path;
+
+          path = (FAR char *)(uintptr_t)arg;
+          ret = inode_getpath(filep->f_inode, path, PATH_MAX);
+          if (ret >= 0)
+            {
+              ret = fat_getfilepath(fs, ff, path, PATH_MAX);
+            }
+
+          nxmutex_unlock(&fs->fs_lock);
+          return ret;
+        }
+
+      default:
+        break;
+    }
+
   /* ioctl calls are just passed through to the contained block driver */
 
   nxmutex_unlock(&fs->fs_lock);
@@ -1382,6 +2300,7 @@ static int fat_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
  *
  ****************************************************************************/
 
+#ifndef CONFIG_FS_FAT_READONLY
 static int fat_sync(FAR struct file *filep)
 {
   FAR struct inode *inode;
@@ -1428,6 +2347,7 @@ static int fat_sync(FAR struct file *filep)
 
   if ((ff->ff_bflags & FFBUFF_MODIFIED) != 0)
     {
+      FAR struct fat_shared_s *shared = ff->ff_shared;
       uint8_t dircopy[DIR_SIZE];
 
       /* Flush any unwritten data in the file buffer */
@@ -1438,11 +2358,29 @@ static int fat_sync(FAR struct file *filep)
           goto errout_with_lock;
         }
 
+      /* An unlinked file has no directory entry anymore.  Its size and
+       * cluster chain live only in the shared object until the last
+       * close, so there is nothing to write back here.
+       */
+
+      if (shared->s_pending)
+        {
+          ret = fat_updatefsinfo(fs);
+          if (ret >= 0)
+            {
+              /* Clear the modified bit in the flags */
+
+              ff->ff_bflags &= ~FFBUFF_MODIFIED;
+            }
+
+          goto errout_with_lock;
+        }
+
       /* Update the directory entry.  First read the directory
        * entry into the fs_buffer (preserving the ff_buffer)
        */
 
-      ret = fat_fscacheread(fs, ff->ff_dirsector);
+      ret = fat_fscacheread(fs, shared->s_dirsector);
       if (ret < 0)
         {
           goto errout_with_lock;
@@ -1452,7 +2390,7 @@ static int fat_sync(FAR struct file *filep)
        * in the sector using the saved directory index.
        */
 
-      direntry = &fs->fs_buffer[(ff->ff_dirindex & DIRSEC_NDXMASK(fs)) *
+      direntry = &fs->fs_buffer[(shared->s_dirindex & DIRSEC_NDXMASK(fs)) *
                                  DIR_SIZE];
 
       /* Copy directory entry */
@@ -1466,9 +2404,9 @@ static int fat_sync(FAR struct file *filep)
 
       direntry[DIR_ATTRIBUTES] |= FATATTR_ARCHIVE;
 
-      DIR_PUTFILESIZE(direntry, ff->ff_size);
-      DIR_PUTFSTCLUSTLO(direntry, ff->ff_startcluster);
-      DIR_PUTFSTCLUSTHI(direntry, ff->ff_startcluster >> 16);
+      DIR_PUTFILESIZE(direntry, shared->s_size);
+      DIR_PUTFSTCLUSTLO(direntry, shared->s_startcluster);
+      DIR_PUTFSTCLUSTHI(direntry, shared->s_startcluster >> 16);
 
       wrttime = fat_systime2fattime();
       DIR_PUTWRTTIME(direntry, wrttime & 0xffff);
@@ -1496,6 +2434,7 @@ errout_with_lock:
   nxmutex_unlock(&fs->fs_lock);
   return ret;
 }
+#endif /* !CONFIG_FS_FAT_READONLY */
 
 /****************************************************************************
  * Name: fat_dup
@@ -1570,35 +2509,24 @@ static int fat_dup(FAR const struct file *oldp, FAR struct file *newp)
       goto errout_with_struct;
     }
 
-  /* Copy the rest of the open open file state from the old file structure.
-   * There are some assumptions and potential issues here:
-   *
-   * 1) We assume that the higher level logic has copied the elements of
-   *    the file structure, in particular, the file position.
-   * 2) There is a problem with ff_size if there are multiple opened
-   *    file structures, each believing they know the size of the file.
-   *    If one instance modifies the file length, then the new size of
-   *    the opened file will be unknown to the other.  That is a lurking
-   *    bug!
-   *
-   *    One good solution to this might be to add a reference count to the
-   *    file structure.  Then, instead of dup'ing the whole structure
-   *    as is done here, just increment the reference count on the
-   *    structure.  The would have to be integrated with open logic as
-   *    well, however, so that the same file structure is reused if the
-   *    file is re-opened.
+  /* Copy the open file state from the old file structure.  The dup'ed
+   * handle refers to the same underlying file, so it attaches to the
+   * same canonical shared object (reference counted) instead of copying
+   * the size, start cluster and directory-entry location.  The file
+   * position itself is copied by higher level logic; only the traversal
+   * cache is duplicated here.
    */
 
   newff->ff_bflags           = 0;                          /* File buffer flags */
   newff->ff_oflags           = oldff->ff_oflags;           /* File open flags */
+  newff->ff_shared           = oldff->ff_shared;           /* Shared file state */
   newff->ff_sectorsincluster = oldff->ff_sectorsincluster; /* Sectors remaining in cluster */
-  newff->ff_dirindex         = oldff->ff_dirindex;         /* Index to directory entry */
   newff->ff_currentcluster   = oldff->ff_currentcluster;   /* Current cluster */
-  newff->ff_dirsector        = oldff->ff_dirsector;        /* Sector containing directory entry */
-  newff->ff_size             = oldff->ff_size;             /* Size of the file */
-  newff->ff_startcluster     = oldff->ff_startcluster;     /* Start cluster of file on media */
   newff->ff_currentsector    = oldff->ff_currentsector;    /* Current sector */
   newff->ff_cachesector      = 0;                          /* Sector in file buffer */
+  newff->ff_pos              = oldff->ff_pos;              /* Traversal position */
+
+  oldff->ff_shared->s_refs++;
 
   /* Attach the private date to the struct file instance */
 
@@ -1797,28 +2725,60 @@ static int fat_fstat(FAR const struct file *filep, FAR struct stat *buf)
 
   ff = filep->f_priv;
 
-  /* Update the directory entry.  First read the directory
-   * entry into the fs_buffer (preserving the ff_buffer)
+  /* An unlinked file has no directory entry anymore.  Report the
+   * in-memory shared state instead of reading a dead (and possibly
+   * reused) directory slot.
    */
 
-  ret = fat_fscacheread(fs, ff->ff_dirsector);
-  if (ret < 0)
+  if (ff->ff_shared->s_pending)
     {
+      FAR struct fat_shared_s *fstatshared = ff->ff_shared;
+
+      memset(buf, 0, sizeof(struct stat));
+
+      buf->st_mode = S_IROTH | S_IRGRP | S_IRUSR | S_IXOTH | S_IXGRP |
+                     S_IXUSR | S_IFREG;
+      if ((fstatshared->s_attr & FATATTR_READONLY) == 0)
+        {
+          buf->st_mode |= S_IWOTH | S_IWGRP | S_IWUSR;
+        }
+
+      buf->st_size    = fstatshared->s_size;
+      buf->st_blksize = fs->fs_fatsecperclus * fs->fs_hwsectorsize;
+      buf->st_blocks  = (buf->st_size + buf->st_blksize - 1) /
+                        buf->st_blksize;
+
+      ret = OK;
       goto errout_with_lock;
     }
+  else
+    {
+      FAR struct fat_shared_s *shared = ff->ff_shared;
 
-  /* Recover a pointer to the specific directory entry in the sector using
-   * the saved directory index.
-   */
+      /* Read the directory entry into the fs_buffer
+       * (preserving the ff_buffer).  The entry is located using the
+       * shared directory-entry location.
+       */
 
-  direntry = &fs->fs_buffer[(ff->ff_dirindex & DIRSEC_NDXMASK(fs)) *
-                             DIR_SIZE];
+      ret = fat_fscacheread(fs, shared->s_dirsector);
+      if (ret < 0)
+        {
+          goto errout_with_lock;
+        }
 
-  /* Call fat_stat_file() to create the buf and to save information to
-   * it.
-   */
+      /* Recover a pointer to the specific directory entry in the sector
+       * using the saved directory index.
+       */
 
-  ret = fat_stat_file(fs, direntry, buf);
+      direntry = &fs->fs_buffer[(shared->s_dirindex &
+                                 DIRSEC_NDXMASK(fs)) * DIR_SIZE];
+
+      /* Call fat_stat_file() to create the buf and to save information
+       * to it.
+       */
+
+      ret = fat_stat_file(fs, direntry, shared, buf);
+    }
 
 errout_with_lock:
   nxmutex_unlock(&fs->fs_lock);
@@ -1834,6 +2794,7 @@ errout_with_lock:
  *
  ****************************************************************************/
 
+#ifndef CONFIG_FS_FAT_READONLY
 static int fat_truncate(FAR struct file *filep, off_t length)
 {
   FAR struct inode *inode;
@@ -1876,7 +2837,7 @@ static int fat_truncate(FAR struct file *filep, off_t length)
 
   /* Check if the file was opened for write access */
 
-  if ((ff->ff_oflags & O_WROK) == 0)
+  if ((ff->ff_oflags & O_ACCMODE) == O_RDONLY)
     {
       ret = -EACCES;
       goto errout_with_lock;
@@ -1884,7 +2845,7 @@ static int fat_truncate(FAR struct file *filep, off_t length)
 
   /* Are we shrinking the file?  Or extending it? */
 
-  oldsize = ff->ff_size;
+  oldsize = ff->ff_shared->s_size;
   if (oldsize == length)
     {
       /* Do nothing but say that we did */
@@ -1893,77 +2854,193 @@ static int fat_truncate(FAR struct file *filep, off_t length)
     }
   else if (oldsize > length)
     {
-      FAR uint8_t *direntry;
-      int ndx;
+      FAR struct fat_shared_s *shared = ff->ff_shared;
 
-      /* We are shrinking the file.
-       *
-       * Read the directory entry into the fs_buffer.
+      /* We are shrinking the file.  An unlinked file has no directory
+       * entry, so cut the shared chain directly instead of going
+       * through fat_dirtruncate()/fat_dirshrink().
        */
 
-      ret = fat_fscacheread(fs, ff->ff_dirsector);
-      if (ret < 0)
+      if (shared->s_pending)
         {
+          ret = fat_shared_invalidate(fs, shared);
+          if (ret < 0)
+            {
+              goto errout_with_lock;
+            }
+
+          if (length == 0)
+            {
+              ret = fat_removechain(fs, shared->s_startcluster);
+              if (ret < 0)
+                {
+                  goto errout_with_lock;
+                }
+
+              shared->s_startcluster = 0;
+              shared->s_size         = 0;
+              fat_shared_reset_cursors(fs, shared);
+
+              ret = fat_updatefsinfo(fs);
+            }
+          else
+            {
+              ret = fat_shrinkshared(fs, ff, length);
+            }
+
           goto errout_with_lock;
-        }
-
-      /* Recover a pointer to the specific directory entry in the sector
-       * using the saved directory index.
-       */
-
-      ndx      = (ff->ff_dirindex & DIRSEC_NDXMASK(fs)) * DIR_SIZE;
-      direntry = &fs->fs_buffer[ndx];
-
-      /* Handle the simple case where we are shrinking the file to zero
-       * length.
-       */
-
-      if (length == 0)
-        {
-          /* Shrink to length == 0 */
-
-          ret = fat_dirtruncate(fs, direntry);
         }
       else
         {
-          /* Shrink to 0 < length < oldsize */
+          FAR uint8_t *direntry;
+          int ndx;
 
-          ret = fat_dirshrink(fs, direntry, length);
-        }
-
-      if (ret >= 0)
-        {
-          /* The truncation has completed without error.  Update the file
-           * size.
+          /* Flush attached caches while the chain is still intact,
+           * then read the directory entry into the fs_buffer.
            */
 
-          ff->ff_size = length;
-          ret = OK;
+          ret = fat_shared_invalidate(fs, shared);
+          if (ret < 0)
+            {
+              goto errout_with_lock;
+            }
+
+          ret = fat_fscacheread(fs, shared->s_dirsector);
+          if (ret < 0)
+            {
+              goto errout_with_lock;
+            }
+
+          /* Recover a pointer to the specific directory entry in the
+           * sector using the saved directory index.
+           */
+
+          ndx      = (shared->s_dirindex & DIRSEC_NDXMASK(fs)) * DIR_SIZE;
+          direntry = &fs->fs_buffer[ndx];
+
+          /* The open file may have grown without a directory sync yet.
+           * Truncate the canonical chain rather than a stale on-disk one.
+           */
+
+          DIR_PUTFSTCLUSTHI(direntry, shared->s_startcluster >> 16);
+          DIR_PUTFSTCLUSTLO(direntry, shared->s_startcluster & 0xffff);
+
+          /* Handle the simple case where we are shrinking the file to
+           * zero length.
+           */
+
+          if (length == 0)
+            {
+              /* Shrink to length == 0 */
+
+              ret = fat_dirtruncate(fs, direntry);
+            }
+          else
+            {
+              /* Shrink to 0 < length < oldsize */
+
+              ret = fat_dirshrink(fs, direntry, length);
+            }
+
+          if (ret >= 0)
+            {
+              /* The truncation has completed without error.  Update the
+               * shared file state and reset attached cursors, since the
+               * chain was cut down from under them.
+               */
+
+              shared->s_startcluster =
+                ((uint32_t)DIR_GETFSTCLUSTHI(direntry) << 16) |
+                  DIR_GETFSTCLUSTLO(direntry);
+              shared->s_size = length;
+              fat_shared_reset_cursors(fs, shared);
+              ret = OK;
+            }
         }
     }
   else
     {
+      off_t savepos;
+
       /* Otherwise we are extending the file.  This is essentially the same
        * as a write except that (1) we write zeros and (2) we don't update
        * the file position.
        */
 
-      ret = fat_dirextend(fs, ff, length);
+      ret = fat_shared_invalidate(fs, ff->ff_shared);
+      if (ret < 0)
+        {
+          goto errout_with_lock;
+        }
+
+      /* Position the traversal cursor at EOF. The caller's file offset
+       * can be anywhere, and a newly opened handle starts at the first
+       * cluster of the file.
+       */
+
+      ff->ff_bflags |= FFBUFF_MODIFIED;
+
+      savepos      = filep->f_pos;
+      filep->f_pos = oldsize;
+      ret          = fat_get_sectors(filep, false);
+      filep->f_pos = savepos;
+      if (ret >= 0)
+        {
+          ret = fat_dirextend(fs, ff, length);
+        }
+
+      if (ret < 0)
+        {
+          int errcode = ret;
+
+          /* All pre-existing data was flushed before extension.  Discard
+           * cached zeros before releasing their clusters.
+           */
+
+          ff->ff_bflags     &= ~(FFBUFF_DIRTY | FFBUFF_VALID);
+          ff->ff_cachesector = 0;
+
+          if (oldsize == 0)
+            {
+              ret = fat_removechain(fs, ff->ff_shared->s_startcluster);
+              if (ret >= 0)
+                {
+                  ff->ff_shared->s_startcluster = 0;
+                }
+            }
+          else
+            {
+              ret = fat_shrinkshared(fs, ff, oldsize);
+            }
+
+          if (ret >= 0)
+            {
+              ret = errcode;
+            }
+        }
+
+      fat_shared_reset_cursors(fs, ff->ff_shared);
       if (ret >= 0)
         {
           /* The truncation has completed without error.  Update the file
            * size.
            */
 
-          ff->ff_size = length;
+          ff->ff_shared->s_size = length;
           ret = OK;
         }
+    }
+
+  if (ret == OK && oldsize != length)
+    {
+      ff->ff_bflags |= FFBUFF_MODIFIED;
     }
 
 errout_with_lock:
   nxmutex_unlock(&fs->fs_lock);
   return ret;
 }
+#endif /* !CONFIG_FS_FAT_READONLY */
 
 /****************************************************************************
  * Name: fat_readdir
@@ -2253,7 +3330,11 @@ static int fat_bind(FAR struct inode *blkdriver, FAR const void *data,
    * by this block driver.
    */
 
+#ifdef CONFIG_FS_FAT_READONLY
+  ret = fat_mount(fs, false);
+#else
   ret = fat_mount(fs, true);
+#endif
   if (ret != 0)
     {
       nxmutex_destroy(&fs->fs_lock);
@@ -2330,7 +3411,9 @@ static int fat_unbind(FAR void *handle, FAR struct inode **blkdriver,
 
   if (fs->fs_blkdriver)
     {
-      FAR struct inode *inode = fs->fs_blkdriver;
+      FAR struct inode *inode;
+
+      inode = fs->fs_blkdriver;
       if (inode)
         {
           if (inode->u.i_bops && inode->u.i_bops->close)
@@ -2435,6 +3518,7 @@ errout_with_lock:
  *
  ****************************************************************************/
 
+#ifndef CONFIG_FS_FAT_READONLY
 static int fat_unlink(FAR struct inode *mountpt, FAR const char *relpath)
 {
   FAR struct fat_mountpt_s *fs;
@@ -2459,14 +3543,9 @@ static int fat_unlink(FAR struct inode *mountpt, FAR const char *relpath)
   ret = fat_checkmount(fs);
   if (ret == OK)
     {
-      /* If the file is open, the correct behavior is to remove the file
-       * name, but to keep the file cluster chain in place until the last
-       * open reference to the file is closed.
-       */
-
-      /* Remove the file
-       *
-       * TODO: Need to defer deleting cluster chain if the file is open.
+      /* If the file is open, fat_remove() removes the file name but
+       * keeps the file cluster chain in place until the last open
+       * reference to the file is closed.
        */
 
       ret = fat_remove(fs, relpath, false);
@@ -2475,6 +3554,7 @@ static int fat_unlink(FAR struct inode *mountpt, FAR const char *relpath)
   nxmutex_unlock(&fs->fs_lock);
   return ret;
 }
+#endif /* !CONFIG_FS_FAT_READONLY */
 
 /****************************************************************************
  * Name: fat_mkdir
@@ -2483,6 +3563,7 @@ static int fat_unlink(FAR struct inode *mountpt, FAR const char *relpath)
  *
  ****************************************************************************/
 
+#ifndef CONFIG_FS_FAT_READONLY
 static int fat_mkdir(FAR struct inode *mountpt, FAR const char *relpath,
                      mode_t mode)
 {
@@ -2701,6 +3782,7 @@ errout_with_lock:
   nxmutex_unlock(&fs->fs_lock);
   return ret;
 }
+#endif /* !CONFIG_FS_FAT_READONLY */
 
 /****************************************************************************
  * Name: fat_rmdir
@@ -2709,6 +3791,7 @@ errout_with_lock:
  *
  ****************************************************************************/
 
+#ifndef CONFIG_FS_FAT_READONLY
 static int fat_rmdir(FAR struct inode *mountpt, FAR const char *relpath)
 {
   FAR struct fat_mountpt_s *fs;
@@ -2735,12 +3818,9 @@ static int fat_rmdir(FAR struct inode *mountpt, FAR const char *relpath)
     {
       /* If the directory is open, the correct behavior is to remove the
        * directory name, but to keep the directory cluster chain in place
-       * until the last open reference to the directory is closed.
-       */
-
-      /* Remove the directory.
-       *
-       * TODO: Need to defer deleting cluster chain if the file is open.
+       * until the last open reference to the directory is closed.  NOTE:
+       * directories opened with opendir() are not tracked, so this
+       * currently only defers regular open files; see fat_remove().
        */
 
       ret = fat_remove(fs, relpath, true);
@@ -2749,6 +3829,7 @@ static int fat_rmdir(FAR struct inode *mountpt, FAR const char *relpath)
   nxmutex_unlock(&fs->fs_lock);
   return ret;
 }
+#endif /* !CONFIG_FS_FAT_READONLY */
 
 /****************************************************************************
  * Name: fat_rename
@@ -2757,12 +3838,18 @@ static int fat_rmdir(FAR struct inode *mountpt, FAR const char *relpath)
  *
  ****************************************************************************/
 
+#ifndef CONFIG_FS_FAT_READONLY
 static int fat_rename(FAR struct inode *mountpt, FAR const char *oldrelpath,
                       FAR const char *newrelpath)
 {
   FAR struct fat_mountpt_s *fs;
   FAR struct fat_dirinfo_s dirinfo;
   FAR struct fat_dirseq_s dirseq;
+  FAR struct fat_shared_s *shared;
+  off_t oldsector;
+  off_t newsector;
+  uint16_t oldindex;
+  uint16_t newindex;
   uint8_t *direntry;
   uint8_t dirstate[DIR_SIZE - DIR_ATTRIBUTES];
   int ret;
@@ -2818,6 +3905,13 @@ static int fat_rename(FAR struct inode *mountpt, FAR const char *oldrelpath,
    */
 
   memcpy(&dirseq, &dirinfo.fd_seq, sizeof(struct fat_dirseq_s));
+
+  /* Save the location of the old directory entry.  Open handles are
+   * keyed by this location and are moved to the new entry below.
+   */
+
+  oldsector = fs->fs_currentsector;
+  oldindex  = dirinfo.dir.fd_index;
 
   /* Save the non-name-related portion of the directory entry intact */
 
@@ -2877,6 +3971,14 @@ static int fat_rename(FAR struct inode *mountpt, FAR const char *oldrelpath,
   memcpy(&direntry[DIR_ATTRIBUTES], dirstate, DIR_SIZE - DIR_ATTRIBUTES);
   fs->fs_dirty = true;
 
+  /* The new short file name entry is still in the sector cache here.
+   * Remember its location before freeing the old entry below changes
+   * the cache.
+   */
+
+  newsector = fs->fs_currentsector;
+  newindex  = dirinfo.dir.fd_index;
+
   /* Remove the old entry, flushing the new directory entry to disk.  If
    * the old file name was a long file name, then multiple directory
    * entries may be freed.
@@ -2886,6 +3988,22 @@ static int fat_rename(FAR struct inode *mountpt, FAR const char *oldrelpath,
   if (ret < 0)
     {
       goto errout_with_lock;
+    }
+
+  /* Move open handles to the new directory entry so that later syncs
+   * update the new location (instead of corrupting the freed old slot)
+   * and a later unlink of the new name finds them.
+   */
+
+  for (shared = fs->fs_shared; shared != NULL; shared = shared->s_next)
+    {
+      if (!shared->s_pending &&
+          shared->s_dirsector == oldsector &&
+          shared->s_dirindex == oldindex)
+        {
+          shared->s_dirsector = newsector;
+          shared->s_dirindex  = newindex;
+        }
     }
 
   /* Write the old entry to disk and update FSINFO if necessary */
@@ -2903,6 +4021,7 @@ errout_with_lock:
   nxmutex_unlock(&fs->fs_lock);
   return ret;
 }
+#endif /* !CONFIG_FS_FAT_READONLY */
 
 /****************************************************************************
  * Name: fat_stat_common
@@ -2913,7 +4032,9 @@ errout_with_lock:
  ****************************************************************************/
 
 static int fat_stat_common(FAR struct fat_mountpt_s *fs,
-                           FAR uint8_t *direntry, FAR struct stat *buf)
+                           FAR uint8_t *direntry,
+                           FAR const struct fat_shared_s *shared,
+                           FAR struct stat *buf)
 {
   uint16_t fatdate;
   uint16_t date2;
@@ -2939,9 +4060,12 @@ static int fat_stat_common(FAR struct fat_mountpt_s *fs,
   fattime           = DIR_GETCRTIME(direntry);
   buf->st_ctime     = fat_fattime2systime(fattime, fatdate);
 
-  /* File/directory size, access block size */
+  /* File/directory size, access block size.  The size of an open file is
+   * in its shared state: the directory entry has it only after a sync.
+   */
 
-  buf->st_size      = DIR_GETFILESIZE(direntry);
+  buf->st_size      = shared != NULL ? shared->s_size :
+                      DIR_GETFILESIZE(direntry);
   buf->st_blksize   = fs->fs_fatsecperclus * fs->fs_hwsectorsize;
   buf->st_blocks    = (buf->st_size + buf->st_blksize - 1) / buf->st_blksize;
 
@@ -2958,7 +4082,9 @@ static int fat_stat_common(FAR struct fat_mountpt_s *fs,
  ****************************************************************************/
 
 static int fat_stat_file(FAR struct fat_mountpt_s *fs,
-                         FAR uint8_t *direntry, FAR struct stat *buf)
+                         FAR uint8_t *direntry,
+                         FAR const struct fat_shared_s *shared,
+                         FAR struct stat *buf)
 {
   uint8_t  attribute;
 
@@ -2974,11 +4100,12 @@ static int fat_stat_file(FAR struct fat_mountpt_s *fs,
       return -ENOENT;
     }
 
-  /* Set the access permissions.  The file/directory is always readable
-   * by everyone but may be writeable by no-one.
+  /* Set the access permissions.  FAT has no execute permission.  The
+   * file/directory is always readable and executable by everyone, as on
+   * other systems, but may be writeable by no-one.
    */
 
-  buf->st_mode = S_IROTH | S_IRGRP | S_IRUSR;
+  buf->st_mode = S_IROTH | S_IRGRP | S_IRUSR | S_IXOTH | S_IXGRP | S_IXUSR;
   if ((attribute & FATATTR_READONLY) == 0)
     {
       buf->st_mode |= S_IWOTH | S_IWGRP | S_IWUSR;
@@ -2995,7 +4122,7 @@ static int fat_stat_file(FAR struct fat_mountpt_s *fs,
       buf->st_mode |= S_IFREG;
     }
 
-  return fat_stat_common(fs, direntry, buf);
+  return fat_stat_common(fs, direntry, shared, buf);
 }
 
 /****************************************************************************
@@ -3014,8 +4141,7 @@ static int fat_stat_root(FAR struct fat_mountpt_s *fs, FAR struct stat *buf)
 
   /* It's directory name of the mount point */
 
-  buf->st_mode = S_IFDIR | S_IROTH | S_IRGRP | S_IRUSR | S_IWOTH |
-                 S_IWGRP | S_IWUSR;
+  buf->st_mode = S_IFDIR | S_IRWXO | S_IRWXG | S_IRWXU;
 
   return OK;
 }
@@ -3031,6 +4157,7 @@ static int fat_stat(FAR struct inode *mountpt, FAR const char *relpath,
                     FAR struct stat *buf)
 {
   FAR struct fat_mountpt_s *fs;
+  FAR struct fat_shared_s *shared;
   struct fat_dirinfo_s dirinfo;
   FAR uint8_t *direntry;
   int ret;
@@ -3080,11 +4207,16 @@ static int fat_stat(FAR struct inode *mountpt, FAR const char *relpath,
 
       direntry = &fs->fs_buffer[dirinfo.fd_seq.ds_offset];
 
+      /* The shared state of the file, if the file is open */
+
+      shared = fat_shared_find(fs, fs->fs_currentsector,
+                               dirinfo.dir.fd_index);
+
       /* Call fat_stat_file() to create the buf and to save information to
        * the stat buffer.
        */
 
-      ret = fat_stat_file(fs, direntry, buf);
+      ret = fat_stat_file(fs, direntry, shared, buf);
     }
 
 errout_with_lock:

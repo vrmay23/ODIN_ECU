@@ -79,7 +79,7 @@ volatile uint8_t g_cpu_nestcount[CONFIG_SMP_NCPUS];
  ****************************************************************************/
 
 /****************************************************************************
- * Name: enter_critical_section_wo_note
+ * Name: enter_critical_section_notrace
  *
  * Description:
  *   Take the CPU IRQ lock and disable interrupts on all CPUs.  A thread-
@@ -89,7 +89,7 @@ volatile uint8_t g_cpu_nestcount[CONFIG_SMP_NCPUS];
  ****************************************************************************/
 
 #ifdef CONFIG_SMP
-irqstate_t enter_critical_section_wo_note(void)
+irqstate_t enter_critical_section_notrace(void)
 {
   FAR struct tcb_s *rtcb;
   irqstate_t ret;
@@ -255,7 +255,7 @@ irqstate_t enter_critical_section_wo_note(void)
 
 #else
 
-irqstate_t enter_critical_section_wo_note(void)
+irqstate_t enter_critical_section_notrace(void)
 {
   irqstate_t ret;
 
@@ -268,6 +268,7 @@ irqstate_t enter_critical_section_wo_note(void)
   if (!up_interrupt_context())
     {
       FAR struct tcb_s *rtcb = this_task();
+
       DEBUGASSERT(rtcb != NULL);
 
       /* Have we just entered the critical section?  Or is this a nested
@@ -285,12 +286,24 @@ irqstate_t enter_critical_section_wo_note(void)
 #endif
 
 #if CONFIG_SCHED_CRITMONITOR_MAXTIME_CSECTION >= 0 || \
+    CONFIG_SCHED_CRITMONITOR_MAXTIME_BUSYWAIT >= 0 || \
     defined(CONFIG_SCHED_INSTRUMENTATION_CSECTION)
 irqstate_t enter_critical_section(void)
 {
   FAR struct tcb_s *rtcb;
   irqstate_t flags;
-  flags = enter_critical_section_wo_note();
+
+  /* If CONFIG_SCHED_CRITMONITOR_MAXTIME_BUSYWAIT >= 0,
+   * start counting time of busy-waiting.
+   */
+
+  nxsched_critmon_busywait(true, return_address(0));
+
+  flags = enter_critical_section_notrace();
+
+  /* Get the lock, end counting busy-waiting */
+
+  nxsched_critmon_busywait(false, return_address(0));
 
   if (!up_interrupt_context())
     {
@@ -311,7 +324,7 @@ irqstate_t enter_critical_section(void)
 #endif
 
 /****************************************************************************
- * Name: leave_critical_section_wo_note
+ * Name: leave_critical_section_notrace
  *
  * Description:
  *   Decrement the IRQ lock count and if it decrements to zero then release
@@ -320,7 +333,7 @@ irqstate_t enter_critical_section(void)
  ****************************************************************************/
 
 #ifdef CONFIG_SMP
-void leave_critical_section_wo_note(irqstate_t flags)
+void leave_critical_section_notrace(irqstate_t flags)
 {
   int cpu;
 
@@ -355,6 +368,7 @@ void leave_critical_section_wo_note(irqstate_t flags)
                       g_cpu_nestcount[cpu] == 1);
 
           FAR struct tcb_s *rtcb = current_task(cpu);
+
           DEBUGASSERT(rtcb != NULL);
           DEBUGASSERT((g_cpu_irqset & (1 << cpu)) != 0);
 
@@ -420,7 +434,7 @@ void leave_critical_section_wo_note(irqstate_t flags)
   up_irq_restore(flags);
 }
 #else
-void leave_critical_section_wo_note(irqstate_t flags)
+void leave_critical_section_notrace(irqstate_t flags)
 {
   /* Check if we were called from an interrupt handler and that the tasks
    * lists have been initialized.
@@ -429,6 +443,7 @@ void leave_critical_section_wo_note(irqstate_t flags)
   if (!up_interrupt_context())
     {
       FAR struct tcb_s *rtcb = this_task();
+
       DEBUGASSERT(rtcb != NULL);
 
       /* Have we left entered the critical section?  Or are we still
@@ -465,6 +480,6 @@ void leave_critical_section(irqstate_t flags)
         }
     }
 
-  leave_critical_section_wo_note(flags);
+  leave_critical_section_notrace(flags);
 }
 #endif

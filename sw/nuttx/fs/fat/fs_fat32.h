@@ -863,10 +863,12 @@
  */
 
 struct fat_file_s;
+struct fat_shared_s;
 struct fat_mountpt_s
 {
   FAR struct inode      *fs_blkdriver; /* The block driver inode that hosts the FAT32 fs */
   FAR struct fat_file_s *fs_head;      /* A list to all files opened on this mountpoint */
+  FAR struct fat_shared_s *fs_shared;  /* Canonical open-file objects, see below */
 
   mutex_t  fs_lock;                /* Used to assume thread-safe access */
   off_t    fs_hwsectorsize;        /* HW: Sector size reported by block driver */
@@ -893,6 +895,39 @@ struct fat_mountpt_s
                                     * sector from the device */
 };
 
+/* This structure is the canonical, FAT-local representation of an open
+ * file.  There is one instance per underlying file, shared by every
+ * open file description and dup'ed handle referring to it (similar in
+ * spirit to a Linux in-core inode or a FreeBSD denode, but scoped to
+ * the FAT mountpoint instead of the generic VFS layer).
+ *
+ * Sharing the directory-entry location, start cluster and size through
+ * this object solves three problems that per-handle copies cannot:
+ *
+ * 1. An unlinked-but-open file keeps its cluster chain alive until the
+ *    last reference disappears (POSIX unlink semantics).  The chain is
+ *    identified by the shared start cluster, so empty files (cluster 0
+ *    at unlink time, cluster allocated later by write) work as well.
+ * 2. A rename updates the directory-entry location once, so all open
+ *    handles keep following the file instead of going stale.
+ * 3. A directory-entry slot reused by a new file after unlink can never
+ *    alias the unlinked file: the shared object is marked pending and
+ *    detached from the directory namespace, so new opens always create
+ *    a new object.
+ */
+
+struct fat_shared_s
+{
+  FAR struct fat_shared_s *s_next;    /* Retained in a singly linked list */
+  uint16_t s_refs;                    /* Open handles referencing this file */
+  bool     s_pending;                 /* True after unlink, dir entry is gone */
+  uint8_t  s_attr;                    /* Directory entry attributes snapshot */
+  uint16_t s_dirindex;                /* Index into s_dirsector to dir entry */
+  off_t    s_dirsector;               /* Sector containing the directory entry */
+  off_t    s_size;                    /* Size of the file in bytes */
+  off_t    s_startcluster;            /* Start cluster of file on media */
+};
+
 /* This structure represents on open file under the mountpoint.  An instance
  * of this structure is retained as struct file specific information on each
  * opened file.
@@ -900,15 +935,14 @@ struct fat_mountpt_s
 
 struct fat_file_s
 {
+  /* Canonical open-file state, shared by all handles of the file. */
+
+  FAR struct fat_shared_s *ff_shared;
   FAR struct fat_file_s *ff_next;  /* Retained in a singly linked list */
   uint8_t  ff_bflags;              /* The file buffer/mount flags */
   uint8_t  ff_oflags;              /* Flags provided when file was opened */
   uint8_t  ff_sectorsincluster;    /* Sectors remaining in cluster */
-  uint16_t ff_dirindex;            /* Index into ff_dirsector to directory entry */
   uint32_t ff_currentcluster;      /* Current cluster being accessed */
-  off_t    ff_dirsector;           /* Sector containing the directory entry */
-  off_t    ff_size;                /* Size of the file in bytes */
-  off_t    ff_startcluster;        /* Start cluster of file on media */
   off_t    ff_currentsector;       /* Current sector being operated on */
   off_t    ff_cachesector;         /* Current sector in the file buffer */
   off_t    ff_pos;                 /* Current position in the file */
@@ -1007,109 +1041,104 @@ struct fat_dirinfo_s
  * Public Function Prototypes
  ****************************************************************************/
 
-#undef EXTERN
 #if defined(__cplusplus)
-#define EXTERN extern "C"
 extern "C"
 {
-#else
-#define EXTERN extern
 #endif
 
 /* Utitilies to handle unaligned or byte swapped accesses */
 
-EXTERN uint16_t fat_getuint16(FAR uint8_t *ptr);
-EXTERN uint32_t fat_getuint32(FAR uint8_t *ptr);
-EXTERN void   fat_putuint16(FAR uint8_t *ptr, uint16_t value16);
-EXTERN void   fat_putuint32(FAR uint8_t *ptr, uint32_t value32);
+extern uint16_t fat_getuint16(FAR uint8_t *ptr);
+extern uint32_t fat_getuint32(FAR uint8_t *ptr);
+extern void   fat_putuint16(FAR uint8_t *ptr, uint16_t value16);
+extern void   fat_putuint32(FAR uint8_t *ptr, uint32_t value32);
 
 /* Get the current time for FAT creation and write times */
 
-EXTERN uint32_t fat_systime2fattime(void);
-EXTERN time_t fat_fattime2systime(uint16_t fattime, uint16_t fatdate);
+extern uint32_t fat_systime2fattime(void);
+extern time_t fat_fattime2systime(uint16_t fattime, uint16_t fatdate);
 
 /* Handle hardware interactions for mounting */
 
-EXTERN int    fat_mount(FAR struct fat_mountpt_s *fs, bool writeable);
-EXTERN int    fat_checkmount(FAR struct fat_mountpt_s *fs);
+extern int    fat_mount(FAR struct fat_mountpt_s *fs, bool writeable);
+extern int    fat_checkmount(FAR struct fat_mountpt_s *fs);
 
 /* low-level hardware access */
 
-EXTERN int    fat_hwread(FAR struct fat_mountpt_s *fs, FAR uint8_t *buffer,
+extern int    fat_hwread(FAR struct fat_mountpt_s *fs, FAR uint8_t *buffer,
                          off_t sector, unsigned int nsectors);
-EXTERN int    fat_hwwrite(FAR struct fat_mountpt_s *fs, FAR uint8_t *buffer,
+extern int    fat_hwwrite(FAR struct fat_mountpt_s *fs, FAR uint8_t *buffer,
                           off_t sector, unsigned int nsectors);
 
 /* Cluster / cluster chain access helpers */
 
-EXTERN off_t  fat_cluster2sector(FAR struct fat_mountpt_s *fs,
+extern off_t  fat_cluster2sector(FAR struct fat_mountpt_s *fs,
                                  uint32_t cluster);
-EXTERN off_t  fat_getcluster(FAR struct fat_mountpt_s *fs,
+extern off_t  fat_getcluster(FAR struct fat_mountpt_s *fs,
                              uint32_t clusterno);
-EXTERN int    fat_putcluster(FAR struct fat_mountpt_s *fs,
+extern int    fat_putcluster(FAR struct fat_mountpt_s *fs,
                              uint32_t clusterno, off_t startsector);
-EXTERN int    fat_removechain(FAR struct fat_mountpt_s *fs,
+extern int    fat_removechain(FAR struct fat_mountpt_s *fs,
                               uint32_t cluster);
-EXTERN int32_t fat_extendchain(FAR struct fat_mountpt_s *fs,
+extern int32_t fat_extendchain(FAR struct fat_mountpt_s *fs,
                                uint32_t cluster);
 
 #define fat_createchain(fs) fat_extendchain(fs, 0)
 
 /* Help for traversing directory trees and accessing directory entries */
 
-EXTERN int    fat_nextdirentry(FAR struct fat_mountpt_s *fs,
+extern int    fat_nextdirentry(FAR struct fat_mountpt_s *fs,
                                FAR struct fs_fatdir_s *dir);
-EXTERN int    fat_finddirentry(FAR struct fat_mountpt_s *fs,
+extern int    fat_finddirentry(FAR struct fat_mountpt_s *fs,
                                FAR struct fat_dirinfo_s *dirinfo,
                                FAR const char *path);
-EXTERN int    fat_dirnamewrite(FAR struct fat_mountpt_s *fs,
+extern int    fat_dirnamewrite(FAR struct fat_mountpt_s *fs,
                                FAR struct fat_dirinfo_s *dirinfo);
-EXTERN int    fat_dirwrite(FAR struct fat_mountpt_s *fs,
+extern int    fat_dirwrite(FAR struct fat_mountpt_s *fs,
                            FAR struct fat_dirinfo_s *dirinfo,
                            uint8_t attributes, uint32_t fattime);
-EXTERN int    fat_allocatedirentry(FAR struct fat_mountpt_s *fs,
+extern int    fat_allocatedirentry(FAR struct fat_mountpt_s *fs,
                                    FAR struct fat_dirinfo_s *dirinfo);
-EXTERN int    fat_freedirentry(FAR struct fat_mountpt_s *fs,
+extern int    fat_freedirentry(FAR struct fat_mountpt_s *fs,
                                FAR struct fat_dirseq_s *seq);
-EXTERN int    fat_dirname2path(FAR struct fat_mountpt_s *fs,
+extern int    fat_dirname2path(FAR struct fat_mountpt_s *fs,
                                FAR struct fs_dirent_s *dir,
                                FAR struct dirent *entry);
 
 /* File creation and removal helpers */
 
-EXTERN int    fat_dirtruncate(FAR struct fat_mountpt_s *fs,
+extern int    fat_dirtruncate(FAR struct fat_mountpt_s *fs,
                               FAR uint8_t *direntry);
-EXTERN int    fat_dirshrink(FAR struct fat_mountpt_s *fs,
+extern int    fat_dirshrink(FAR struct fat_mountpt_s *fs,
                             FAR uint8_t *direntry, off_t length);
-EXTERN int    fat_dirextend(FAR struct fat_mountpt_s *fs,
+extern int    fat_dirextend(FAR struct fat_mountpt_s *fs,
                             FAR struct fat_file_s *ff, off_t length);
-EXTERN int    fat_dircreate(FAR struct fat_mountpt_s *fs,
+extern int    fat_dircreate(FAR struct fat_mountpt_s *fs,
                             FAR struct fat_dirinfo_s *dirinfo);
-EXTERN int    fat_remove(FAR struct fat_mountpt_s *fs,
+extern int    fat_remove(FAR struct fat_mountpt_s *fs,
                          FAR const char *relpath,
                          bool directory);
 
 /* Mountpoint and file buffer cache (for partial sector accesses) */
 
-EXTERN int    fat_fscacheflush(FAR struct fat_mountpt_s *fs);
-EXTERN int    fat_fscacheread(FAR struct fat_mountpt_s *fs, off_t sector);
-EXTERN int    fat_ffcacheflush(FAR struct fat_mountpt_s *fs,
+extern int    fat_fscacheflush(FAR struct fat_mountpt_s *fs);
+extern int    fat_fscacheread(FAR struct fat_mountpt_s *fs, off_t sector);
+extern int    fat_ffcacheflush(FAR struct fat_mountpt_s *fs,
                                FAR struct fat_file_s *ff);
-EXTERN int    fat_ffcacheread(FAR struct fat_mountpt_s *fs,
+extern int    fat_ffcacheread(FAR struct fat_mountpt_s *fs,
                               FAR struct fat_file_s *ff, off_t sector);
-EXTERN int    fat_ffcacheinvalidate(FAR struct fat_mountpt_s *fs,
+extern int    fat_ffcacheinvalidate(FAR struct fat_mountpt_s *fs,
                                     FAR struct fat_file_s *ff);
 
 /* FSINFO sector support */
 
-EXTERN int    fat_updatefsinfo(FAR struct fat_mountpt_s *fs);
-EXTERN int    fat_computefreeclusters(FAR struct fat_mountpt_s *fs);
-EXTERN int    fat_nfreeclusters(FAR struct fat_mountpt_s *fs,
+extern int    fat_updatefsinfo(FAR struct fat_mountpt_s *fs);
+extern int    fat_computefreeclusters(FAR struct fat_mountpt_s *fs);
+extern int    fat_nfreeclusters(FAR struct fat_mountpt_s *fs,
                                 FAR fsblkcnt_t *pfreeclusters);
-EXTERN int    fat_currentsector(FAR struct fat_mountpt_s *fs,
+extern int    fat_currentsector(FAR struct fat_mountpt_s *fs,
                                 FAR struct fat_file_s *ff, off_t position);
 
-#undef EXTERN
 #if defined(__cplusplus)
 }
 #endif

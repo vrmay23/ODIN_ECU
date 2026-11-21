@@ -20,6 +20,19 @@
  *
  ****************************************************************************/
 
+/* WARNING for developers:
+ *
+ * This driver uses the legacy style of writing sensor drivers for NuttX. The
+ * project has since decided to adopt a new sensor framework in order to
+ * have a consistent API and feature-set.
+ *
+ * Sensors which use the uORB framework are typically suffixed "_uorb". You
+ * can also visit the documentation about the new sensor framework to learn
+ * more.
+ */
+
+#warning "This is a deprecated legacy sensor driver."
+
 /****************************************************************************
  * TODO: Theory of Operation
  ****************************************************************************/
@@ -31,7 +44,7 @@
 #include <nuttx/config.h>
 
 #include <errno.h>
-#include <debug.h>
+#include <nuttx/debug.h>
 #include <string.h>
 #include <limits.h>
 #include <nuttx/bits.h>
@@ -558,6 +571,7 @@ static inline int __mpu_read_imu(FAR struct mpu_dev_s *dev,
 static inline uint8_t __mpu_read_pwr_mgmt_1(FAR struct mpu_dev_s *dev)
 {
   uint8_t buf = 0xff;
+
   __mpu_read_reg(dev, PWR_MGMT_1, &buf, sizeof(buf));
   return buf;
 }
@@ -615,6 +629,7 @@ static inline int __mpu_write_gyro_config(FAR struct mpu_dev_s *dev,
                                           uint8_t fs_sel)
 {
   uint8_t val = TO_BITFIELD(GYRO_CONFIG__FS_SEL, fs_sel);
+
   return __mpu_write_reg(dev, GYRO_CONFIG, &val, sizeof(val));
 }
 
@@ -639,6 +654,7 @@ static inline int __mpu_write_accel_config(FAR struct mpu_dev_s *dev,
                                            uint8_t afs_sel)
 {
   uint8_t val;
+
   if (afs_sel > 3)
     {
       snerr("ERROR: Invalid AFS_SEL value\n");
@@ -661,6 +677,7 @@ static inline int __mpu_write_config(FAR struct mpu_dev_s *dev,
 {
   uint8_t val = TO_BITFIELD(CONFIG__EXT_SYNC_SET, ext_sync_set) |
                 TO_BITFIELD(CONFIG__DLPF_CFG, dlpf_cfg);
+
   return __mpu_write_reg(dev, CONFIG, &val, sizeof(val));
 }
 
@@ -714,6 +731,7 @@ static inline int __mpu_read_fifo_count(FAR struct mpu_dev_s *dev,
 {
   int ret;
   uint8_t fifo_counter[2];
+
   ret = __mpu_read_reg(dev, FIFO_COUNTH, fifo_counter, sizeof(fifo_counter));
   if (ret < 0)
     {
@@ -1046,6 +1064,7 @@ static int mpu_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case SNIOC_READ_SAMPLE_RATE:
         {
           FAR uint32_t *ptr = (FAR uint32_t *)((uintptr_t)arg);
+
           ret = __mpu_read_sample_rate(priv);
           sninfo("SNIOC_READ_SAMPLE_RATE: Returns: %d. Read: %f\n",
                  ret, priv->sample_rate);
@@ -1056,15 +1075,16 @@ static int mpu_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       /* Read current number of bytes in FIFO buffer. Arg: uin16_t* */
 
       case SNIOC_READ_FIFO_COUNT:
-       {
+        {
           FAR uint16_t *ptr = (FAR uint16_t *)((uintptr_t)arg);
           uint16_t fifo_count = 0;
+
           ret = __mpu_read_fifo_count(priv, &fifo_count);
           *ptr = fifo_count;
           sninfo("SNIOC_READ_FIFO_COUNT: Returns: %d. Read: 0x%x\n",
                  ret, fifo_count);
           break;
-       }
+        }
 
       /* Enable or disable the use of FIFO buffer. Arg: bool* */
 
@@ -1174,7 +1194,7 @@ int mpu60x0_register(FAR const char *path, FAR struct mpu_config_s *config)
 
   /* Register the device node. */
 
-  ret = register_driver(path, &g_mpu_fops, 0666, priv);
+  ret = register_driver(path, &g_mpu_fops, 0600, priv);
   if (ret < 0)
     {
       snerr("ERROR: Failed to register mpu60x0 interface: %d\n", ret);
