@@ -1,6 +1,8 @@
 ############################################################################
 # apps/testing/nettest/Makefile
 #
+# SPDX-License-Identifier: Apache-2.0
+#
 # Licensed to the Apache Software Foundation (ASF) under one or more
 # contributor license agreements.  See the NOTICE file distributed with
 # this work for additional information regarding copyright ownership.  The
@@ -23,7 +25,6 @@ include $(APPDIR)/Make.defs
 NETTEST_UTILS_DIR := $(APPDIR)/testing/nettest/utils
 
 PRIORITY  = $(CONFIG_TESTING_NET_TEST_PRIORITY)
-STACKSIZE = $(CONFIG_TESTING_NET_TEST_STACKSIZE)
 MODULE    = $(CONFIG_TESTING_NET_TEST)
 
 ifeq ($(CONFIG_TESTING_NET_TEST),y)
@@ -35,12 +36,32 @@ MAINSRC  += tcp/test_tcp.c
 PROGNAME += cmocka_net_tcp
 CSRCS    += tcp/test_tcp_common.c utils/nettest_tcpserver.c
 
+ifeq ($(CONFIG_NET_IPv4)$(CONFIG_NET_SOCKOPTS),yy)
+CSRCS    += tcp/test_tcp_sndlimit.c
+endif
+
+ifeq ($(CONFIG_NET_IPv4), y)
+CSRCS    += tcp/test_tcp_closewait.c
+endif
+
 ifeq ($(CONFIG_NET_IPv4), y)
 CSRCS    += tcp/test_tcp_connect_ipv4.c tcp/test_tcp_bind_listen.c
+CSRCS    += tcp/test_tcp_close.c
+CSRCS    += tcp/test_tcp_bulk.c
 endif
 
 ifeq ($(CONFIG_NET_IPv6), y)
-CSRCS    += tcp/test_tcp_connect_ipv6.c
+CSRCS    += tcp/test_tcp_connect_ipv6.c tcp/test_tcp_peername.c
+endif
+
+ifeq ($(CONFIG_NET_IPv4), y)
+CSRCS    += tcp/test_tcp_reset.c tcp/test_tcp_iov.c
+CSRCS    += tcp/test_tcp_halfclose.c tcp/test_tcp_backlog.c
+CSRCS    += tcp/test_tcp_procfs.c tcp/test_tcp_epoll.c
+endif
+
+ifeq ($(CONFIG_NET_IPv4)$(CONFIG_NET_SOCKOPTS)$(CONFIG_NET_TCP_WRITE_BUFFERS),yyy)
+CSRCS    += tcp/test_tcp_sndtimeo.c
 endif
 
 endif
@@ -50,6 +71,7 @@ MAINSRC  += udp/test_udp.c
 PROGNAME += cmocka_net_udp
 CSRCS    += udp/test_udp_common.c udp/test_udp_v6only.c
 CSRCS    += udp/test_udp_family.c udp/test_udp_bind.c
+CSRCS    += udp/test_udp_epoll.c
 endif
 
 ifeq ($(CONFIG_TESTING_NET_LOCAL),y)
@@ -73,8 +95,7 @@ endif
 ifeq ($(CONFIG_TESTING_NET_OTHERS),y)
 MAINSRC  += others/test_others.c
 PROGNAME += cmocka_net_others
-CSRCS    += others/test_others_common.c others/test_others_bufpool.c \
-            others/test_others_chksum.c
+CSRCS    += others/test_others_common.c others/test_others_chksum.c
 CFLAGS   += -I$(TOPDIR)/net
 endif
 
@@ -125,6 +146,19 @@ MAINSRC  += pkt/test_pkt.c
 PROGNAME += cmocka_net_pkt
 CSRCS    += pkt/test_pkt_lo.c
 endif
+
+ifeq ($(CONFIG_TESTING_NET_TUN),y)
+MAINSRC  += tun/test_tun.c
+PROGNAME += cmocka_net_tun
+CSRCS    += tun/test_tun_tcp.c
+endif
+
+# One stack size per program: cmocka_net_local_dgram has its own
+
+STACKSIZE = $(foreach p,$(PROGNAME), \
+              $(if $(filter cmocka_net_local_dgram,$(p)), \
+                $(CONFIG_TESTING_NET_LOCAL_DGRAM_STACKSIZE), \
+                $(CONFIG_TESTING_NET_TEST_STACKSIZE)))
 
 endif
 include $(APPDIR)/Application.mk

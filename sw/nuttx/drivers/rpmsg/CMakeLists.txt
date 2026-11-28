@@ -25,6 +25,10 @@ if(CONFIG_RPMSG)
 
   list(APPEND SRCS rpmsg.c)
 
+  if(CONFIG_RPMSG_CHAR)
+    list(APPEND SRCS rpmsg_char.c)
+  endif()
+
   if(CONFIG_RPMSG_TRACE)
     list(APPEND SRCS rpmsg_trace.c)
   endif()
@@ -35,6 +39,10 @@ if(CONFIG_RPMSG)
 
   if(CONFIG_RPMSG_PING)
     list(APPEND SRCS rpmsg_ping.c)
+  endif()
+
+  if(CONFIG_RPMSG_HEAP)
+    list(APPEND SRCS rpmsg_heap.c)
   endif()
 
   if(CONFIG_RPMSG_PORT)

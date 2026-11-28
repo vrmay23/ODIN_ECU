@@ -343,13 +343,20 @@ void tcp_update_keeptimer(FAR struct tcp_conn_s *conn, int timeout)
  *   None
  *
  * Assumptions:
- *   conn is not NULL.
+ *   conn is not NULL and is not in the active connection list.
  *
  ****************************************************************************/
 
 void tcp_stop_timer(FAR struct tcp_conn_s *conn)
 {
-  work_cancel_sync(LPWORK, &conn->work);
+  /* Do not wait for a tcp_timer_expiry() that runs already.  It takes the
+   * connection list lock and then the device lock, and the callers of
+   * tcp_free() can hold either of them.  It uses the connection only when
+   * it finds it in the active list, under the list lock, and tcp_free()
+   * removes the connection from that list before it stops the timer.
+   */
+
+  work_cancel(LPWORK, &conn->work);
 }
 
 /****************************************************************************
@@ -529,11 +536,29 @@ void tcp_timer(FAR struct net_driver_s *dev, FAR struct tcp_conn_s *conn)
 
               conn->timer = 0;
 
+              /* The first SYN of tcp_connect() is not a retransmission:
+               * send it with the initial RTO and do not count it.
+               */
+
+              if ((conn->flags & TCP_SYNFIRST) != 0)
+                {
+                  conn->flags &= ~TCP_SYNFIRST;
+                  if (conn->tcpstateflags == TCP_SYN_SENT)
+                    {
+                      tcp_setsequence(conn->sndseq, conn->rexmit_seq);
+                      tcp_synack(dev, conn, TCP_SYN);
+                      goto done;
+                    }
+                }
+
               /* Check for a timeout on connection in the TCP_SYN_RCVD state.
                * On such timeouts, we would normally resend the SYNACK until
                * the ACK is received, completing the 3-way handshake.  But if
                * the retry count elapsed, then we must assume that no ACK is
                * forthcoming and terminate the attempted connection.
+               *
+               * Send no reset: the peer never answered, and the source
+               * address of the SYN can be spoofed.
                */
 
               if (conn->tcpstateflags == TCP_SYN_RCVD &&
@@ -541,10 +566,6 @@ void tcp_timer(FAR struct net_driver_s *dev, FAR struct tcp_conn_s *conn)
                 {
                   conn->tcpstateflags = TCP_CLOSED;
                   ninfo("TCP state: TCP_SYN_RCVD->TCP_CLOSED\n");
-
-                  /* We also send a reset packet to the remote host. */
-
-                  tcp_send(dev, conn, TCP_RST | TCP_ACK, hdrlen);
 
                   /* Finally, we must free this TCP connection structure */
 
@@ -559,14 +580,10 @@ void tcp_timer(FAR struct net_driver_s *dev, FAR struct tcp_conn_s *conn)
                * close the connection.
                */
 
-              else if (
-#ifdef CONFIG_NET_TCP_WRITE_BUFFERS
-                  conn->expired > 0 ||
-#endif
-                  (conn->tcpstateflags != TCP_SYN_SENT &&
-                   conn->nrtx >= TCP_MAXRTX) ||
-                  (conn->tcpstateflags == TCP_SYN_SENT &&
-                   conn->nrtx >= TCP_MAXSYNRTX))
+              else if ((conn->tcpstateflags != TCP_SYN_SENT &&
+                        conn->nrtx >= TCP_MAXRTX) ||
+                       (conn->tcpstateflags == TCP_SYN_SENT &&
+                        conn->nrtx >= TCP_MAXSYNRTX))
                 {
                   conn->tcpstateflags = TCP_CLOSED;
                   ninfo("TCP state: TCP_CLOSED\n");
@@ -584,13 +601,15 @@ void tcp_timer(FAR struct net_driver_s *dev, FAR struct tcp_conn_s *conn)
                   goto done;
                 }
 
-              /* Exponential backoff. */
+              /* Exponential backoff: this timeout doubles the wait for
+               * the next one (RFC 6298, section 5.5).
+               */
 
+              conn->nrtx++;
 #ifndef CONFIG_NET_TCP_FIXED_RTO
-              conn->rto = TCP_RTO << (conn->nrtx > 4 ? 4: conn->nrtx);
+              conn->rto = TCP_RTO << (conn->nrtx > 4 ? 4 : conn->nrtx);
 #endif
               tcp_update_retrantimer(conn, conn->rto);
-              conn->nrtx++;
 
               /* Ok, so we need to retransmit. We do this differently
                * depending on which state we are in. In ESTABLISHED, we

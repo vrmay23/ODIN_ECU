@@ -35,6 +35,7 @@
 #include <nuttx/lib/lib.h>
 #include <nuttx/nuttx.h>
 #include <nuttx/sched.h>
+#include <nuttx/syslog/syslog.h>
 
 #include "sched/sched.h"
 #include "coredump.h"
@@ -75,8 +76,9 @@
 struct elf_dumpinfo_s
 {
   FAR const struct memory_region_s *regions;
-  FAR struct lib_outstream_s *stream;
-  pid_t                       pid;
+  FAR struct lib_outstream_s       *stream;
+  pid_t                             pid;
+  FAR struct tcb_s                 *tcb;
 };
 
 /****************************************************************************
@@ -142,6 +144,7 @@ static int elf_flush(FAR struct elf_dumpinfo_s *cinfo)
  *
  ****************************************************************************/
 
+noinline_function
 static int elf_emit(FAR struct elf_dumpinfo_s *cinfo,
                     FAR const void *buf, size_t len)
 {
@@ -172,6 +175,7 @@ static int elf_emit(FAR struct elf_dumpinfo_s *cinfo,
  *
  ****************************************************************************/
 
+noinline_function
 static int elf_emit_align(FAR struct elf_dumpinfo_s *cinfo)
 {
   off_t align = ALIGN_UP(cinfo->stream->nput,
@@ -287,6 +291,7 @@ static int elf_get_info_note_size(void)
  *
  ****************************************************************************/
 
+noinline_function
 static void elf_emit_tcb_note(FAR struct elf_dumpinfo_s *cinfo,
                               FAR struct tcb_s *tcb)
 {
@@ -403,7 +408,7 @@ static void elf_emit_note(FAR struct elf_dumpinfo_s *cinfo)
     }
   else
     {
-      elf_emit_tcb_note(cinfo, nxsched_get_tcb(cinfo->pid));
+      elf_emit_tcb_note(cinfo, cinfo->tcb);
     }
 }
 
@@ -415,6 +420,7 @@ static void elf_emit_note(FAR struct elf_dumpinfo_s *cinfo)
  *
  ****************************************************************************/
 
+noinline_function
 static void elf_emit_tcb_stack(FAR struct elf_dumpinfo_s *cinfo,
                                FAR struct tcb_s *tcb)
 {
@@ -499,7 +505,7 @@ static void elf_emit_stack(FAR struct elf_dumpinfo_s *cinfo)
     }
   else
     {
-      elf_emit_tcb_stack(cinfo, nxsched_get_tcb(cinfo->pid));
+      elf_emit_tcb_stack(cinfo, cinfo->tcb);
     }
 }
 
@@ -542,6 +548,13 @@ static void elf_emit_memory(FAR struct elf_dumpinfo_s *cinfo, int memsegs)
         }
       else
         {
+          /* Skip the Non-Write segment because it's unnecessary. */
+
+          if ((cinfo->regions[i].flags & PF_W) == 0)
+            {
+              continue;
+            }
+
           elf_emit(cinfo, (FAR void *)cinfo->regions[i].start,
                    cinfo->regions[i].end - cinfo->regions[i].start);
         }
@@ -593,6 +606,7 @@ static void elf_emit_info_note(FAR struct elf_dumpinfo_s *cinfo)
  *
  ****************************************************************************/
 
+noinline_function
 static void elf_emit_tcb_phdr(FAR struct elf_dumpinfo_s *cinfo,
                               FAR struct tcb_s *tcb,
                               FAR Elf_Phdr *phdr, off_t *offset)
@@ -689,8 +703,7 @@ static void elf_emit_phdr(FAR struct elf_dumpinfo_s *cinfo,
     }
   else
     {
-      elf_emit_tcb_phdr(cinfo, nxsched_get_tcb(cinfo->pid),
-                        &phdr, &offset);
+      elf_emit_tcb_phdr(cinfo, cinfo->tcb, &phdr, &offset);
     }
 
   /* Write program headers for segments dump */
@@ -763,7 +776,7 @@ static void coredump_dump_syslog(pid_t pid)
   FAR const char *streamname;
   int logmask;
 
-  logmask = setlogmask(LOG_UPTO(LOG_ALERT));
+  logmask = nx_setlogmask(LOG_UPTO(LOG_ALERT));
 
   _alert("Start coredump:\n");
 
@@ -800,7 +813,7 @@ static void coredump_dump_syslog(pid_t pid)
   _alert("Coredump finish. %s formatted\n", streamname);
 #  endif
 
-  setlogmask(logmask);
+  nx_setlogmask(logmask);
 }
 #endif
 
@@ -849,6 +862,7 @@ static void coredump_dump_dev(pid_t pid)
  *
  ****************************************************************************/
 
+noinline_function
 static int coredump_initialize_memory_region(void)
 {
 #ifdef CONFIG_BOARD_MEMORY_RANGE
@@ -960,6 +974,46 @@ int coredump_add_memory_region(FAR const void *ptr, size_t size,
 }
 
 /****************************************************************************
+ * Name: coredump_remove_memory_region
+ *
+ * Description:
+ *   Remove a previously registered memory region from the coredump list.
+ *
+ ****************************************************************************/
+
+int coredump_remove_memory_region(FAR const void *ptr, size_t size)
+{
+  FAR struct memory_region_s *region;
+  size_t i;
+
+  if (g_regions == NULL)
+    {
+      return -ENOENT;
+    }
+
+  region = (FAR struct memory_region_s *)g_regions;
+
+  for (i = 0; region[i].start < region[i].end; i++)
+    {
+      if (region[i].start == (uintptr_t)ptr &&
+          region[i].end == (uintptr_t)ptr + size)
+        {
+          /* Copy each subsequent entry forward, including terminator */
+
+          do
+            {
+              region[i] = region[i + 1];
+            }
+          while (region[i++].start != 0);
+
+          return 0;
+        }
+    }
+
+  return -ENOENT;
+}
+
+/****************************************************************************
  * Name: coredump_initialize
  *
  * Description:
@@ -1043,12 +1097,14 @@ int coredump(FAR const struct memory_region_s *regions,
   cinfo.regions = regions;
   cinfo.stream  = stream;
   cinfo.pid     = pid;
+  cinfo.tcb     = NULL;
 
   flags = enter_critical_section();
 
   if (cinfo.pid != INVALID_PROCESS_ID)
     {
-      if (nxsched_get_tcb(cinfo.pid) == NULL)
+      cinfo.tcb = nxsched_get_tcb(cinfo.pid);
+      if (cinfo.tcb == NULL)
         {
           leave_critical_section(flags);
           return -EINVAL;

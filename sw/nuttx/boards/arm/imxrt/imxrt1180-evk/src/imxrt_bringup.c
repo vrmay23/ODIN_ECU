@@ -41,6 +41,9 @@
 #include "imxrt_gpio.h"
 #include "imxrt_usdhc.h"
 #include "imxrt1180-evk.h"
+#ifdef CONFIG_IMXRT_ADC
+#  include "imxrt_adc.h"
+#endif
 #include <arch/board/board.h>  /* Must always be included last */
 
 /****************************************************************************
@@ -93,6 +96,14 @@ int imxrt_bringup(void)
 {
   int ret = OK;
 
+#ifdef CONFIG_IMXRT_ADC
+  ret = imxrt_adc_initialize();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: imxrt_adc_initialize() failed: %d\n", ret);
+    }
+#endif
+
 #if defined(CONFIG_USBDEV_DMAMEMORY) || defined(CONFIG_FAT_DMAMEMORY)
   ret = imxrt_dma_alloc_init();
   if (ret < 0)
@@ -123,6 +134,14 @@ int imxrt_bringup(void)
   if (ret < 0)
     {
       syslog(LOG_ERR, "ERROR: imxrt_sdmmc_initialize() failed: %d\n", ret);
+    }
+#endif
+
+#ifdef CONFIG_IMXRT_NETC
+  ret = imxrt_netc_boardinitialize();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "ERROR: NETC initialization failed: %d\n", ret);
     }
 #endif
 

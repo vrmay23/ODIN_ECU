@@ -20,11 +20,15 @@
 #
 ############################################################################
 
-ifeq ($(CONFIG_LIB_GDBSTUB),y)
+ifeq ($(CONFIG_LIBC_GDBSTUB),y)
 
 # Add the internal C files to the build
 
 CSRCS += lib_gdbstub.c
+
+ifneq ($(CONFIG_MM_KASAN),)
+gdbstub/lib_gdbstub.c_CFLAGS += -fno-sanitize=kernel-address
+endif
 
 # Add the userfs directory to the build
 

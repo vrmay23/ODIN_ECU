@@ -45,6 +45,7 @@
 #include <nuttx/ascii.h>
 #include <nuttx/arch.h>
 #include <nuttx/clock.h>
+#include <nuttx/init.h>
 #include <nuttx/sched.h>
 #include <nuttx/signal.h>
 #include <nuttx/fs/fs.h>
@@ -133,9 +134,11 @@ static inline ssize_t uart_irqwritev(FAR uart_dev_t *dev,
 static int     uart_tcdrain(FAR uart_dev_t *dev,
                             bool cancelable, clock_t timeout);
 
+#ifdef CONFIG_SERIAL_BREAK
 static int     uart_tcsendbreak(FAR uart_dev_t *dev,
                                 FAR struct file *filep,
                                 unsigned int ms);
+#endif
 
 /* Character driver methods */
 
@@ -809,6 +812,7 @@ static int uart_tcdrain(FAR uart_dev_t *dev,
   return ret;
 }
 
+#ifdef CONFIG_SERIAL_BREAK
 /****************************************************************************
  * Name: uart_tcsendbreak
  *
@@ -874,6 +878,7 @@ static int uart_tcsendbreak(FAR uart_dev_t *dev, FAR struct file *filep,
 
   return ret;
 }
+#endif
 
 /****************************************************************************
  * Name: uart_open
@@ -1499,13 +1504,13 @@ static ssize_t uart_readv(FAR struct file *filep, FAR struct uio *uio)
                     {
 #ifdef CONFIG_SERIAL_TERMIOS
                       dev->minrecv = MIN(buflen - recvd,
-                                         dev->minread - recvd);
-                      if (dev->timeout)
+                                         dev->termios.vmin - recvd);
+                      if (dev->termios.vtime)
                         {
                           uart_spinunlock(dev, false, flags);
                           nxmutex_unlock(&dev->recv.lock);
                           ret = nxsem_tickwait(&dev->recvsem,
-                                               DSEC2TICK(dev->timeout));
+                                  DSEC2TICK(dev->termios.vtime));
                         }
                       else
 #endif
@@ -1519,7 +1524,7 @@ static ssize_t uart_readv(FAR struct file *filep, FAR struct uio *uio)
                       flags = uart_spinlock(dev, false);
 
 #ifdef CONFIG_SERIAL_TERMIOS
-                      dev->minrecv = dev->minread;
+                      dev->minrecv = dev->termios.vmin;
 #endif
                     }
                 }
@@ -1698,6 +1703,28 @@ static ssize_t uart_writev(FAR struct file *filep, FAR struct uio *uio)
 #endif
 
       flags = uart_spinlock(dev, false);
+
+      /* In panic state, drain xmit buffer first to preserve log order.
+       * Earlier buffered output must appear before new direct-write data.
+       * Skip in normal interrupt context to avoid excessive latency.
+       */
+
+      if (OSINIT_IS_PANIC())
+        {
+          while (dev->xmit.tail != dev->xmit.head)
+            {
+              while (!uart_txready(dev))
+                {
+                }
+
+              uart_send(dev, dev->xmit.buffer[dev->xmit.tail]);
+              if (++(dev->xmit.tail) >= dev->xmit.size)
+                {
+                  dev->xmit.tail = 0;
+                }
+            }
+        }
+
       ret = uart_irqwritev(dev, uio, oktoblock);
       uart_spinunlock(dev, false, flags);
 
@@ -2048,6 +2075,7 @@ static int uart_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
             }
             break;
 
+#ifdef CONFIG_SERIAL_BREAK
           case TCSBRK:
             {
               /* Non-standard Break specifies duration in milliseconds */
@@ -2063,7 +2091,9 @@ static int uart_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
               ret = uart_tcsendbreak(dev, filep, arg * 100);
             }
             break;
+#endif
 
+#ifdef CONFIG_SERIAL_WINSIZE
           case TIOCGWINSZ:
             {
               FAR struct winsize *ws = (FAR struct winsize *)(uintptr_t)arg;
@@ -2097,12 +2127,13 @@ static int uart_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
 #if defined(CONFIG_TTY_SIGINT) || defined(CONFIG_TTY_SIGTSTP)
                   if (dev->pid > 0)
                     {
-                      nxsig_kill(dev->pid, SIGWINCH);
+                      nxsig_kill_foreground(dev->pid, SIGWINCH);
                     }
 #endif
                 }
             }
             break;
+#endif
 
 #if defined(CONFIG_TTY_SIGINT) || defined(CONFIG_TTY_SIGTSTP)
           /* Make the controlling terminal of the calling process */
@@ -2205,10 +2236,6 @@ static int uart_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
                */
 
               termiosp->c_cc[VERASE] = ASCII_DEL;
-#ifdef CONFIG_SERIAL_TERMIOS
-              termiosp->c_cc[VTIME] = dev->timeout;
-              termiosp->c_cc[VMIN] = dev->minread;
-#endif
 
               ret = 0;
             }
@@ -2226,9 +2253,7 @@ static int uart_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
 
               uart_termios_setattr(&dev->termios, termiosp);
 #ifdef CONFIG_SERIAL_TERMIOS
-              dev->timeout = termiosp->c_cc[VTIME];
-              dev->minread = termiosp->c_cc[VMIN];
-              dev->minrecv = dev->minread;
+              dev->minrecv = dev->termios.vmin;
 #endif
               ret = 0;
             }
@@ -2547,8 +2572,6 @@ int uart_register(FAR const char *path, FAR uart_dev_t *dev)
   dev->pid = INVALID_PROCESS_ID;
 #endif
 
-  uart_termios_initcc(&dev->termios);
-
 #ifdef CONFIG_TTY_FORCE_PANIC
   dev->panic_count = 0;
 #endif
@@ -2557,21 +2580,20 @@ int uart_register(FAR const char *path, FAR uart_dev_t *dev)
 
   if (dev->isconsole)
     {
-      /* Enable signals and echo by default */
+      /* Convert CR to LF, enable \n -> \r\n translation, and enable
+       * signals, echo and canonical input by default for the console.
+       */
 
-      dev->termios.lflag |= ISIG | ECHO | ICANON;
-
-      /* Enable \n -> \r\n translation for the console */
-
-      dev->termios.oflag = OPOST | ONLCR;
-
-      /* Convert CR to LF by default for console */
-
-      dev->termios.iflag |= ICRNL;
+      uart_termios_init(&dev->termios, ICRNL, OPOST | ONLCR,
+                        ISIG | ECHO | ICANON);
 
       /* Clear escape counter */
 
       dev->escape = 0;
+    }
+  else
+    {
+      uart_termios_init(&dev->termios, 0, 0, 0);
     }
 
   /* Initialize mutex & semaphores */
@@ -2582,11 +2604,6 @@ int uart_register(FAR const char *path, FAR uart_dev_t *dev)
   nxsem_init(&dev->xmitsem, 0, 0);
   nxsem_init(&dev->recvsem, 0, 0);
   rspin_lock_init(&dev->lock);
-
-#ifdef CONFIG_SERIAL_TERMIOS
-  dev->timeout = 0;
-  dev->minread = 1;
-#endif
 
   /* Register the serial driver */
 

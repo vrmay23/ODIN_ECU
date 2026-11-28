@@ -76,6 +76,7 @@
 
 #include "fs_heap.h"
 
+#include "inode/inode.h"
 #include "nfs.h"
 #include "rpc.h"
 #include "nfs_proto.h"
@@ -145,6 +146,7 @@ static ssize_t nfs_read(FAR struct file *filep, FAR char *buffer,
 static ssize_t nfs_write(FAR struct file *filep, FAR const char *buffer,
                    size_t buflen);
 static off_t   nfs_seek(FAR struct file *filep, off_t offset, int whence);
+static int     nfs_ioctl(FAR struct file *filep, int cmd, unsigned long arg);
 static int     nfs_sync(FAR struct file *filep);
 static int     nfs_dup(FAR const struct file *oldp, FAR struct file *newp);
 static int     nfs_fsinfo(FAR struct nfsmount *nmp);
@@ -210,7 +212,7 @@ const struct mountpt_operations g_nfs_operations =
   nfs_read,                     /* read */
   nfs_write,                    /* write */
   nfs_seek,                     /* seek */
-  NULL,                         /* ioctl */
+  nfs_ioctl,                    /* ioctl */
   NULL,                         /* mmap */
   nfs_truncate,                 /* truncate */
   NULL,                         /* poll */
@@ -269,12 +271,19 @@ static int nfs_filecreate(FAR struct nfsmount *nmp, FAR struct nfsnode *np,
 {
   struct file_handle  fhandle;
   struct nfs_fattr    fattr;
-  char                filename[NAME_MAX + 1];
+  FAR char           *filename;
   FAR uint32_t       *ptr;
   uint32_t            tmp;
   int                 namelen;
   int                 reqlen;
   int                 ret;
+
+  filename = lib_get_tempbuffer(NAME_MAX + 1);
+  if (filename == NULL)
+    {
+      ferr("ERROR: Failed to allocate buffer for filename\n");
+      return -ENOMEM;
+    }
 
   /* Find the NFS node of the directory containing the file to be created */
 
@@ -282,7 +291,7 @@ static int nfs_filecreate(FAR struct nfsmount *nmp, FAR struct nfsnode *np,
   if (ret != OK)
     {
       ferr("ERROR: nfs_finddir returned: %d\n", ret);
-      return ret;
+      goto errout_with_filename;
     }
 
   /* Create the CREATE RPC call arguments */
@@ -376,7 +385,8 @@ static int nfs_filecreate(FAR struct nfsmount *nmp, FAR struct nfsnode *np,
       if (!tmp)
         {
           ferr("ERROR: no file handle follows\n");
-          return -EINVAL;
+          ret = -EINVAL;
+          goto errout_with_filename;
         }
 
       tmp = *ptr++;
@@ -404,6 +414,8 @@ static int nfs_filecreate(FAR struct nfsmount *nmp, FAR struct nfsnode *np,
       /* Any following dir_wcc data is ignored for now */
     }
 
+errout_with_filename:
+  lib_put_tempbuffer(filename);
   return ret;
 }
 
@@ -676,6 +688,7 @@ static int nfs_open(FAR struct file *filep, FAR const char *relpath,
 {
   FAR struct nfsmount *nmp;
   FAR struct nfsnode *np;
+  size_t len;
   int ret;
 
   /* Get the mountpoint inode reference from the file structure and the
@@ -687,7 +700,8 @@ static int nfs_open(FAR struct file *filep, FAR const char *relpath,
 
   /* Pre-allocate the file private data to describe the opened file. */
 
-  np = fs_heap_zalloc(sizeof(struct nfsnode));
+  len = strlen(relpath);
+  np = fs_heap_zalloc(sizeof(struct nfsnode) + len);
   if (!np)
     {
       ferr("ERROR: Failed to allocate private data\n");
@@ -752,6 +766,8 @@ static int nfs_open(FAR struct file *filep, FAR const char *relpath,
   /* Attach the private data to the struct file instance */
 
   filep->f_priv = np;
+
+  memcpy(np->n_relpath, relpath, len + 1);
 
   /* In write/append mode, we need to set the file pointer to the end of
    * the file.
@@ -1319,6 +1335,36 @@ static off_t nfs_seek(FAR struct file *filep, off_t offset, int whence)
 static int nfs_sync(FAR struct file *filep)
 {
   return 0;
+}
+
+/****************************************************************************
+ * Name: nfs_ioctl
+ *
+ * Description:
+ *   Handle I/O control commands for NFS files.
+ *
+ ****************************************************************************/
+
+static int nfs_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
+{
+  FAR struct nfsnode *np;
+  int ret = -ENOTTY;
+
+  DEBUGASSERT(filep->f_priv != NULL && filep->f_inode != NULL);
+  np = filep->f_priv;
+
+  if (cmd == FIOC_FILEPATH)
+    {
+      FAR char *path = (FAR char *)(uintptr_t)arg;
+
+      ret = inode_getpath(filep->f_inode, path, PATH_MAX);
+      if (ret >= 0)
+        {
+          strlcat(path, np->n_relpath, PATH_MAX);
+        }
+    }
+
+  return ret;
 }
 
 /****************************************************************************
@@ -2154,6 +2200,7 @@ static int nfs_bind(FAR struct inode *blkdriver, FAR const void *data,
   if (!rpc)
     {
       ferr("ERROR: Failed to allocate rpc structure\n");
+      ret = -ENOMEM;
       goto bad;
     }
 
@@ -2472,7 +2519,7 @@ static int nfs_remove(FAR struct inode *mountpt, FAR const char *relpath)
   FAR struct nfsmount *nmp;
   struct file_handle   fhandle;
   struct nfs_fattr     fattr;
-  char                 filename[NAME_MAX + 1];
+  FAR char            *filename;
   FAR uint32_t        *ptr;
   int                  namelen;
   int                  reqlen;
@@ -2486,10 +2533,17 @@ static int nfs_remove(FAR struct inode *mountpt, FAR const char *relpath)
 
   nmp = mountpt->i_private;
 
+  filename = lib_get_tempbuffer(NAME_MAX + 1);
+  if (filename == NULL)
+    {
+      ferr("ERROR: Failed to allocate buffer for filename\n");
+      return -ENOMEM;
+    }
+
   ret = nxmutex_lock(&nmp->nm_lock);
   if (ret < 0)
     {
-      return ret;
+      goto errout_with_filename;
     }
 
   /* Find the NFS node of the directory containing the file to be deleted */
@@ -2534,6 +2588,9 @@ static int nfs_remove(FAR struct inode *mountpt, FAR const char *relpath)
 
 errout_with_lock:
   nxmutex_unlock(&nmp->nm_lock);
+
+errout_with_filename:
+  lib_put_tempbuffer(filename);
   return ret;
 }
 
@@ -2554,7 +2611,7 @@ static int nfs_mkdir(FAR struct inode *mountpt, FAR const char *relpath,
   FAR struct nfsmount *nmp;
   struct file_handle   fhandle;
   struct nfs_fattr     fattr;
-  char                 dirname[NAME_MAX + 1];
+  FAR char            *dirname;
   FAR uint32_t        *ptr;
   uint32_t             tmp;
   int                  namelen;
@@ -2569,10 +2626,17 @@ static int nfs_mkdir(FAR struct inode *mountpt, FAR const char *relpath,
 
   nmp = mountpt->i_private;
 
+  dirname = lib_get_tempbuffer(NAME_MAX + 1);
+  if (dirname == NULL)
+    {
+      ferr("ERROR: Failed to allocate buffer for dirname\n");
+      return -ENOMEM;
+    }
+
   ret = nxmutex_lock(&nmp->nm_lock);
   if (ret < 0)
     {
-      return ret;
+      goto errout_with_dirname;
     }
 
   /* Find the NFS node of the directory containing the directory to be
@@ -2661,6 +2725,9 @@ static int nfs_mkdir(FAR struct inode *mountpt, FAR const char *relpath,
 
 errout_with_lock:
   nxmutex_unlock(&nmp->nm_lock);
+
+errout_with_dirname:
+  lib_put_tempbuffer(dirname);
   return ret;
 }
 
@@ -2680,7 +2747,7 @@ static int nfs_rmdir(FAR struct inode *mountpt, FAR const char *relpath)
   FAR struct nfsmount *nmp;
   struct file_handle   fhandle;
   struct nfs_fattr     fattr;
-  char                 dirname[NAME_MAX + 1];
+  FAR char            *dirname;
   FAR uint32_t        *ptr;
   int                  namelen;
   int                  reqlen;
@@ -2694,10 +2761,17 @@ static int nfs_rmdir(FAR struct inode *mountpt, FAR const char *relpath)
 
   nmp = mountpt->i_private;
 
+  dirname = lib_get_tempbuffer(NAME_MAX + 1);
+  if (dirname == NULL)
+    {
+      ferr("ERROR: Failed to allocate buffer for dirname\n");
+      return -ENOMEM;
+    }
+
   ret = nxmutex_lock(&nmp->nm_lock);
   if (ret < 0)
     {
-      return ret;
+      goto errout_with_dirname;
     }
 
   /* Find the NFS node of the directory containing the directory to be
@@ -2744,6 +2818,9 @@ static int nfs_rmdir(FAR struct inode *mountpt, FAR const char *relpath)
 
 errout_with_lock:
   nxmutex_unlock(&nmp->nm_lock);
+
+errout_with_dirname:
+  lib_put_tempbuffer(dirname);
   return ret;
 }
 
@@ -2764,8 +2841,8 @@ static int nfs_rename(FAR struct inode *mountpt, FAR const char *oldrelpath,
   FAR struct nfsmount *nmp;
   struct file_handle   from_handle;
   struct file_handle   to_handle;
-  char                 from_name[NAME_MAX + 1];
-  char                 to_name[NAME_MAX + 1];
+  FAR char            *from_name;
+  FAR char            *to_name;
   struct nfs_fattr     fattr;
   FAR uint32_t        *ptr;
   int                  namelen;
@@ -2780,10 +2857,25 @@ static int nfs_rename(FAR struct inode *mountpt, FAR const char *oldrelpath,
 
   nmp = mountpt->i_private;
 
+  from_name = lib_get_tempbuffer(NAME_MAX + 1);
+  if (from_name == NULL)
+    {
+      ferr("ERROR: Failed to allocate buffer for from_name\n");
+      return -ENOMEM;
+    }
+
+  to_name = lib_get_tempbuffer(NAME_MAX + 1);
+  if (to_name == NULL)
+    {
+      ferr("ERROR: Failed to allocate buffer for to_name\n");
+      ret = -ENOMEM;
+      goto errout_with_from_name;
+    }
+
   ret = nxmutex_lock(&nmp->nm_lock);
   if (ret < 0)
     {
-      return ret;
+      goto errout_with_to_name;
     }
 
   /* Find the NFS node of the directory containing the 'from' object */
@@ -2857,6 +2949,12 @@ static int nfs_rename(FAR struct inode *mountpt, FAR const char *oldrelpath,
 
 errout_with_lock:
   nxmutex_unlock(&nmp->nm_lock);
+
+errout_with_to_name:
+  lib_put_tempbuffer(to_name);
+
+errout_with_from_name:
+  lib_put_tempbuffer(from_name);
   return ret;
 }
 

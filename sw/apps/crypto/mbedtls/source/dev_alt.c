@@ -91,10 +91,29 @@ int cryptodev_crypt(FAR cryptodev_context_t *ctx)
   return ret < 0 ? -errno : ret;
 }
 
+#ifdef CONFIG_MBEDTLS_PSA_CRYPTODEV_ALT
+int cryptodev_cryptk(FAR cryptodev_context_t *ctx)
+{
+  int ret;
+
+  ret = ioctl(ctx->fd, CIOCKEY, &ctx->cryptk);
+  return ret < 0 ? -errno : (int)ctx->cryptk.crk_status;
+}
+#endif /* CONFIG_MBEDTLS_PSA_CRYPTODEV_ALT */
+
 int cryptodev_clone(FAR cryptodev_context_t *dst,
                     FAR const cryptodev_context_t *src)
 {
+  int fd;
+
+  if (ioctl(src->fd, CIOCCLONE, &fd) < 0)
+    {
+      return -errno;
+    }
+
+  close(dst->fd);
+  dst->fd = fd;
   dst->session = src->session;
   dst->crypt = src->crypt;
-  return dup2(src->fd, dst->fd);
+  return OK;
 }

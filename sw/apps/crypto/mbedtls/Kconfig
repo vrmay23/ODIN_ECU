@@ -1,3 +1,24 @@
+############################################################################
+# apps/crypto/mbedtls/Kconfig
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.  The
+# ASF licenses this file to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance with the
+# License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+############################################################################
 #
 # For a description of the syntax of this configuration file,
 # see the file kconfig-language.txt in the NuttX tools repository.
@@ -13,11 +34,11 @@ if CRYPTO_MBEDTLS
 
 config MBEDTLS_VERSION
 	string "Mbed TLS Version"
-	default "3.6.2"
+	default "3.6.5"
 
 config MBEDTLS_MINIMAL
 	bool "Minimal configuration"
-	default y if NIMBLE && !NIMBLE_TINYCRYPT
+	default y if (NIMBLE && !NIMBLE_TINYCRYPT) || ZBLUE
 	default n
 	---help---
 		Disable optional modules and features by default. Only options
@@ -339,6 +360,11 @@ config MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
 	depends on MBEDTLS_ECDH_C && MBEDTLS_ECDSA_C
 	default !MBEDTLS_MINIMAL
 
+config MBEDTLS_KEY_EXCHANGE_ECDH_ECDSA_ENABLED
+	bool "Enable the ECDH-ECDSA based ciphersuite modes in SSL / TLS."
+	depends on MBEDTLS_ECDH_C && MBEDTLS_ECDSA_C
+	default !MBEDTLS_MINIMAL
+
 config MBEDTLS_KEY_EXCHANGE_ECDH_RSA_ENABLED
 	bool "Enable the ECDH-RSA based ciphersuite modes in SSL / TLS."
 	depends on MBEDTLS_ECDH_C
@@ -617,9 +643,19 @@ config MBEDTLS_PSA_CRYPTO_STORAGE_C
 	depends on MBEDTLS_PSA_CRYPTO_C
 	default !MBEDTLS_MINIMAL
 
+config MBEDTLS_PSA_CRYPTO_SE_C
+	bool "Enable dynamic secure element support in the Platform Security Architecture cryptography API."
+	depends on MBEDTLS_PSA_CRYPTO_C && MBEDTLS_PSA_CRYPTO_STORAGE_C
+	default n
+
 config MBEDTLS_PSA_ITS_FILE_C
 	bool "Enable the emulation of the Platform Security Architecture Internal Trusted Storage (PSA ITS) over files."
 	default !MBEDTLS_MINIMAL
+
+config PSA_ITS_STORAGE_PREFIX
+	string "Allows storing the key files in a directory other than the current directory."
+	depends on MBEDTLS_PSA_ITS_FILE_C
+	default ""
 
 config MBEDTLS_RIPEMD160_C
 	bool "Enable the RIPEMD-160 hash algorithm."
@@ -660,6 +696,10 @@ config MBEDTLS_SSL_CACHE_C
 
 config MBEDTLS_SSL_COOKIE_C
 	bool "Enable SSL cookie implementation."
+	default !MBEDTLS_MINIMAL
+
+config MBEDTLS_SSL_KEYING_MATERIAL_EXPORT
+	bool "Enable export of keying material (RFC 5705)."
 	default !MBEDTLS_MINIMAL
 
 config MBEDTLS_SSL_TICKET_C
@@ -708,6 +748,11 @@ config MBEDTLS_CMAC_ALT
 	select MBEDTLS_ALT
 	default n
 
+config MBEDTLS_GCM_ALT
+	bool "Enable Mbedt TLS GCM module alted by nuttx crypto"
+	select MBEDTLS_ALT
+	default n
+
 config MBEDTLS_MD5_ALT
 	bool "Enable Mbedt TLS MD5 module alted by nuttx crypto"
 	select MBEDTLS_ALT
@@ -740,6 +785,34 @@ config MBEDTLS_SHA512_ALT
 
 config MBEDTLS_BIGNUM_ALT
 	bool "Enable Mbedt TLS Bignum module alted by nuttx mpi"
+	select MBEDTLS_ALT
+	default n
+
+config MBEDTLS_ECDSA_ALT
+	bool "Enable Mbedt TLS ECDSA module alted by nuttx crypto"
+	select MBEDTLS_ALT
+	default n
+
+config MBEDTLS_ECDH_ALT
+	bool "Enable Mbedt TLS ECDH module alted by nuttx crypto"
+	select MBEDTLS_ALT
+	default n
+
+config MBEDTLS_PKCS5_ALT
+	bool "Enable Mbed TLS PKCS#5 PBKDF2 alted by nuttx crypto"
+	depends on MBEDTLS_PKCS5_C
+	select MBEDTLS_ALT
+	default n
+	---help---
+		Route mbedtls_pkcs5_pbkdf2_hmac[_ext] to the NuttX crypto
+		device (/dev/crypto) so PBKDF2-HMAC-SHA1/SHA256 key derivation
+		runs on the hardware crypto engine. Only SHA1 and SHA256 are
+		supported; other digests return
+		MBEDTLS_ERR_PKCS5_FEATURE_UNAVAILABLE.
+
+config MBEDTLS_PSA_CRYPTODEV_ALT
+	bool "Enable secure element of Platform Security Architecture API alted by nuttx crypto"
+	depends on MBEDTLS_PSA_CRYPTO_SE_C
 	select MBEDTLS_ALT
 	default n
 

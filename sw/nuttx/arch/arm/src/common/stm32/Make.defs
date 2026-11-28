@@ -98,8 +98,81 @@ CHIP_CSRCS += stm32_rtc_m3m4_v1_lowerhalf.c
 endif
 endif
 
-ifeq ($(CONFIG_STM32_I2C)$(CONFIG_STM32_HAVE_IP_I2C_M33M55_V2),yy)
-CHIP_CSRCS += stm32_i2c_m33m55_v2.c
+ifeq ($(CONFIG_STM32_LTDC)$(CONFIG_STM32_HAVE_IP_LTDC_V2),yy)
+CHIP_CSRCS += stm32_ltdc_v1v2.c
+endif
+
+ifeq ($(CONFIG_STM32_DMA2D)$(CONFIG_STM32_HAVE_IP_DMA2D_V1),yy)
+CHIP_CSRCS += stm32_dma2d_v1.c
+endif
+
+ifeq ($(CONFIG_STM32_SPI)$(CONFIG_STM32_HAVE_IP_SPI_V5),yy)
+CHIP_CSRCS += stm32_spi_v5.c
+endif
+
+ifeq ($(CONFIG_STM32_DAC)$(CONFIG_STM32_HAVE_IP_DAC_M33_V1),yy)
+CHIP_CSRCS += stm32_dac_m33_v1.c
+endif
+
+ifeq ($(CONFIG_STM32_ETHMAC)$(CONFIG_STM32_HAVE_IP_ETHMAC_M3M4_V1),yy)
+CHIP_CSRCS += stm32_eth_v1.c
+endif
+
+ifeq ($(CONFIG_STM32_ETHMAC)$(CONFIG_STM32_HAVE_IP_ETHMAC_V2),yy)
+CHIP_CSRCS += stm32_eth_v2.c
+endif
+
+ifeq ($(CONFIG_STM32_CAN)$(CONFIG_STM32_HAVE_IP_CAN_BXCAN_M3M4_V1),yy)
+ifeq ($(CONFIG_STM32_CAN_CHARDRIVER),y)
+CHIP_CSRCS += stm32_can_bxcan.c
+endif
+ifeq ($(CONFIG_STM32_CAN_SOCKET),y)
+CHIP_CSRCS += stm32_can_bxcan_sock.c
+endif
+endif
+
+ifeq ($(CONFIG_STM32_FDCAN)$(CONFIG_STM32_HAVE_IP_FDCAN_MCAN_V1),yy)
+ifeq ($(CONFIG_STM32_FDCAN_CHARDRIVER),y)
+CHIP_CSRCS += stm32_fdcan_mcan_v1.c
+endif
+ifeq ($(CONFIG_STM32_FDCAN_SOCKET),y)
+CHIP_CSRCS += stm32_fdcan_mcan_v1_sock.c
+endif
+endif
+
+ifeq ($(CONFIG_STM32_FDCAN)$(CONFIG_STM32_HAVE_IP_FDCAN_MCAN_V2),yy)
+ifeq ($(CONFIG_STM32_FDCAN_CHARDRIVER),y)
+CHIP_CSRCS += stm32_fdcan_mcan_v2.c
+endif
+ifeq ($(CONFIG_STM32_FDCAN_SOCKET),y)
+CHIP_CSRCS += stm32_fdcan_mcan_v2_sock.c
+endif
+endif
+
+ifeq ($(CONFIG_MDIO_BUS)$(CONFIG_STM32_HAVE_IP_ETHMAC_V2),yy)
+ifeq ($(CONFIG_STM32_ETH_MDIO_GPIO),y)
+CHIP_CSRCS += stm32_mdio_gpio.c
+else
+CHIP_CSRCS += stm32_mdio_v2.c
+endif
+endif
+
+ifeq ($(CONFIG_STM32_SDMMC)$(CONFIG_STM32_HAVE_IP_SDMMC_V2),yy)
+CHIP_CSRCS += stm32_sdmmc_v2.c
+endif
+
+ifeq ($(CONFIG_STM32_HAVE_IP_OTG_V2),y)
+ifneq ($(CONFIG_STM32_OTGFS_USBDEV)$(CONFIG_STM32_OTGHS_USBDEV),)
+CHIP_CSRCS += stm32_otgdev_v2.c
+endif
+ifneq ($(CONFIG_STM32_OTGFS_HOST)$(CONFIG_STM32_OTGHS_HOST),)
+CHIP_CSRCS += stm32_otghost_v2.c
+ifeq ($(CONFIG_USBHOST_TRACE),y)
+CHIP_CSRCS += stm32_usbhost_v2.c
+else ifeq ($(CONFIG_DEBUG_USB),y)
+CHIP_CSRCS += stm32_usbhost_v2.c
+endif
+endif
 endif
 
 ifeq ($(CONFIG_STM32_COMMON_M33),y)
@@ -211,13 +284,11 @@ CHIP_CSRCS += stm32_pmstop_m3m4_v1.c
 CHIP_CSRCS += stm32_pmstandby_m3m4_v1.c
 CHIP_CSRCS += stm32_pmsleep_m3m4_v1.c
 
-ifeq ($(CONFIG_STM32_USART),y)
 ifneq ($(filter y,$(CONFIG_STM32_HAVE_IP_USART_V1) \
             $(CONFIG_STM32_HAVE_IP_USART_V2) \
             $(CONFIG_STM32_HAVE_IP_USART_V3) \
             $(CONFIG_STM32_HAVE_IP_USART_V4)),)
 CHIP_CSRCS += stm32_serial_m3m4_v1v2v3v4.c
-endif
 endif
 
 ifeq ($(CONFIG_STM32_DMA),y)
@@ -235,21 +306,6 @@ endif
 endif
 
 
-
-ifeq ($(CONFIG_STM32_HAVE_IP_I2C_M3M4_V1),y)
-ifeq ($(CONFIG_STM32_I2C_ALT),y)
-CHIP_CSRCS += stm32_i2c_m3m4_v1_alt.c
-else ifeq ($(CONFIG_STM32_STM32F4XXX),y)
-CHIP_CSRCS += stm32_i2c_m3m4_v1_f40xxx.c
-else
-CHIP_CSRCS += stm32_i2c_m3m4_v1.c
-endif
-else ifeq ($(CONFIG_STM32_HAVE_IP_I2C_M3M4_V2),y)
-CHIP_CSRCS += stm32_i2c_m3m4_v2.c
-ifeq ($(CONFIG_STM32_I2C_SLAVE),y)
-CHIP_CSRCS += stm32_i2c_m3m4_v2_slave.c
-endif
-endif
 
 ifeq ($(CONFIG_USBDEV),y)
 ifeq ($(CONFIG_STM32_USB),y)
@@ -293,12 +349,6 @@ ifeq ($(CONFIG_DEBUG_USB),y)
 CHIP_CSRCS += stm32_usbhost_m3m4_v1.c
 endif
 endif
-endif
-endif
-
-ifeq ($(CONFIG_STM32_ETHMAC),y)
-ifeq ($(CONFIG_STM32_HAVE_IP_ETHMAC_M3M4_V1),y)
-CHIP_CSRCS += stm32_eth_m3m4_v1.c
 endif
 endif
 
@@ -370,14 +420,8 @@ CHIP_CSRCS += stm32_hciuart_m3m4_v1.c
 endif
 
 ifeq ($(CONFIG_STM32_LTDC),y)
-ifeq ($(CONFIG_STM32_HAVE_IP_LTDC_M3M4_V1),y)
-CHIP_CSRCS += stm32_ltdc_m3m4_v1.c
-endif
-endif
-
-ifeq ($(CONFIG_STM32_DMA2D),y)
-ifeq ($(CONFIG_STM32_HAVE_IP_DMA2D_M3M4_V1),y)
-CHIP_CSRCS += stm32_dma2d_m3m4_v1.c
+ifeq ($(CONFIG_STM32_HAVE_IP_LTDC_V1),y)
+CHIP_CSRCS += stm32_ltdc_v1v2.c
 endif
 endif
 
@@ -389,26 +433,6 @@ ifeq ($(CONFIG_STM32_CAP),y)
 CHIP_CSRCS += stm32_capture_m3m4_v1_lowerhalf.c
 endif
 
-
-ifeq ($(CONFIG_STM32_CAN)$(CONFIG_STM32_HAVE_IP_CAN_BXCAN_M3M4_V1),yy)
-ifeq ($(CONFIG_STM32_CAN_CHARDRIVER),y)
-CHIP_CSRCS += stm32_can_m3m4_v1.c
-endif
-ifeq ($(CONFIG_STM32_CAN_SOCKET),y)
-CHIP_CSRCS += stm32_can_m3m4_v1_sock.c
-endif
-endif
-
-ifeq ($(CONFIG_STM32_FDCAN),y)
-ifeq ($(CONFIG_STM32_HAVE_IP_FDCAN_MCAN_M3M4_V1),y)
-ifeq ($(CONFIG_STM32_FDCAN_CHARDRIVER),y)
-CHIP_CSRCS += stm32_fdcan_m3m4_v1.c
-endif
-ifeq ($(CONFIG_STM32_FDCAN_SOCKET),y)
-CHIP_CSRCS += stm32_fdcan_m3m4_v1_sock.c
-endif
-endif
-endif
 
 ifeq ($(CONFIG_DEBUG_FEATURES),y)
 ifeq ($(CONFIG_STM32_HAVE_IP_GPIO_M3M4_V1),y)
@@ -450,6 +474,21 @@ ifeq ($(CONFIG_STM32_CORDIC)$(CONFIG_STM32_HAVE_IP_CORDIC_M3M4_V1),yy)
 CHIP_CSRCS += stm32_cordic_m3m4_v1.c
 endif
 
+endif
+
+ifeq ($(CONFIG_STM32_HAVE_IP_I2C_M3M4_V1),y)
+ifeq ($(CONFIG_STM32_I2C_ALT),y)
+CHIP_CSRCS += stm32_i2c_m3m4_v1_alt.c
+else ifeq ($(CONFIG_STM32_STM32F4XXX),y)
+CHIP_CSRCS += stm32_i2c_m3m4_v1_f40xxx.c
+else
+CHIP_CSRCS += stm32_i2c_m3m4_v1.c
+endif
+else ifeq ($(CONFIG_STM32_HAVE_IP_I2C_V2),y)
+CHIP_CSRCS += stm32_i2c_v2.c
+ifeq ($(CONFIG_STM32_I2C_SLAVE),y)
+CHIP_CSRCS += stm32_i2c_v2_slave.c
+endif
 endif
 
 ifeq ($(CONFIG_ARCH_CORTEXM0),y)
@@ -556,20 +595,6 @@ endif
 ifeq ($(CONFIG_STM32_RNG)$(CONFIG_STM32_HAVE_IP_RNG_M0_V1),yy)
 CHIP_CSRCS += stm32_rng_m0_v1.c
 endif
-
-
-
-ifeq ($(CONFIG_STM32_FDCAN),y)
-ifeq ($(CONFIG_STM32_HAVE_IP_FDCAN_MCAN_M0_V1),y)
-ifeq ($(CONFIG_STM32_FDCAN_CHARDRIVER),y)
-CHIP_CSRCS += stm32_fdcan_m0_v1.c
-endif
-ifeq ($(CONFIG_STM32_FDCAN_SOCKET),y)
-CHIP_CSRCS += stm32_fdcan_m0_v1_sock.c
-endif
-endif
-endif
-
 
 endif
 

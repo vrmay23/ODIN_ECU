@@ -28,9 +28,12 @@
 #include <debug.h>
 #include <errno.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
+#include <unistd.h>
 #include <sys/param.h>
 
+#include <nuttx/nuttx.h>
 #include <nuttx/fs/ioctl.h>
 #include <nuttx/mm/map.h>
 #include <nuttx/arch.h>
@@ -104,7 +107,7 @@ static void shmfs_copy(FAR struct shmfs_object_s *sho, off_t pos,
                        FAR char *buffer, size_t len, bool write)
 {
 #ifdef CONFIG_BUILD_KERNEL
-  FAR uintptr_t *pages = (FAR uintptr_t *)&sho->paddr;
+  FAR uintptr_t *pages = (FAR uintptr_t *)sho->paddr;
   FAR char *vaddr;
   size_t offset;
   size_t n;
@@ -142,6 +145,35 @@ static void shmfs_copy(FAR struct shmfs_object_s *sho, off_t pos,
 }
 
 /****************************************************************************
+ * Name: shmfs_copy_buffer
+ *
+ * Description:
+ *   Copy the first len bytes of the object's backing store into paddr, a
+ *   buffer returned by shmfs_alloc_buffer().
+ *
+ ****************************************************************************/
+
+static void shmfs_copy_buffer(FAR void *paddr,
+                              FAR struct shmfs_object_s *sho, size_t len)
+{
+#ifdef CONFIG_BUILD_KERNEL
+  FAR uintptr_t *dst = paddr;
+  FAR uintptr_t *src = sho->paddr;
+  size_t n;
+  size_t i;
+
+  for (i = 0; len > 0; i++, len -= n)
+    {
+      n = MIN(len, MM_PGSIZE);
+      memcpy((FAR void *)up_addrenv_page_vaddr(dst[i]),
+             (FAR const void *)up_addrenv_page_vaddr(src[i]), n);
+    }
+#else
+  memcpy(paddr, sho->paddr, len);
+#endif
+}
+
+/****************************************************************************
  * Name: shmfs_read
  ****************************************************************************/
 
@@ -157,9 +189,16 @@ static ssize_t shmfs_read(FAR struct file *filep, FAR char *buffer,
 
   sho = filep->f_inode->i_private;
 
+  nread = nxmutex_lock(&sho->lock);
+  if (nread < 0)
+    {
+      return nread;
+    }
+
   if (filep->f_pos > sho->length)
     {
-      return 0;
+      nread = 0;
+      goto out;
     }
 
   /* Handle attempts to read beyond the end of the file. */
@@ -186,6 +225,8 @@ static ssize_t shmfs_read(FAR struct file *filep, FAR char *buffer,
       DEBUGASSERT(sho->length == 0 && nread == 0);
     }
 
+out:
+  nxmutex_unlock(&sho->lock);
   return nread;
 }
 
@@ -205,6 +246,12 @@ static ssize_t shmfs_write(FAR struct file *filep, FAR const char *buffer,
 
   sho = filep->f_inode->i_private;
 
+  nwritten = nxmutex_lock(&sho->lock);
+  if (nwritten < 0)
+    {
+      return nwritten;
+    }
+
   /* Handle attempts to write beyond the end of the file */
 
   startpos = filep->f_pos;
@@ -215,7 +262,8 @@ static ssize_t shmfs_write(FAR struct file *filep, FAR const char *buffer,
 
   if (endpos > sho->length)
     {
-      return -EFBIG;
+      nwritten = -EFBIG;
+      goto out;
     }
 
   /* Copy data from the user buffer to the memory object */
@@ -230,6 +278,8 @@ static ssize_t shmfs_write(FAR struct file *filep, FAR const char *buffer,
       DEBUGASSERT(sho->length == 0 && nwritten == 0);
     }
 
+out:
+  nxmutex_unlock(&sho->lock);
   return nwritten;
 }
 
@@ -273,36 +323,71 @@ static int shmfs_close(FAR struct file *filep)
 static int shmfs_truncate(FAR struct file *filep, off_t length)
 {
   FAR struct shmfs_object_s *object;
-  int ret = 0;
+  FAR void *paddr = NULL;
+  int ret;
 
-  if (length == 0)
+  if (length < 0)
     {
       return -EINVAL;
     }
 
-  inode_lock();
+  if ((uintmax_t)length > SIZE_MAX)
+    {
+      return -EFBIG;
+    }
+
   object = filep->f_inode->i_private;
-  if (!object)
-    {
-      filep->f_inode->i_private = shmfs_alloc_object(length);
-      if (!filep->f_inode->i_private)
-        {
-          filep->f_inode->i_size = 0;
-          ret = -EFAULT;
-        }
-      else
-        {
-          filep->f_inode->i_size = length;
-        }
-    }
-  else if (object->length != length)
-    {
-      /* This doesn't support resize */
+  DEBUGASSERT(object != NULL);
 
-      ret = -EINVAL;
+  ret = nxmutex_lock(&object->lock);
+  if (ret < 0)
+    {
+      return ret;
     }
 
-  inode_unlock();
+  if (object->paddr != NULL && object->length == length)
+    {
+      goto out;
+    }
+
+  /* A mapping points into the backing store, so it can only be replaced
+   * while the object is not mapped.
+   */
+
+  if (atomic_read(&object->nmaps) > 0)
+    {
+      ret = -EBUSY;
+      goto out;
+    }
+
+  /* Resize by moving the data to a new buffer; the new part reads back as
+   * zeros because shmfs_alloc_buffer() clears it.  Length 0 drops the
+   * backing store.
+   */
+
+  if (length > 0)
+    {
+      paddr = shmfs_alloc_buffer(length);
+      if (paddr == NULL)
+        {
+          ret = -ENOMEM;
+          goto out;
+        }
+
+      if (object->paddr != NULL)
+        {
+          shmfs_copy_buffer(paddr, object,
+                            MIN(object->length, (size_t)length));
+        }
+    }
+
+  shmfs_free_buffer(object);
+  object->paddr  = paddr;
+  object->length = length;
+  filep->f_inode->i_size = length;
+
+out:
+  nxmutex_unlock(&object->lock);
   return ret;
 }
 
@@ -341,7 +426,7 @@ static int shmfs_map_object(FAR struct shmfs_object_s *object,
 
   FAR struct tcb_s *tcb = this_task();
   FAR struct task_group_s *group = tcb->group;
-  FAR uintptr_t *pages = (FAR uintptr_t *)&object->paddr;
+  FAR uintptr_t *pages = (FAR uintptr_t *)object->paddr;
   uintptr_t mapaddr;
   unsigned int npages;
 
@@ -401,38 +486,63 @@ static int shmfs_mmap(FAR struct file *filep,
   FAR struct shmfs_object_s *object;
   int ret = -EINVAL;
 
-  /* We don't support offset at the moment, just mapping the whole object
-   * object is NULL if it hasn't been truncated yet
-   */
+  /* We don't support offset at the moment, just mapping the whole object */
 
   if (entry->offset != 0)
     {
       return ret;
     }
 
+  object = filep->f_inode->i_private;
+  DEBUGASSERT(object != NULL);
+
   /* Keep the inode when mmapped, increase refcount */
 
   inode_addref(filep->f_inode);
-  object = filep->f_inode->i_private;
-  if (object)
+
+  ret = nxmutex_lock(&object->lock);
+  if (ret < 0)
     {
-#ifndef CONFIG_BUILD_KERNEL
-      /* Without an MMU mapping the object address is returned directly, so
-       * a mapping longer than the object would expose adjacent heap memory.
-       */
-
-      if (entry->length > object->length)
-        {
-          inode_release(filep->f_inode);
-          return -EINVAL;
-        }
-#endif
-
-      ret = shmfs_map_object(object, &entry->vaddr);
+      inode_release(filep->f_inode);
+      return ret;
     }
 
-  if (ret < 0 ||
-      (ret = shmfs_add_map(entry, filep->f_inode)) < 0)
+  /* Not truncated yet */
+
+  if (object->paddr == NULL)
+    {
+      ret = -EINVAL;
+      goto out;
+    }
+
+#ifndef CONFIG_BUILD_KERNEL
+  /* Without an MMU mapping the object address is returned directly, so
+   * a mapping longer than the page-rounded backing would expose adjacent
+   * heap memory.
+   */
+
+  if (entry->length > ALIGN_UP(object->length, sysconf(_SC_PAGESIZE)))
+    {
+      ret = -EINVAL;
+      goto out;
+    }
+#endif
+
+  ret = shmfs_map_object(object, &entry->vaddr);
+  if (ret >= 0)
+    {
+      atomic_add(&object->nmaps, 1);
+    }
+
+out:
+  nxmutex_unlock(&object->lock);
+
+  if (ret >= 0 && (ret = shmfs_add_map(entry, filep->f_inode)) < 0)
+    {
+      atomic_sub(&object->nmaps, 1);
+    }
+
+  if (ret < 0)
     {
       inode_release(filep->f_inode);
     }
@@ -452,7 +562,9 @@ static int shmfs_unmap_area(FAR struct task_group_s *group,
 #ifdef CONFIG_BUILD_KERNEL
   unsigned int npages;
 
-  /* Convert the region size to pages */
+  /* A NULL group means the process is exiting and its MMU mappings must
+   * not be touched; only the bookkeeping is left, as in shmdt().
+   */
 
   if (group)
     {
@@ -470,13 +582,115 @@ static int shmfs_unmap_area(FAR struct task_group_s *group,
 
       vm_release_region(get_group_mm(group), vaddr, length);
     }
-  else
-    {
-      return -EINVAL;
-    }
 #endif
 
   return ret;
+}
+
+/****************************************************************************
+ * Name: shmfs_munmap_partial
+ *
+ * Description:
+ *   Shrink the mapping, or split it in two when the middle is unmapped.
+ *   Each resulting mapping holds one inode reference.  The object's pages
+ *   stay allocated until its last mapping is removed.
+ *
+ ****************************************************************************/
+
+static int shmfs_munmap_partial(FAR struct task_group_s *group,
+                                FAR struct mm_map_entry_s *entry,
+                                FAR void *start, size_t length)
+{
+  FAR struct mm_map_s *mm = get_group_mm(group);
+  FAR struct shmfs_object_s *object;
+  FAR char *entry_end = (FAR char *)entry->vaddr + entry->length;
+  FAR char *unmap_end = (FAR char *)start + length;
+  off_t head;
+  off_t tail;
+  int ret;
+
+#ifdef CONFIG_BUILD_KERNEL
+  /* The MMU unmaps whole pages, so the bookkeeping must use the same
+   * page-rounded range.
+   */
+
+  if (!MM_ISALIGNED(start))
+    {
+      return -EINVAL;
+    }
+
+  unmap_end = (FAR char *)MIN(MM_PGALIGNUP(unmap_end),
+                              (uintptr_t)entry_end);
+  length    = unmap_end - (FAR char *)start;
+  if (start == entry->vaddr && unmap_end == entry_end)
+    {
+      return shmfs_munmap(group, entry, start, length);
+    }
+#endif
+
+  head = (FAR char *)start - (FAR char *)entry->vaddr;
+  tail = entry_end - unmap_end;
+
+  if (head > 0 && tail > 0)
+    {
+      FAR struct mm_map_entry_s *added = NULL;
+      struct mm_map_entry_s tailmap = *entry;
+
+      tailmap.vaddr  = unmap_end;
+      tailmap.length = tail;
+      tailmap.offset = entry->offset + head + length;
+
+      /* Track the tail before unmapping, so that a failure leaves only
+       * this entry to undo.
+       */
+
+      ret = mm_map_add(mm, &tailmap);
+      if (ret < 0)
+        {
+          return ret;
+        }
+
+      ret = shmfs_unmap_area(group, start, length);
+      if (ret < 0)
+        {
+          do
+            {
+              added = mm_map_next(mm, added);
+            }
+          while (added != NULL && (added == entry ||
+                 added->vaddr != tailmap.vaddr ||
+                 added->length != tailmap.length));
+
+          mm_map_remove(mm, added);
+          return ret;
+        }
+
+      entry->length = head;
+      inode_addref((FAR struct inode *)entry->priv.p);
+
+      object = ((FAR struct inode *)entry->priv.p)->i_private;
+      atomic_add(&object->nmaps, 1);
+      return OK;
+    }
+
+  ret = shmfs_unmap_area(group, start, length);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  if (tail > 0)
+    {
+      entry->vaddr   = unmap_end;
+      entry->offset += length;
+      entry->length  = tail;
+    }
+  else
+    {
+      entry->length = head;
+    }
+
+  return OK;
 }
 
 /****************************************************************************
@@ -488,14 +702,13 @@ static int shmfs_munmap(FAR struct task_group_s *group,
                         FAR void *start,
                         size_t length)
 {
+  FAR struct shmfs_object_s *object;
   FAR struct inode *inode;
   int ret;
 
-  /* Partial unmap is not supported yet */
-
   if (start != entry->vaddr || length != entry->length)
     {
-      return -EINVAL;
+      return shmfs_munmap_partial(group, entry, start, length);
     }
 
   inode = (FAR struct inode *)entry->priv.p;
@@ -511,6 +724,9 @@ static int shmfs_munmap(FAR struct task_group_s *group,
 
   if (ret == OK)
     {
+      object = inode->i_private;
+      atomic_sub(&object->nmaps, 1);
+
       ret = shmfs_release(inode);
     }
 

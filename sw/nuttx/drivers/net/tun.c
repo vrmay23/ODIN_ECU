@@ -517,6 +517,11 @@ static void tun_net_receive_tap(FAR struct tun_device_s *priv)
 
   if (priv->dev.d_len > 0)
     {
+#ifdef CONFIG_NET_PKT
+      /* When packet sockets are enabled, feed the frame into the tap */
+
+      pkt_input(dev);
+#endif
       /* And send the packet */
 
       DEBUGASSERT(priv->write_buf == NULL);
@@ -599,6 +604,13 @@ static void tun_net_receive_tun(FAR struct tun_device_s *priv)
 
   if (dev->d_len > 0)
     {
+#ifdef CONFIG_NET_PKT
+      /* When packet sockets are enabled, feed the frame into the tap */
+
+      pkt_input(dev);
+#endif
+      /* And send the packet */
+
       DEBUGASSERT(priv->write_buf == NULL);
       priv->write_d_len = dev->d_len;
       priv->write_buf   = dev->d_iob;
@@ -1045,7 +1057,14 @@ static ssize_t tun_write(FAR struct file *filep, FAR const char *buffer,
 
       priv->write_wait = true;
       nxmutex_unlock(&priv->lock);
-      nxsem_wait(&priv->write_wait_sem);
+
+      /* A signal or a cancellation ends the wait: nothing written yet */
+
+      ret = nxsem_wait(&priv->write_wait_sem);
+      if (ret < 0)
+        {
+          return ret;
+        }
     }
 
   nxmutex_unlock(&priv->lock);
@@ -1145,7 +1164,14 @@ static ssize_t tun_read(FAR struct file *filep, FAR char *buffer,
 
       priv->read_wait = true;
       nxmutex_unlock(&priv->lock);
-      nxsem_wait(&priv->read_wait_sem);
+
+      /* A signal or a cancellation ends the wait: nothing read yet */
+
+      ret = nxsem_wait(&priv->read_wait_sem);
+      if (ret < 0)
+        {
+          return ret;
+        }
     }
 
   nxmutex_unlock(&priv->lock);

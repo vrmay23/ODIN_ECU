@@ -192,13 +192,13 @@ end_wait:
 ssize_t pkt_sendmsg(FAR struct socket *psock, FAR const struct msghdr *msg,
                     int flags)
 {
-  FAR const void *buf = msg->msg_iov->iov_base;
-  size_t len = msg->msg_iov->iov_len;
-  FAR struct sockaddr_ll *addr = msg->msg_name;
+  FAR struct sockaddr_ll *addr;
   FAR struct net_driver_s *dev;
   FAR struct pkt_conn_s *conn;
+  FAR const void *buf;
   struct send_s state;
-  int ret = OK;
+  size_t len;
+  int ret;
 
   /* Validity check */
 
@@ -208,9 +208,12 @@ ssize_t pkt_sendmsg(FAR struct socket *psock, FAR const struct msghdr *msg,
       return ret;
     }
 
+  buf  = msg->msg_iov[0].iov_base;
+  len  = msg->msg_iov[0].iov_len;
+  addr = msg->msg_name;
   conn = psock->s_conn;
 
-  if (psock->s_type == SOCK_DGRAM)
+  if (addr != NULL)
     {
       /* Set the interface index for devif_poll can match the conn */
 
@@ -246,8 +249,11 @@ ssize_t pkt_sendmsg(FAR struct socket *psock, FAR const struct msghdr *msg,
           state.snd_cb->priv  = (FAR void *)&state;
           state.snd_cb->event = psock_send_eventhandler;
 
-          /* Notify the device driver that new TX data is available. */
+          /* Notify the device driver that new TX data is available.  The
+           * poll waiters report POLLOUT while conn->sending is not zero.
+           */
 
+          conn->sending++;
           netdev_txnotify_dev(dev, PKT_POLL);
 
           /* Wait for the send to complete or an error to occur.
@@ -257,6 +263,7 @@ ssize_t pkt_sendmsg(FAR struct socket *psock, FAR const struct msghdr *msg,
 
           ret = conn_dev_sem_timedwait(&state.snd_sem, true, UINT_MAX,
                                        &conn->sconn, dev);
+          conn->sending--;
 
           /* Make sure that no further events are processed */
 

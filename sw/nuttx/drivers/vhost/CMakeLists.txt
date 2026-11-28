@@ -32,13 +32,28 @@ endif()
 if(CONFIG_DRIVERS_VHOST_CAN)
   list(APPEND SRCS vhost-can.c)
 endif()
+if(CONFIG_DRIVERS_VHOST_CRYPTO)
+  list(APPEND SRCS vhost-crypto.c)
+endif()
 
 if(CONFIG_DRIVERS_VHOST_I2C)
   list(APPEND SRCS vhost-i2c.c)
 endif()
 
+if(CONFIG_DRIVERS_VHOST_SPI)
+  list(APPEND SRCS vhost-spi.c)
+endif()
+
+if(CONFIG_DRIVERS_VHOST_GPIO)
+  list(APPEND SRCS vhost-gpio.c)
+endif()
+
 if(CONFIG_DRIVERS_VHOST_RPMB)
   list(APPEND SRCS vhost-rpmb.c)
+endif()
+
+if(CONFIG_DRIVERS_VHOST_PING)
+  list(APPEND SRCS vhost-ping.c)
 endif()
 
 if(CONFIG_DRIVERS_VHOST_RNG)

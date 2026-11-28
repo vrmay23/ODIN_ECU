@@ -174,80 +174,86 @@ static void psock_writebuffer_notify(FAR struct tcp_conn_s *conn)
 #  define psock_writebuffer_notify(conn)
 #endif
 
-static void retransmit_segment(FAR struct tcp_conn_s *conn,
-                               FAR struct tcp_wrbuffer_s *wrb)
+/****************************************************************************
+ * Name: rewind_segment
+ *
+ * Description:
+ *   Count a retransmission of a write buffer and reset the number of bytes
+ *   sent from it, so that its data is sent again from the start.  The
+ *   write buffer stays until its data is acknowledged: tcp_timer() closes
+ *   the connection when the retry count of the connection reaches
+ *   TCP_MAXRTX.
+ *
+ * Input Parameters:
+ *   conn     The connection structure of the write buffer
+ *   wrb      The write buffer to send again
+ *
+ * Returned Value:
+ *   None
+ *
+ ****************************************************************************/
+
+static void rewind_segment(FAR struct tcp_conn_s *conn,
+                           FAR struct tcp_wrbuffer_s *wrb)
 {
-  /* Free any write buffers that have exceed the retry count */
+  uint16_t sent;
 
-  if (++TCP_WBNRTX(wrb) >= TCP_MAXRTX)
+  if (TCP_WBNRTX(wrb) < UINT8_MAX)
     {
-      nwarn("WARNING: Expiring wrb=%p nrtx=%u\n",
-            wrb, TCP_WBNRTX(wrb));
+      TCP_WBNRTX(wrb)++;
+    }
 
-      /* Return the write buffer to the free list */
+  sent = TCP_WBSENT(wrb);
 
-      tcp_wrbuffer_release(wrb);
+  ninfo("REXMIT: wrb=%p sent=%u, "
+        "conn tx_unacked=%" PRId32 " sent=%" PRId32 "\n",
+        wrb, TCP_WBSENT(wrb), conn->tx_unacked, conn->sent);
 
-      /* Notify any waiters if the write buffers have been
-       * drained.
-       */
+  /* Reset the number of bytes sent from the write buffer */
 
-      psock_writebuffer_notify(conn);
-
-      /* NOTE expired is different from un-ACKed, it is designed
-       * to represent the number of segments that have been sent,
-       * retransmitted, and un-ACKed, if expired is not zero, the
-       * connection will be closed.
-       *
-       * field expired can only be updated at TCP_ESTABLISHED and
-       * TCP_CLOSE_WAIT state.
-       */
-
-      conn->expired++;
+  if (conn->sent > sent)
+    {
+      conn->sent -= sent;
     }
   else
     {
-      uint16_t sent;
-
-      sent = TCP_WBSENT(wrb);
-
-      ninfo("REXMIT: wrb=%p sent=%u, "
-            "conn tx_unacked=%" PRId32 " sent=%" PRId32 "\n",
-            wrb, TCP_WBSENT(wrb), conn->tx_unacked, conn->sent);
-
-      /* Reset the number of bytes sent sent from the write buffer */
-
-      if (conn->tx_unacked > sent)
-        {
-          conn->tx_unacked -= sent;
-        }
-      else
-        {
-          conn->tx_unacked = 0;
-        }
-
-      if (conn->sent > sent)
-        {
-          conn->sent -= sent;
-        }
-      else
-        {
-          conn->sent = 0;
-        }
-
-      TCP_WBSENT(wrb) = 0;
-
-      /* Insert the write buffer into the write_q (in sequence
-       * number order).  The retransmission will occur below
-       * when the write buffer with the lowest sequence number
-       * is pulled from the write_q again.
-       */
-
-      ninfo("REXMIT: Moving wrb=%p nrtx=%u\n",
-            wrb, TCP_WBNRTX(wrb));
-
-      psock_insert_segment(wrb, &conn->write_q);
+      conn->sent = 0;
     }
+
+  TCP_WBSENT(wrb) = 0;
+}
+
+/****************************************************************************
+ * Name: retransmit_segment
+ *
+ * Description:
+ *   Rewind a write buffer of the unacked_q and put it back into the
+ *   write_q, so that it is sent again.
+ *
+ * Input Parameters:
+ *   conn     The connection structure of the write buffer
+ *   wrb      The write buffer to send again
+ *
+ * Returned Value:
+ *   None
+ *
+ ****************************************************************************/
+
+static void retransmit_segment(FAR struct tcp_conn_s *conn,
+                               FAR struct tcp_wrbuffer_s *wrb)
+{
+  rewind_segment(conn, wrb);
+
+  /* Insert the write buffer into the write_q (in sequence
+   * number order).  The retransmission will occur below
+   * when the write buffer with the lowest sequence number
+   * is pulled from the write_q again.
+   */
+
+  ninfo("REXMIT: Moving wrb=%p nrtx=%u\n",
+        wrb, TCP_WBNRTX(wrb));
+
+  psock_insert_segment(wrb, &conn->write_q);
 }
 
 /****************************************************************************
@@ -293,11 +299,9 @@ static inline void psock_lost_connection(FAR struct tcp_conn_s *conn,
       tcp_wrbuffer_release((FAR struct tcp_wrbuffer_s *)entry);
     }
 
-#if CONFIG_NET_SEND_BUFSIZE > 0
   /* Notify the send buffer available */
 
   tcp_sendbuffer_notify(conn);
-#endif /* CONFIG_NET_SEND_BUFSIZE */
 
   /* Reset write buffering variables */
 
@@ -590,11 +594,16 @@ static uint32_t psock_send_eventhandler(FAR struct net_driver_s *dev,
                         wrb, TCP_WBSEQNO(wrb), TCP_WBPKTLEN(wrb));
                 }
             }
-          else if (ackno == TCP_WBSEQNO(wrb))
+          else if (ackno == TCP_WBSEQNO(wrb) && (flags & TCP_NEWDATA) == 0)
             {
+              /* A duplicate ACK carries no data (RFC 5681, section 2): a
+               * segment with data that repeats the ACK number was sent
+               * before the peer received the segment.
+               */
+
 #ifdef CONFIG_NET_TCP_CC_NEWRENO
               if (conn->dupacks >= TCP_FAST_RETRANSMISSION_THRESH)
-#else
+#elif defined(CONFIG_NET_TCP_FAST_RETRANSMIT)
               /* Duplicate ACK? Retransmit data if need */
 
               if (++TCP_WBNACK(wrb) == TCP_FAST_RETRANSMISSION_THRESH)
@@ -602,43 +611,11 @@ static uint32_t psock_send_eventhandler(FAR struct net_driver_s *dev,
                 {
                   /* Fast retransmission has been triggered */
 
-#ifndef CONFIG_NET_TCP_CC_NEWRENO
+#if defined(CONFIG_NET_TCP_FAST_RETRANSMIT) && !defined(CONFIG_NET_TCP_CC_NEWRENO)
                   /* Reset counter */
 
                   TCP_WBNACK(wrb) = 0;
 #endif
-
-                  if ((flags & TCP_NEWDATA) != 0)
-                    {
-                      FAR uint8_t *buf = dev->d_buf;
-                      FAR uint8_t *appdata = dev->d_appdata;
-                      uint16_t len = dev->d_len;
-#ifdef CONFIG_NET_TCPURGDATA
-                      FAR uint8_t *urgdata = dev->d_urgdata;
-                      uint16_t urglen = dev->d_urglen;
-#endif
-                      FAR struct iob_s *iob = dev->d_iob;
-
-                      dev->d_buf = NULL;
-                      dev->d_iob = NULL;
-
-                      /* The current receive data needs to be handled by
-                       * following tcp_recvhandler or tcp_data_event. Notify
-                       * driver to send the message and marked as rexmit
-                       */
-
-                      conn->timeout = true;
-                      netdev_txnotify_dev(conn->dev, TCP_POLL);
-                      netdev_iob_replace(dev, iob);
-                      dev->d_buf = buf;
-                      dev->d_appdata = appdata;
-                      dev->d_len = len;
-#ifdef CONFIG_NET_TCPURGDATA
-                      dev->d_urgdata = urgdata;
-                      dev->d_urglen = urglen;
-#endif
-                      return flags;
-                    }
 
 #ifdef CONFIG_NET_TCP_SELECTIVE_ACK
                   if ((conn->flags & TCP_SACK) &&
@@ -905,77 +882,11 @@ static uint32_t psock_send_eventhandler(FAR struct net_driver_s *dev,
 
       if (wrb != NULL && TCP_WBSENT(wrb) > 0)
         {
-          FAR struct tcp_wrbuffer_s *tmp;
+          /* Yes.. Send it again from the start.  It stays at the head of
+           * the write_q.
+           */
 
-          /* Increment the retransmit count on this write buffer. */
-
-          if (++TCP_WBNRTX(wrb) >= TCP_MAXRTX)
-            {
-              nwarn("WARNING: Expiring wrb=%p nrtx=%u\n",
-                    wrb, TCP_WBNRTX(wrb));
-
-              /* The maximum retry count as been exhausted. Remove the write
-               * buffer at the head of the queue.
-               */
-
-              tmp = (FAR struct tcp_wrbuffer_s *)sq_remfirst(&conn->write_q);
-              DEBUGASSERT(tmp == wrb);
-              UNUSED(tmp);
-
-              /* And return the write buffer to the free list */
-
-              tcp_wrbuffer_release(wrb);
-
-              /* Notify any waiters if the write buffers have been
-               * drained.
-               */
-
-              psock_writebuffer_notify(conn);
-
-              /* NOTE expired is different from un-ACKed, it is designed to
-               * represent the number of segments that have been sent,
-               * retransmitted, and un-ACKed, if expired is not zero, the
-               * connection will be closed.
-               *
-               * field expired can only be updated at TCP_ESTABLISHED and
-               * TCP_CLOSE_WAIT state.
-               */
-
-              conn->expired++;
-            }
-          else
-            {
-              uint16_t sent;
-
-              sent = TCP_WBSENT(wrb);
-              ninfo("REXMIT: wrb=%p sent=%u, "
-                    "conn tx_unacked=%" PRId32 " sent=%" PRId32 "\n",
-                    wrb, TCP_WBSENT(wrb), conn->tx_unacked, conn->sent);
-
-              /* Yes.. Reset the number of bytes sent sent from
-               * the write buffer
-               */
-
-              if (conn->tx_unacked > sent)
-                {
-                  conn->tx_unacked -= sent;
-                }
-              else
-                {
-                  conn->tx_unacked = 0;
-                }
-
-              if (conn->sent > sent)
-                {
-                  conn->sent -= sent;
-                }
-              else
-                {
-                  conn->sent = 0;
-                }
-
-              TCP_WBSENT(wrb) = 0;
-            }
+          rewind_segment(conn, wrb);
         }
 
       /* Move all segments that have been sent but not ACKed to the write
@@ -989,11 +900,9 @@ static uint32_t psock_send_eventhandler(FAR struct net_driver_s *dev,
         }
     }
 
-#if CONFIG_NET_SEND_BUFSIZE > 0
   /* Notify the send buffer available if wrbbuffer drained */
 
   tcp_sendbuffer_notify(conn);
-#endif /* CONFIG_NET_SEND_BUFSIZE */
 
   /* Check if the outgoing packet is available (it may have been claimed
    * by a sendto event serving a different thread).
@@ -1145,11 +1054,10 @@ static uint32_t psock_send_eventhandler(FAR struct net_driver_s *dev,
            * number calculations.
            */
 
-          conn->tx_unacked += sndlen;
-          conn->sent       += sndlen;
+          conn->sent += sndlen;
 
-          /* Below prediction will become true,
-           * unless retransmission occurrence
+          /* Below prediction will become true, unless retransmission
+           * occurrence. tx_unacked does not update during retransmission.
            */
 
           predicted_seqno = tcp_getsequence(conn->sndseq) + sndlen;
@@ -1157,6 +1065,7 @@ static uint32_t psock_send_eventhandler(FAR struct net_driver_s *dev,
           if (TCP_SEQ_GT(predicted_seqno, conn->sndseq_max))
             {
               conn->sndseq_max = predicted_seqno;
+              conn->tx_unacked += sndlen;
             }
 
           ninfo("SEND: wrb=%p nrtx=%u tx_unacked=%" PRIu32
@@ -1362,7 +1271,7 @@ ssize_t psock_tcp_send(FAR struct socket *psock, FAR const void *buf,
   if (!_SS_ISCONNECTED(conn->sconn.s_flags))
     {
       nerr("ERROR: Not connected\n");
-      ret = TCP_NOTCONN_ERROR(conn);
+      ret = tcp_reset_report(conn, TCP_NOTCONN_ERROR(conn));
       goto errout;
     }
 
@@ -1399,7 +1308,6 @@ ssize_t psock_tcp_send(FAR struct socket *psock, FAR const void *buf,
   if (ret < 0)
     {
       nerr("ERROR: Not reachable\n");
-      ret = -ENETUNREACH;
       goto errout;
     }
 #endif /* CONFIG_NET_ARP_SEND || CONFIG_NET_ICMPv6_NEIGHBOR */
@@ -1417,6 +1325,7 @@ ssize_t psock_tcp_send(FAR struct socket *psock, FAR const void *buf,
   while (len > 0)
     {
       uint32_t max_wrb_size;
+      uint32_t room;
       unsigned int off;
       size_t chunk_len = len;
       ssize_t chunk_result;
@@ -1431,6 +1340,13 @@ ssize_t psock_tcp_send(FAR struct socket *psock, FAR const void *buf,
         {
           nerr("ERROR: No longer connected\n");
           ret = TCP_NOTCONN_ERROR(conn);
+          if (result == 0)
+            {
+              /* No byte of this send was queued: it returns the error */
+
+              tcp_reset_report(conn, ret);
+            }
+
           goto errout_with_lock;
         }
 
@@ -1459,7 +1375,6 @@ ssize_t psock_tcp_send(FAR struct socket *psock, FAR const void *buf,
       conn->sndcb->priv  = (FAR void *)conn;
       conn->sndcb->event = psock_send_eventhandler;
 
-#if CONFIG_NET_SEND_BUFSIZE > 0
       /* If the send buffer size exceeds the send limit,
        * wait for the write buffer to be released
        */
@@ -1497,7 +1412,16 @@ ssize_t psock_tcp_send(FAR struct socket *psock, FAR const void *buf,
               goto errout_with_lock;
             }
         }
-#endif /* CONFIG_NET_SEND_BUFSIZE */
+
+      /* Queue no more than the limit allows: one write buffer can take
+       * four segments (tcp_max_wrb_size()), more than the limit.
+       */
+
+      room = conn->snd_bufs - tcp_wrbuffer_inqueue_size(conn);
+      if (chunk_len > room)
+        {
+          chunk_len = room;
+        }
 
       while (true)
         {
@@ -1536,10 +1460,8 @@ ssize_t psock_tcp_send(FAR struct socket *psock, FAR const void *buf,
             }
           else
             {
-              conn_dev_unlock(&conn->sconn, conn->dev);
-              wrb = tcp_wrbuffer_timedalloc(tcp_send_gettimeout(start,
-                                                                timeout));
-              conn_dev_lock(&conn->sconn, conn->dev);
+              wrb = tcp_wrbuffer_timedalloc(&conn->sconn, conn->dev,
+                                        tcp_send_gettimeout(start, timeout));
               ninfo("new wrb %p\n", wrb);
             }
 
@@ -1640,14 +1562,15 @@ ssize_t psock_tcp_send(FAR struct socket *psock, FAR const void *buf,
 
           /* Wait for at least one IOB getting available.
            *
-           * Note: net_ioballoc releases the network lock when blocking.
-           * It allows our write_q being drained in the meantime. Otherwise,
-           * we risk a deadlock with other threads competing on IOBs.
+           * Note: conn_dev_iobtimedalloc releases the network lock when
+           * blocking. It allows our write_q being drained in the meantime.
+           * Otherwise, we risk a deadlock with other threads competing on
+           * IOBs.
            */
 
-          conn_dev_unlock(&conn->sconn, conn->dev);
-          iob = net_iobtimedalloc(true, tcp_send_gettimeout(start, timeout));
-          conn_dev_lock(&conn->sconn, conn->dev);
+          iob = conn_dev_iobtimedalloc(true,
+                                       tcp_send_gettimeout(start, timeout),
+                                       &conn->sconn, conn->dev);
           if (iob != NULL)
             {
               iob_free_chain(iob);
@@ -1779,11 +1702,8 @@ int psock_tcp_cansend(FAR struct tcp_conn_s *conn)
    * but we don't know how many more.
    */
 
-  if (tcp_wrbuffer_test() < 0 || iob_navail(true) <= 0
-#if CONFIG_NET_SEND_BUFSIZE > 0
-      || tcp_wrbuffer_inqueue_size(conn) >= conn->snd_bufs
-#endif
-     )
+  if (tcp_wrbuffer_test() < 0 || iob_navail(true) <= 0 ||
+      tcp_wrbuffer_inqueue_size(conn) >= conn->snd_bufs)
     {
       return -EWOULDBLOCK;
     }
@@ -1805,17 +1725,20 @@ int psock_tcp_cansend(FAR struct tcp_conn_s *conn)
  *
  ****************************************************************************/
 
-#if CONFIG_NET_SEND_BUFSIZE > 0
 void tcp_sendbuffer_notify(FAR struct tcp_conn_s *conn)
 {
   int val = 0;
 
+  /* Post also when no thread waits yet: a sender can be between its check
+   * of the limit and its wait, with the locks released.  A count that no
+   * sender waited for only makes a sender check the limit once more.
+   */
+
   nxsem_get_value(&conn->snd_sem, &val);
-  if (val < 0)
+  if (val <= 0)
     {
       nxsem_post(&conn->snd_sem);
     }
 }
-#endif /* CONFIG_NET_SEND_BUFSIZE */
 
 #endif /* CONFIG_NET && CONFIG_NET_TCP && CONFIG_NET_TCP_WRITE_BUFFERS */

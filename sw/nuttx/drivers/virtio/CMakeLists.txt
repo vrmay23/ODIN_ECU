@@ -37,6 +37,10 @@ if(CONFIG_DRIVERS_VIRTIO_BLK)
   list(APPEND SRCS virtio-blk.c)
 endif()
 
+if(CONFIG_DRIVERS_VIRTIO_CRYPTO)
+  list(APPEND SRCS virtio-crypto.c)
+endif()
+
 if(CONFIG_DRIVERS_VIRTIO_GPU)
   list(APPEND SRCS virtio-gpu.c)
 endif()
@@ -51,6 +55,10 @@ endif()
 
 if(CONFIG_DRIVERS_VIRTIO_NET)
   list(APPEND SRCS virtio-net.c)
+endif()
+
+if(CONFIG_DRIVERS_VIRTIO_PING)
+  list(APPEND SRCS virtio-ping.c)
 endif()
 
 if(CONFIG_DRIVERS_VIRTIO_RNG)

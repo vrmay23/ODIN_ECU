@@ -34,8 +34,10 @@
 #include <sched.h>
 
 #include <nuttx/sched.h>
+#include <nuttx/signal.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/queue.h>
+#include <nuttx/spinlock.h>
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -156,6 +158,8 @@ extern sq_queue_t  g_sigpendingsignal;
 
 extern sq_queue_t  g_sigpendingirqsignal;
 
+extern spinlock_t  g_sigspinlock;
+
 /****************************************************************************
  * Public Function Prototypes
  ****************************************************************************/
@@ -186,6 +190,9 @@ _sa_handler_t      nxsig_default(FAR struct tcb_s *tcb, int signo,
                                  bool defaction);
 int                nxsig_default_initialize(FAR struct tcb_s *tcb);
 #endif
+#if defined(CONFIG_SIG_SIGSTOP_ACTION) && defined(CONFIG_SCHED_HAVE_PARENT)
+void               nxsig_notify_parent(pid_t pid, int code, int signo);
+#endif
 
 /* sig_dispatch.c */
 
@@ -198,6 +205,10 @@ int                nxsig_dispatch(pid_t pid, FAR siginfo_t *info,
                                   bool limit);
 bool               nxsig_source_queued(pid_t pid, FAR const void *source,
                                        int signo);
+#ifdef CONFIG_SIG_SIGSTOP_ACTION
+void               nxsig_wake_waiters(FAR struct task_group_s *group,
+                                      FAR siginfo_t *info);
+#endif
 
 /* sig_notification.c */
 
@@ -209,7 +220,6 @@ int                nxsig_notification_source(pid_t pid,
 
 /* sig_cleanup.c */
 
-void               nxsig_cleanup(FAR struct tcb_s *stcb);
 void               nxsig_discard_threadsignals(FAR struct tcb_s *stcb);
 void               nxsig_release(FAR struct task_group_s *group);
 
@@ -224,7 +234,6 @@ FAR sigq_t        *nxsig_alloc_pendingsigaction(void);
 void               nxsig_deliver(FAR struct tcb_s *stcb);
 FAR sigactq_t     *nxsig_find_action(FAR struct task_group_s *group,
                                      int signo);
-int                nxsig_lowest(FAR sigset_t *set);
 void               nxsig_release_pendingsigaction(FAR sigq_t *sigq);
 void               nxsig_release_pendingsignal(FAR sigpendq_t *sigpend);
 FAR sigpendq_t    *nxsig_remove_pendingsignal(FAR struct tcb_s *stcb,
@@ -239,5 +248,53 @@ static inline bool nxsig_unmask_pendingsignal(void)
   return false;
 }
 #endif
+
+/* Inlined from sig_cleanup.c and sig_lowest.c: tiny helpers that are
+ * called from several translation units, so keeping them out of line
+ * pulls whole extra files into every build.
+ */
+
+#ifndef CONFIG_DISABLE_ALL_SIGNALS
+static inline void nxsig_cleanup(FAR struct tcb_s *stcb)
+{
+#ifdef CONFIG_ENABLE_ALL_SIGNALS
+  FAR sigq_t *sigq;
+
+  /* Deallocate all entries in the list of pending signal actions */
+
+  while ((sigq = (FAR sigq_t *)sq_remfirst(&stcb->sigpendactionq)) != NULL)
+    {
+      nxsig_release_pendingsigaction(sigq);
+    }
+
+  /* Deallocate all entries in the list of posted signal actions */
+
+  while ((sigq = (FAR sigq_t *)sq_remfirst(&stcb->sigpostedq)) != NULL)
+    {
+      nxsig_release_pendingsigaction(sigq);
+    }
+#endif
+
+  /* Misc. signal-related clean-up */
+
+  sigfillset(&stcb->sigprocmask);
+  sigemptyset(&stcb->sigwaitmask);
+}
+#endif
+
+static inline int nxsig_lowest(FAR sigset_t *set)
+{
+  int signo;
+
+  for (signo = MIN_SIGNO; signo <= MAX_SIGNO; signo++)
+    {
+      if (nxsig_ismember(set, signo) == 1)
+        {
+          return signo;
+        }
+    }
+
+  return ERROR;
+}
 
 #endif /* __SCHED_SIGNAL_SIGNAL_H */

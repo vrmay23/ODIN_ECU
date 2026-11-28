@@ -27,6 +27,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <spawn.h>
@@ -35,9 +36,17 @@
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/param.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
+
+#include <nuttx/clock.h>
 
 #include <netutils/netinit.h>
+
+#if defined(CONFIG_BOARDCTL) && defined(CONFIG_PM)
+#include <nuttx/power/pm.h>
+#endif
 
 #ifdef CONFIG_RPTUN
 #include <nuttx/rptun/rptun.h>
@@ -111,12 +120,18 @@ static int cmd_netinit(FAR struct action_manager_s *am,
 static int cmd_board_finalinit(FAR struct action_manager_s *am,
                                int argc, FAR char **argv);
 #endif
+#if defined(CONFIG_BOARDCTL) && defined(CONFIG_PM)
+static int cmd_pmconfig(FAR struct action_manager_s *am,
+                        int argc, FAR char **argv);
+#endif
 #ifdef CONFIG_RPTUN
 static int cmd_rptun(FAR struct action_manager_s *am,
                      int argc, FAR char **argv);
 #endif
 static int cmd_unlink(FAR struct action_manager_s *am,
                       int argc, FAR char **argv);
+static int cmd_wait(FAR struct action_manager_s *am,
+                    int argc, FAR char **argv);
 #ifndef CONFIG_DISABLE_MOUNTPOINT
 static int cmd_mount(FAR struct action_manager_s *am,
                      int argc, FAR char **argv);
@@ -164,6 +179,9 @@ static const struct cmd_map_s g_builtin[] =
 #ifdef CONFIG_NETUTILS_NETINIT
   {"netinit", 1, 1, cmd_netinit},
 #endif
+#if defined(CONFIG_BOARDCTL) && defined(CONFIG_PM)
+  {"pmconfig", 3, 4, cmd_pmconfig},
+#endif
 #ifdef CONFIG_RPTUN
   {"rptun", 3, 3, cmd_rptun},
 #endif
@@ -183,6 +201,7 @@ static const struct cmd_map_s g_builtin[] =
   {"umount", 2, 2, cmd_umount},
 #endif
   {"unlink", 2, 2, cmd_unlink},
+  {"wait", 2, 3, cmd_wait},
 };
 
 /****************************************************************************
@@ -382,6 +401,82 @@ static int cmd_rptun(FAR struct action_manager_s *am,
 }
 #endif
 
+#if defined(CONFIG_BOARDCTL) && defined(CONFIG_PM)
+static int cmd_pmconfig(FAR struct action_manager_s *am,
+                        int argc, FAR char **argv)
+{
+  struct boardioc_pm_ctrl_s ctrl;
+  int domain = 0;
+  int ret;
+
+  UNUSED(am);
+  memset(&ctrl, 0, sizeof(ctrl));
+
+  if (argc > 3)
+    {
+      FAR char *end;
+      long val;
+
+      val = strtol(argv[3], &end, 10);
+      if (end == argv[3] || *end != '\0' || val < 0 ||
+          val >= CONFIG_PM_NDOMAINS)
+        {
+          init_err("pmconfig: bad domain '%s'", argv[3]);
+          return -EINVAL;
+        }
+
+      domain = val;
+    }
+
+  ctrl.domain = domain;
+
+  if (!strcmp(argv[1], "stay"))
+    {
+      ctrl.action = BOARDIOC_PM_STAY;
+    }
+  else if (!strcmp(argv[1], "relax"))
+    {
+      ctrl.action = BOARDIOC_PM_RELAX;
+    }
+  else
+    {
+      init_err("pmconfig: bad action '%s'", argv[1]);
+      return -EINVAL;
+    }
+
+  if (!strcmp(argv[2], "normal"))
+    {
+      ctrl.state = PM_NORMAL;
+    }
+  else if (!strcmp(argv[2], "idle"))
+    {
+      ctrl.state = PM_IDLE;
+    }
+  else if (!strcmp(argv[2], "standby"))
+    {
+      ctrl.state = PM_STANDBY;
+    }
+  else if (!strcmp(argv[2], "sleep"))
+    {
+      ctrl.state = PM_SLEEP;
+    }
+  else
+    {
+      init_err("pmconfig: bad state '%s'", argv[2]);
+      return -EINVAL;
+    }
+
+  ret = boardctl(BOARDIOC_PM_CONTROL, (uintptr_t)&ctrl);
+  if (ret < 0)
+    {
+      ret = -errno;
+      init_err("pmconfig %s '%s' failed: %d", argv[1], argv[2], -ret);
+    }
+
+  return ret;
+}
+#endif
+
 static int cmd_unlink(FAR struct action_manager_s *am,
                       int argc, FAR char **argv)
 {
@@ -396,6 +491,65 @@ static int cmd_unlink(FAR struct action_manager_s *am,
     }
 
   return ret;
+}
+
+/* wait <path> [<timeout_ms>]
+ *
+ * Check for the existence of <path> with stat() every 10 ms and
+ * return when it is found.  <timeout_ms> is an integer number of
+ * milliseconds; it defaults to 5000.  When the timeout is reached,
+ * only warn and continue so a later command still runs.
+ */
+
+static int cmd_wait(FAR struct action_manager_s *am,
+                    int argc, FAR char **argv)
+{
+  int timeout_ms = 5000;
+  struct timespec start;
+  struct timespec diff;
+  struct timespec now;
+  struct stat st;
+  int waited;
+
+  UNUSED(am);
+
+  if (argc > 2)
+    {
+      FAR char *end;
+      long val;
+
+      val = strtol(argv[2], &end, 10);
+      if (end == argv[2] || *end != '\0' || val < 0 ||
+          val > INT_MAX)
+        {
+          init_err("wait: bad timeout '%s'", argv[2]);
+          return -EINVAL;
+        }
+
+      timeout_ms = val;
+    }
+
+  clock_gettime(CLOCK_MONOTONIC, &start);
+  for (; ; )
+    {
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      clock_timespec_subtract(&now, &start, &diff);
+      waited = TIMESPEC2MS(diff);
+
+      if (stat(argv[1], &st) == 0)
+        {
+          init_info("wait for '%s' took %d ms", argv[1], waited);
+          return 0;
+        }
+
+      if (waited >= timeout_ms)
+        {
+          init_warn("wait for '%s' timed out", argv[1]);
+          return 0;
+        }
+
+      usleep(10 * 1000);
+    }
 }
 
 #ifndef CONFIG_DISABLE_MOUNTPOINT

@@ -1,3 +1,24 @@
+############################################################################
+# apps/nshlib/Kconfig
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.  The
+# ASF licenses this file to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance with the
+# License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+############################################################################
 #
 # For a description of the syntax of this configuration file,
 # see the file kconfig-language.txt in the NuttX tools repository.
@@ -218,6 +239,7 @@ config NSH_NESTDEPTH
 config NSH_DISABLEBG
 	bool "Disable background commands"
 	default DEFAULT_SMALL
+	depends on !NSH_BUILTIN_AS_COMMAND
 	---help---
 		This can be set to 'y' to suppress support for background
 		commands.  This setting disables the 'nice' command prefix and
@@ -247,6 +269,7 @@ config NSH_PIPELINE
 	bool "Enable pipeline support"
 	default !DEFAULT_SMALL
 	depends on PIPES
+	depends on !NSH_DISABLEBG
 	---help---
 		Enable pipeline support for nsh.
 
@@ -268,7 +291,9 @@ config NSH_BUILTIN_AS_COMMAND
 	depends on BUILTIN
 	---help---
 		Enable to run builtin application directly without creating
-		a separate thread.
+		a separate thread.  This is incompatible with background
+		command execution (&) because builtin apps bypass the
+		nsh_fileapp/task_spawn path required for background jobs.
 
 config NSH_FILE_APPS
 	bool "Enable execution of program files"
@@ -674,7 +699,7 @@ config NSH_DISABLE_RPMSG
 config NSH_DISABLE_RPTUN
 	bool "Disable rptun"
 	default DEFAULT_SMALL
-	depends on RPTUN && !NSH_DISABLE_RPMSG
+	depends on RPTUN
 
 config NSH_DISABLE_VIRTIO
 	bool "Disable virtio"
@@ -719,6 +744,21 @@ config NSH_DISABLE_TOP
 	bool "Disable top"
 	default DEFAULT_SMALL
 	depends on !NSH_DISABLE_PS
+
+config NSH_TOP_TASKBUF_SIZE
+	int "top per-task I/O buffer size"
+	default 512
+	depends on !NSH_DISABLE_TOP
+	---help---
+		The 'top' command keeps one I/O buffer alive per task
+		simultaneously (all tasks are collected, sorted, then printed),
+		so peak heap usage is roughly (number of tasks) * this value.
+
+		Each buffer only needs to hold the concatenation of a single
+		task's status + loadavg + cmdline, which is typically a few
+		hundred bytes, so this can be much smaller than NSH_FILEIOSIZE.
+		If a task's combined output exceeds this size it will be
+		truncated (fields may be missing) but will not overflow.
 
 config NSH_DISABLE_TRUNCATE
 	bool "Disable truncate"

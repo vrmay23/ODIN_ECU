@@ -43,6 +43,7 @@
 #include <nuttx/semaphore.h>
 #include <nuttx/net/net.h>
 #include <nuttx/mm/iob.h>
+#include <nuttx/mm/mempool.h>
 
 #include "utils/utils.h"
 #include "udp/udp.h"
@@ -53,57 +54,13 @@
 
 /* This is the state of the global write buffer resource */
 
-NET_BUFPOOL_DECLARE(g_wrbuffer, sizeof(struct udp_wrbuffer_s),
-                    CONFIG_NET_UDP_NWRBCHAINS,
-                    CONFIG_NET_UDP_ALLOC_WRBCHAINS, 0);
+MEMPOOL_DEFINE(g_wrbuffer, sizeof(struct udp_wrbuffer_s),
+               CONFIG_NET_UDP_NWRBCHAINS, 0,
+               CONFIG_NET_UDP_ALLOC_WRBCHAINS);
 
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
-
-/****************************************************************************
- * Name: udp_wrbuffer_alloc
- *
- * Description:
- *   Allocate a UDP write buffer by taking a pre-allocated buffer from
- *   the free list.  This function is called from UDP logic when a buffer
- *   of UDP data is about to sent
- *
- * Input Parameters:
- *   None
- *
- * Assumptions:
- *   Called from user logic with the network locked.
- *
- ****************************************************************************/
-
-FAR struct udp_wrbuffer_s *udp_wrbuffer_alloc(void)
-{
-  FAR struct udp_wrbuffer_s *wrb;
-
-  /* We need to allocate two things:  (1) A write buffer structure and (2)
-   * at least one I/O buffer to start the chain.
-   *
-   * Allocate the write buffer structure first then the IOBG.  In order to
-   * avoid deadlocks, we will need to free the IOB first, then the write
-   * buffer
-   */
-
-  wrb = NET_BUFPOOL_ALLOC(g_wrbuffer);
-  DEBUGASSERT(wrb);
-
-  /* Now get the first I/O buffer for the write buffer structure */
-
-  wrb->wb_iob = net_ioballoc(false);
-  if (!wrb->wb_iob)
-    {
-      nerr("ERROR: Failed to allocate I/O buffer\n");
-      udp_wrbuffer_release(wrb);
-      return NULL;
-    }
-
-  return wrb;
-}
 
 /****************************************************************************
  * Name: udp_wrbuffer_timedalloc
@@ -112,7 +69,6 @@ FAR struct udp_wrbuffer_s *udp_wrbuffer_alloc(void)
  *   Allocate a UDP write buffer by taking a pre-allocated buffer from
  *   the free list.  This function is called from udp logic when a buffer
  *   of udp data is about to sent
- *   This function is wrapped version of udp_wrbuffer_alloc(),
  *   this wait will be terminated when the specified timeout expires.
  *
  * Input Parameters:
@@ -135,7 +91,12 @@ FAR struct udp_wrbuffer_s *udp_wrbuffer_timedalloc(unsigned int timeout)
    * buffer
    */
 
-  wrb = NET_BUFPOOL_TIMEDALLOC(g_wrbuffer, timeout);
+  wrb = mempool_allocate(&g_wrbuffer, timeout);
+  if (wrb != NULL)
+    {
+      memset(wrb, 0, sizeof(*wrb));
+    }
+
   if (wrb == NULL)
     {
       return NULL;
@@ -143,7 +104,7 @@ FAR struct udp_wrbuffer_s *udp_wrbuffer_timedalloc(unsigned int timeout)
 
   /* Now get the first I/O buffer for the write buffer structure */
 
-  wrb->wb_iob = net_iobtimedalloc(true, timeout);
+  wrb->wb_iob = iob_timedalloc(true, timeout);
 
   /* Did we get an IOB?  We should always get one except under some really
    * weird error conditions.
@@ -193,7 +154,12 @@ FAR struct udp_wrbuffer_s *udp_wrbuffer_tryalloc(void)
    * buffer
    */
 
-  wrb = NET_BUFPOOL_TRYALLOC(g_wrbuffer);
+  wrb = mempool_allocate(&g_wrbuffer, 0);
+  if (wrb != NULL)
+    {
+      memset(wrb, 0, sizeof(*wrb));
+    }
+
   if (wrb == NULL)
     {
       return NULL;
@@ -201,11 +167,10 @@ FAR struct udp_wrbuffer_s *udp_wrbuffer_tryalloc(void)
 
   /* Now get the first I/O buffer for the write buffer structure */
 
-  wrb->wb_iob =
 #ifdef CONFIG_NET_JUMBO_FRAME
-    iob_alloc_dynamic(len);
+  wrb->wb_iob = iob_alloc_dynamic(len);
 #else
-    iob_tryalloc(false);
+  wrb->wb_iob = iob_tryalloc(false);
 #endif
   if (!wrb->wb_iob)
     {
@@ -245,7 +210,7 @@ void udp_wrbuffer_release(FAR struct udp_wrbuffer_s *wrb)
 
   /* Then free the write buffer structure */
 
-  NET_BUFPOOL_FREE(g_wrbuffer, wrb);
+  mempool_release(&g_wrbuffer, wrb);
 }
 
 /****************************************************************************
@@ -293,7 +258,7 @@ uint32_t udp_wrbuffer_inqueue_size(FAR struct udp_conn_s *conn)
 
 int udp_wrbuffer_test(void)
 {
-  return NET_BUFPOOL_TEST(g_wrbuffer);
+  return (mempool_navail(&g_wrbuffer) > 0 ? OK : -ENOSPC);
 }
 
 #endif /* CONFIG_NET && CONFIG_NET_UDP && CONFIG_NET_UDP_WRITE_BUFFERS */

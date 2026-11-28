@@ -1,3 +1,24 @@
+############################################################################
+# drivers/spi/Kconfig
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.  The
+# ASF licenses this file to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance with the
+# License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+############################################################################
 #
 # For a description of the syntax of this configuration file,
 # see the file kconfig-language.txt in the NuttX tools repository.
@@ -233,6 +254,30 @@ config SPI_DRIVER
 		used to perform SPI bus transfers from applications.  The intent of
 		this driver is to support SPI testing.  It is not suitable for use
 		in any real driver application.
+
+config SPI_DUMMY
+	bool "Callback-backed dummy SPI bus"
+	default n
+	depends on SPI_EXCHANGE
+	---help---
+		Enable a dummy SPI lower-half intended for transport and
+		command-line validation. Board logic can register callback-backed
+		dummy devices on this bus without adding hardcoded devices to the
+		common driver.
+config SPI_RPMSG
+	bool "RPMSG SPI controller"
+	default n
+	depends on RPMSG && SPI_EXCHANGE
+	---help---
+		Enable an SPI lower-half that forwards SPI operations to a remote
+		NuttX instance over RPMSG.
+
+config SPI_RPMSG_SERVER
+	bool "RPMSG SPI server"
+	default n
+	depends on RPMSG && SPI_EXCHANGE
+	---help---
+		Export a local SPI lower-half to remote RPMSG SPI clients.
 
 config SPI_ICE40
 	bool "SPI iCE40 driver"

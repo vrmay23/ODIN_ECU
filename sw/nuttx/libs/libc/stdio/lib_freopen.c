@@ -32,6 +32,7 @@
 #include <unistd.h>
 
 #ifdef CONFIG_FDSAN
+#  include <stdint.h>
 #  include <android/fdsan.h>
 #endif
 
@@ -112,15 +113,29 @@ FAR FILE *freopen(FAR const char *path, FAR const char *mode,
 #ifndef CONFIG_STDIO_DISABLE_BUFFERING
       lib_rdflush_unlocked(stream);
 #endif
+#if CONFIG_NUNGET_CHARS > 0
+      /* Clear any characters pushed back onto the stream */
+
+      stream->fs_nungotten = 0;
+#endif
 
       funlockfile(stream);
 
       /* close the old fd */
 
 #ifdef CONFIG_FDSAN
-      android_fdsan_close_with_tag(fileno(stream),
+      /* Standard streams are fdsan-unowned; bypass fdsan as fclose() does. */
+
+      if (stream == stdin || stream == stdout || stream == stderr)
+        {
+          close(fileno(stream));
+        }
+      else
+        {
+          android_fdsan_close_with_tag(fileno(stream),
               android_fdsan_create_owner_tag(ANDROID_FDSAN_OWNER_TYPE_FILE,
                                              (uintptr_t)stream));
+        }
 #else
       close(fileno(stream));
 #endif
@@ -128,21 +143,27 @@ FAR FILE *freopen(FAR const char *path, FAR const char *mode,
       /* Open the new file and reused the fd */
 
       fd = open(path, oflags, 0666);
-#ifdef CONFIG_FDSAN
-      android_fdsan_exchange_owner_tag(fd, 0,
-          android_fdsan_create_owner_tag(ANDROID_FDSAN_OWNER_TYPE_FILE,
-                                        (uintptr_t)stream));
-#endif
       flockfile(stream);
       stream->fs_cookie = (FAR void *)(intptr_t)fd;
       funlockfile(stream);
 
-      /* To clear the stale fd */
+      /* Return on open failure before fdsan exchange: ioctl(-1) would
+       * set errno=EBADF and clobber the real failure cause.
+       */
 
       if (fd < 0)
         {
           return NULL;
         }
+
+#ifdef CONFIG_FDSAN
+      if (stream != stdin && stream != stdout && stream != stderr)
+        {
+          android_fdsan_exchange_owner_tag(fd, 0,
+              android_fdsan_create_owner_tag(ANDROID_FDSAN_OWNER_TYPE_FILE,
+                                             (uintptr_t)stream));
+        }
+#endif
 
       clearerr(stream);
       return stream;
@@ -168,6 +189,13 @@ FAR FILE *freopen(FAR const char *path, FAR const char *mode,
           return NULL;
         }
 
+      /* Write out buffered data before the mode changes, as POSIX
+       * requires, so that it is not dropped when the stream is no longer
+       * writable.
+       */
+
+      lib_fflush(stream);
+
       /* Set the new file mode for the file descriptor */
 
       ret = fcntl(fd, F_SETFL, oflags);
@@ -175,6 +203,10 @@ FAR FILE *freopen(FAR const char *path, FAR const char *mode,
         {
           return NULL;
         }
+
+      /* Set the new file mode for the file stream */
+
+      stream->fs_oflags = oflags;
 
       clearerr(stream);
       return stream;

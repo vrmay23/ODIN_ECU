@@ -35,6 +35,7 @@
 #include <string.h>
 #include <sys/boardctl.h>
 #include <sys/param.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #include <nuttx/usb/usbdev_trace.h>
@@ -56,6 +57,17 @@
                               (ts)->tv_nsec = ((ms) % 1000) * 1000000, (ts)))
 
 #define INIT_POLLER_RETRY_MS 100
+
+/* The build gives NXINIT_UMASK, the octal value of a non-empty
+ * CONFIG_SYSTEM_NXINIT_UMASK.  A digit that is not octal stops the build
+ * in the #if below.
+ */
+
+#ifdef NXINIT_UMASK
+#  if NXINIT_UMASK < 0 || NXINIT_UMASK > 0777
+#    error "CONFIG_SYSTEM_NXINIT_UMASK must be an octal number from 0 to 777"
+#  endif
+#endif
 
 /****************************************************************************
  * Private Functions
@@ -245,6 +257,12 @@ int main(int argc, FAR char *argv[])
   sigset_t mask;
   size_t i;
   int r;
+
+#ifdef NXINIT_UMASK
+  /* The file mode creation mask of every command and service */
+
+  umask(NXINIT_UMASK);
+#endif
 
 #ifdef CONFIG_BMP
   snprintf(ACTION_TRIGGER_KEY(&am), sizeof(ACTION_TRIGGER_KEY(&am)),

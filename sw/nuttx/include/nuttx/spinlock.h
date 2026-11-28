@@ -33,6 +33,8 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <string.h>
+#include <sched.h>
 
 #include <nuttx/compiler.h>
 #include <nuttx/irq.h>
@@ -90,6 +92,20 @@ void nxsched_critmon_busywait(bool state, FAR void *caller);
 #  define nxsched_critmon_busywait(state, caller)
 #endif
 
+#ifdef CONFIG_SPINLOCK_DEBUG
+void spinlock_mark_locking(FAR spinlock_debug_t *info);
+void spinlock_mark_locked(FAR spinlock_debug_t *info);
+void spinlock_mark_unlocked(FAR spinlock_debug_t *info);
+void spinlock_switch_context(FAR struct tcb_s *from);
+pid_t spinlock_get_holder(FAR spinlock_debug_t *info);
+#else
+#  define spinlock_mark_locking(info)
+#  define spinlock_mark_locked(info)
+#  define spinlock_mark_unlocked(info)
+#  define spinlock_switch_context(from)
+#  define spinlock_get_holder(info) INVALID_PROCESS_ID
+#endif
+
 /****************************************************************************
  * Public Data Types
  ****************************************************************************/
@@ -109,8 +125,8 @@ void nxsched_critmon_busywait(bool state, FAR void *caller);
  *
  ****************************************************************************/
 
-/* void spin_lock_init(FAR spinlock_t *lock); */
-#define spin_lock_init(l) do { *(l) = SP_UNLOCKED; } while (0)
+#define spin_lock_init(l) \
+  do { memset((FAR void *)(l), 0, sizeof(*(l))); } while (0)
 
 /****************************************************************************
  * Name: rspin_lock_init
@@ -127,10 +143,8 @@ void nxsched_critmon_busywait(bool state, FAR void *caller);
  *
  ****************************************************************************/
 
-static inline_function void rspin_lock_init(FAR rspinlock_t *lock)
-{
-  lock->val = 0;
-}
+#define rspin_lock_init(l) \
+   do { memset((FAR void *)l, 0, sizeof(*(l))); } while (0)
 
 /****************************************************************************
  * Name: spin_lock_notrace
@@ -166,7 +180,7 @@ void spin_lock_notrace(FAR volatile spinlock_t *lock)
       SPIN_WAIT();
     }
 #else /* CONFIG_TICKET_SPINLOCK */
-  while (atomic_xchg_acquire((FAR atomic_t *)lock, SP_LOCKED) == SP_LOCKED)
+  while (atomic_xchg_acquire(&lock->lock, 1) == 1)
     {
       SPIN_WAIT();
     }
@@ -206,6 +220,10 @@ void spin_lock_notrace(FAR volatile spinlock_t *lock);
 #ifdef CONFIG_SPINLOCK
 static inline_function void spin_lock(FAR volatile spinlock_t *lock)
 {
+  /* Mark that we want to hold lock */
+
+  spinlock_mark_locking(&lock->info);
+
   /* Notify that we are waiting for a spinlock */
 
   sched_note_spinlock_lock(lock);
@@ -217,6 +235,10 @@ static inline_function void spin_lock(FAR volatile spinlock_t *lock)
   /* Lock without trace note */
 
   spin_lock_notrace(lock);
+
+  /* Mark the spinlock has been locked */
+
+  spinlock_mark_locked(&lock->info);
 
   /* Get the lock, end counting busy-waiting */
 
@@ -244,8 +266,8 @@ static inline_function void spin_lock(FAR volatile spinlock_t *lock)
  *   lock - A reference to the spinlock object to lock.
  *
  * Returned Value:
- *   SP_LOCKED   - Failure, the spinlock was already locked
- *   SP_UNLOCKED - Success, the spinlock was successfully locked
+ *   false - Failure, the spinlock was already locked
+ *   true  - Success, the spinlock was successfully locked
  *
  * Assumptions:
  *   Not running at the interrupt level.
@@ -253,7 +275,7 @@ static inline_function void spin_lock(FAR volatile spinlock_t *lock)
  ****************************************************************************/
 
 #ifdef CONFIG_SPINLOCK
-static inline_function bool
+static inline_function noinstrument_function bool
 spin_trylock_notrace(FAR volatile spinlock_t *lock)
 {
 #ifdef CONFIG_TICKET_SPINLOCK
@@ -270,7 +292,7 @@ spin_trylock_notrace(FAR volatile spinlock_t *lock)
 
   return atomic_cmpxchg_acquire(&lock->next, &expected, expected + 1);
 #else /* CONFIG_TICKET_SPINLOCK */
-  return atomic_xchg_acquire((FAR atomic_t *)lock, SP_LOCKED) != SP_LOCKED;
+  return atomic_xchg_acquire(&lock->lock, 1) != 1;
 #endif /* CONFIG_TICKET_SPINLOCK */
 }
 #else
@@ -288,8 +310,8 @@ spin_trylock_notrace(FAR volatile spinlock_t *lock)
  *   lock - A reference to the spinlock object to lock.
  *
  * Returned Value:
- *   SP_LOCKED   - Failure, the spinlock was already locked
- *   SP_UNLOCKED - Success, the spinlock was successfully locked
+ *   false - Failure, the spinlock was already locked
+ *   true  - Success, the spinlock was successfully locked
  *
  * Assumptions:
  *   Not running at the interrupt level.
@@ -310,6 +332,10 @@ static inline_function bool spin_trylock(FAR volatile spinlock_t *lock)
   locked = spin_trylock_notrace(lock);
   if (locked)
     {
+      /* Mark the spinlock has been locked */
+
+      spinlock_mark_locked(&lock->info);
+
       /* Notify that we have the spinlock */
 
       sched_note_spinlock_locked(lock);
@@ -348,13 +374,13 @@ static inline_function bool spin_trylock(FAR volatile spinlock_t *lock)
  ****************************************************************************/
 
 #ifdef CONFIG_SPINLOCK
-static inline_function void
+static inline_function noinstrument_function void
 spin_unlock_notrace(FAR volatile spinlock_t *lock)
 {
 #ifdef CONFIG_TICKET_SPINLOCK
   atomic_set_release(&lock->owner, lock->owner + 1);
 #else
-  atomic_set_release((FAR atomic_t *)lock, SP_UNLOCKED);
+  atomic_set_release(&lock->lock, 0);
 #endif
   SPIN_KICK();
 }
@@ -382,6 +408,10 @@ spin_unlock_notrace(FAR volatile spinlock_t *lock)
 #ifdef CONFIG_SPINLOCK
 static inline_function void spin_unlock(FAR volatile spinlock_t *lock)
 {
+  /* Mark the spinlock has been unlocked */
+
+  spinlock_mark_unlocked(&lock->info);
+
   /* Unlock without trace note */
 
   spin_unlock_notrace(lock);
@@ -413,7 +443,7 @@ static inline_function void spin_unlock(FAR volatile spinlock_t *lock)
 #  define spin_is_locked(l) \
     (atomic_read(&(*l).owner) != atomic_read(&(*l).next))
 #else
-#  define spin_is_locked(l) (*(l) == SP_LOCKED)
+#  define spin_is_locked(l) (atomic_read(&(l)->lock) == 1)
 #endif
 
 /****************************************************************************
@@ -425,7 +455,7 @@ static inline_function void spin_unlock(FAR volatile spinlock_t *lock)
  ****************************************************************************/
 
 #ifdef CONFIG_SPINLOCK
-static inline_function
+static inline_function noinstrument_function
 irqstate_t spin_lock_irqsave_notrace(FAR volatile spinlock_t *lock)
 {
   irqstate_t flags;
@@ -452,7 +482,7 @@ irqstate_t spin_lock_irqsave_notrace(FAR volatile spinlock_t *lock)
  *     with kernel APIs which suspend a caller thread. (e.g. nxsem_wait)
  *
  *   If SMP is not enabled:
- *     This function is equivalent to up_irq_save().
+ *     This function is equivalent to irq_save().
  *
  * Input Parameters:
  *   lock - Caller specific spinlock. not NULL.
@@ -467,7 +497,11 @@ irqstate_t spin_lock_irqsave_notrace(FAR volatile spinlock_t *lock)
 static inline_function
 irqstate_t spin_lock_irqsave(FAR volatile spinlock_t *lock)
 {
-  irqstate_t flags;
+  irqstate_t flags = irq_save();
+
+  /* Mark that we want to hold lock */
+
+  spinlock_mark_locking(&lock->info);
 
   /* Notify that we are waiting for a spinlock */
 
@@ -479,7 +513,11 @@ irqstate_t spin_lock_irqsave(FAR volatile spinlock_t *lock)
 
   /* Lock without trace note */
 
-  flags = spin_lock_irqsave_notrace(lock);
+  spin_lock_notrace(lock);
+
+  /* Mark the spinlock has been locked */
+
+  spinlock_mark_locked(&lock->info);
 
   /* Get the lock, end counting busy-waiting */
 
@@ -492,7 +530,7 @@ irqstate_t spin_lock_irqsave(FAR volatile spinlock_t *lock)
   return flags;
 }
 #else
-#  define spin_lock_irqsave(l) ((void)(l), up_irq_save())
+#  define spin_lock_irqsave(l) ((void)(l), irq_save())
 #endif
 
 /****************************************************************************
@@ -508,7 +546,7 @@ irqstate_t spin_lock_irqsave(FAR volatile spinlock_t *lock)
  *     with kernel APIs which suspend a caller thread. (e.g. nxsem_wait)
  *
  *   If SMP is not enabled:
- *     This function is equivalent to up_irq_save() + sched_lock().
+ *     This function is equivalent to irq_save() + sched_lock().
  *
  * Input Parameters:
  *   lock - Caller specific spinlock. not NULL.
@@ -573,8 +611,23 @@ bool rspin_lock_is_recursive(FAR volatile rspinlock_t *lock)
 static inline_function
 bool rspin_lock_is_hold(FAR volatile rspinlock_t *lock)
 {
-  return RSPINLOCK_OWNER(atomic_read(&lock->val)) ==
-         (uint32_t)this_cpu() + 1u;
+  bool ret;
+
+  /* If this interface is not called while holding the rspinlock, the current
+   * task may be switched to another CPU during a context switch,
+   * leading to incorrect judgment.
+   */
+
+#ifdef CONFIG_SPINLOCK
+  irqstate_t flags = irq_save();
+  ret = RSPINLOCK_OWNER(atomic_read(&lock->val)) ==
+                        (uint32_t)this_cpu() + 1u;
+  irq_restore(flags);
+#else
+  ret = RSPINLOCK_COUNT(lock->local_val) > 0u;
+#endif
+
+  return ret;
 }
 
 /****************************************************************************
@@ -627,7 +680,7 @@ uint16_t rspin_lock_count(FAR volatile rspinlock_t *lock)
  * Name: rspin_lock_irqsave/rspin_lock_irqsave_nopreempt
  *
  * Description:
- *   Nest supported spinlock, can support UINT8_MAX max depth.
+ *   Nest supported spinlock, can support UINT16_MAX max depth.
  *   As we should not disable irq for long time, sched also locked.
  *   Similar feature with enter_critical_section, but isolate by instance.
  *
@@ -635,7 +688,7 @@ uint16_t rspin_lock_count(FAR volatile rspinlock_t *lock)
  *     Will take spinlock each cpu first call.
  *
  *   If SPINLOCK is not enabled:
- *     Equivalent to up_irq_save() + sched_lock().
+ *     Equivalent to irq_save() + sched_lock().
  *     Will only sched_lock once when first called.
  *
  * Input Parameters:
@@ -650,7 +703,7 @@ uint16_t rspin_lock_count(FAR volatile rspinlock_t *lock)
 #ifdef CONFIG_SPINLOCK
 #  ifdef CONFIG_SPINLOCK_INLINE
 SPINLOCK_INLINE noinstrument_function
-void rspin_lock(FAR rspinlock_t *lock)
+void rspin_lock_notrace(FAR rspinlock_t *lock)
 {
   uint32_t new_val;
   uint32_t old_val;
@@ -683,28 +736,58 @@ void rspin_lock(FAR rspinlock_t *lock)
           SPIN_WAIT();
         }
 
-      /* The local value shares the same memory location with the
-       * global atomic value. So if the atomic operation success,
-       * the local value should also change to the new_val.
-       */
-
       compiler_assume(lock->local_val == new_val);
+    }
+}
+
+SPINLOCK_INLINE
+void rspin_lock(FAR rspinlock_t *lock)
+{
+  uint32_t old_val;
+  uint32_t owner = (uint32_t)this_cpu() + 1u;
+
+  old_val = atomic_read(&lock->val);
+
+  /* Only trace first-time lock acquisition, not recursive */
+
+  if (RSPINLOCK_OWNER(old_val) != owner)
+    {
+      spinlock_mark_locking(&lock->info);
+      sched_note_spinlock_lock(lock);
+    }
+
+  rspin_lock_notrace(lock);
+
+  if (RSPINLOCK_OWNER(old_val) != owner)
+    {
+      spinlock_mark_locked(&lock->info);
+      sched_note_spinlock_locked(lock);
     }
 }
 #  else
 noinstrument_function
+void rspin_lock_notrace(FAR rspinlock_t *lock);
 void rspin_lock(FAR rspinlock_t *lock);
 #  endif
+
+static inline_function noinstrument_function
+irqstate_t rspin_lock_irqsave_notrace(FAR rspinlock_t *lock)
+{
+  irqstate_t flags = up_irq_save();
+  rspin_lock_notrace(lock);
+  return flags;
+}
 
 static inline_function
 irqstate_t rspin_lock_irqsave(FAR rspinlock_t *lock)
 {
-  irqstate_t flags = up_irq_save();
+  irqstate_t flags = irq_save();
   rspin_lock(lock);
   return flags;
 }
 #else
-#  define rspin_lock_irqsave(l) ((void)(l), up_irq_save())
+#  define rspin_lock_irqsave(l) ((void)(l), irq_save())
+#  define rspin_lock_irqsave_notrace(l) ((void)(l), up_irq_save())
 #endif
 
 static inline_function
@@ -729,7 +812,7 @@ irqstate_t rspin_lock_irqsave_nopreempt(FAR rspinlock_t *lock)
  *     Will take spinlock each cpu first call.
  *
  *   If SPINLOCK is not enabled:
- *     Equivalent to up_irq_save() + sched_lock().
+ *     Equivalent to irq_save() + sched_lock().
  *     Will only sched_lock once when first called.
  *
  * Input Parameters:
@@ -771,6 +854,8 @@ SPINLOCK_INLINE bool rspin_trylock(FAR rspinlock_t *lock)
 
       if (ret)
         {
+          spinlock_mark_locked(&lock->info);
+
           /* The local value shares the same memory location with the
            * global atomic value. So if the atomic operation success,
            * the local value should also change to the new_val.
@@ -788,15 +873,15 @@ bool rspin_trylock(FAR rspinlock_t *lock);
 
 #  define rspin_trylock_irqsave(l, f) \
     ({ \
-      (f) = up_irq_save(); \
+      (f) = irq_save(); \
       rspin_trylock(l) ? \
-      true : ({ up_irq_restore(f); false; }); \
+      true : ({ irq_restore(f); false; }); \
     })
 #else
 #  define rspin_trylock_irqsave(l, f) \
     ({ \
       (void)(l); \
-      (f) = up_irq_save(); \
+      (f) = irq_save(); \
       true; \
     })
 #endif
@@ -869,15 +954,15 @@ bool rspin_trylock(FAR rspinlock_t *lock);
 #ifdef CONFIG_SPINLOCK
 #  define spin_trylock_irqsave(l, f) \
 ({ \
-  f = up_irq_save(); \
+  f = irq_save(); \
   spin_trylock(l) ? \
-  true : ({ up_irq_restore(f); false; }); \
+  true : ({ irq_restore(f); false; }); \
 })
 #else
 #  define spin_trylock_irqsave(l, f) \
 ({ \
   (void)(l); \
-  f = up_irq_save(); \
+  f = irq_save(); \
   true; \
 })
 #endif /* CONFIG_SPINLOCK */
@@ -915,7 +1000,7 @@ bool rspin_trylock(FAR rspinlock_t *lock);
  ****************************************************************************/
 
 #ifdef CONFIG_SPINLOCK
-static inline_function
+static inline_function noinstrument_function
 void spin_unlock_irqrestore_notrace(FAR volatile spinlock_t *lock,
                                 irqstate_t flags)
 {
@@ -936,7 +1021,7 @@ void spin_unlock_irqrestore_notrace(FAR volatile spinlock_t *lock,
  *     to the previous call to spin_lock_irqsave(lock).
  *
  *   If SMP is not enabled:
- *     This function is equivalent to up_irq_restore().
+ *     This function is equivalent to irq_restore().
  *
  * Input Parameters:
  *   lock - Caller specific spinlock. not NULL
@@ -953,16 +1038,21 @@ void spin_unlock_irqrestore_notrace(FAR volatile spinlock_t *lock,
 static inline_function
 void spin_unlock_irqrestore(FAR volatile spinlock_t *lock, irqstate_t flags)
 {
+  /* Mark the spinlock has been unlocked */
+
+  spinlock_mark_unlocked(&lock->info);
+
   /* Unlock without trace note */
 
-  spin_unlock_irqrestore_notrace(lock, flags);
+  spin_unlock_notrace(lock);
 
   /* Notify that we are unlocking the spinlock */
 
   sched_note_spinlock_unlock(lock);
+  irq_restore(flags);
 }
 #else
-#  define spin_unlock_irqrestore(l, f) ((void)(l), up_irq_restore(f))
+#  define spin_unlock_irqrestore(l, f) ((void)(l), irq_restore(f))
 #endif
 
 /****************************************************************************
@@ -975,7 +1065,7 @@ void spin_unlock_irqrestore(FAR volatile spinlock_t *lock, irqstate_t flags)
  *     spin_unlock_irqrestore_nopreempt(lock).
  *
  *   If SMP is not enabled:
- *     This function is equivalent to up_irq_restore() + sched_unlock().
+ *     This function is equivalent to irq_restore() + sched_unlock().
  *
  * Input Parameters:
  *   lock - Caller specific spinlock. not NULL
@@ -1001,7 +1091,7 @@ void spin_unlock_irqrestore_nopreempt(FAR volatile spinlock_t *lock,
  * Name: rspin_unlock_irqrestore/rspin_unlock_irqrestore_nopreempt
  *
  * Description:
- *   Nest supported spinunlock, can support UINT8_MAX max depth.
+ *   Nest supported spinunlock, can support UINT16_MAX max depth.
  *   Should work with rspin_lock_irqsave_nopreempt().
  *   Similar feature with leave_critical_section, but isolate by instance.
  *
@@ -1009,7 +1099,7 @@ void spin_unlock_irqrestore_nopreempt(FAR volatile spinlock_t *lock,
  *     Will release spinlock each cpu last call.
  *
  *   If SPINLOCK is not enabled:
- *     Equivalent to sched_unlock() + up_irq_restore().
+ *     Equivalent to sched_unlock() + irq_restore().
  *     Will only sched_unlock once when last called.
  *
  * Input Parameters:
@@ -1025,8 +1115,8 @@ void spin_unlock_irqrestore_nopreempt(FAR volatile spinlock_t *lock,
  ****************************************************************************/
 
 #ifdef CONFIG_SPINLOCK
-static inline_function
-bool rspin_unlock(FAR rspinlock_t *lock)
+static inline_function noinstrument_function
+bool rspin_unlock_notrace(FAR rspinlock_t *lock)
 {
   bool     ret = false;
   uint32_t val = lock->local_val;
@@ -1049,17 +1139,51 @@ bool rspin_unlock(FAR rspinlock_t *lock)
 }
 
 static inline_function
+bool rspin_unlock(FAR rspinlock_t *lock)
+{
+  uint32_t val = lock->local_val;
+
+  /* Only trace final unlock, not recursive */
+
+  if (RSPINLOCK_COUNT(val) == 1u)
+    {
+      sched_note_spinlock_unlock(lock);
+      spinlock_mark_unlocked(&lock->info);
+    }
+
+  return rspin_unlock_notrace(lock);
+}
+
+static inline_function noinstrument_function
+void rspin_unlock_irqrestore_notrace(FAR rspinlock_t *lock,
+                                     irqstate_t flags)
+{
+  if (rspin_unlock_notrace(lock))
+    {
+      up_irq_restore(flags);
+    }
+}
+
+static inline_function
 void rspin_unlock_irqrestore(FAR rspinlock_t *lock, irqstate_t flags)
 {
   if (rspin_unlock(lock))
     {
-      up_irq_restore(flags);
+      irq_restore(flags);
     }
+  else
+    {
+      /* Not last unlock, irq_restore is not called, but we need to
+       * balance the crit_count that was incremented by irq_save()
+       * in the corresponding rspin_lock_irqsave().
+       */
 
-  /* If not last rspinlock restore,  up_irq_restore should not required */
+      nxsched_critmon_irqdisable(false, false, return_address(0));
+    }
 }
 #else
-#  define rspin_unlock_irqrestore(l, f) ((void)(l), up_irq_restore(f))
+#  define rspin_unlock_irqrestore(l, f) ((void)(l), irq_restore(f))
+#  define rspin_unlock_irqrestore_notrace(l, f) ((void)(l), up_irq_restore(f))
 #endif
 
 static inline_function
@@ -1082,6 +1206,12 @@ uint16_t rspin_breaklock(FAR rspinlock_t *lock)
 
   if (RSPINLOCK_OWNER(val) == owner)
     {
+      /* When context switch, we need to mark that current thread has
+       * enabled interrupt.
+       */
+
+      nxsched_critmon_irqdisable(false, true, return_address(0));
+
       oldcount        = RSPINLOCK_COUNT(val);
       lock->local_val = RSPINLOCK_VALUE(owner, 1u);
       rspin_unlock(lock);
@@ -1099,11 +1229,17 @@ void rspin_restorelock(FAR rspinlock_t *lock, uint16_t count)
       rspin_lock(lock);
       val = lock->local_val;
       lock->local_val = RSPINLOCK_VALUE(RSPINLOCK_OWNER(val), count);
+
+      /* When context switch, we need to mark that current thread has
+       * disabled interrupt.
+       */
+
+      nxsched_critmon_irqdisable(true, true, return_address(0));
     }
 }
 #else
 #  define rspin_breaklock(lock) (0)
-#  define rspin_restorelock(lock, count)
+#  define rspin_restorelock(lock, count) ((void)(count))
 #endif
 
 #ifdef CONFIG_RW_SPINLOCK
@@ -1124,7 +1260,8 @@ void rspin_restorelock(FAR rspinlock_t *lock, uint16_t count)
  *
  ****************************************************************************/
 
-#define rwlock_init(l) do { *(l) = RW_SP_UNLOCKED; } while(0)
+#define rwlock_init(l) \
+   do { memset((FAR void *)l, 0, sizeof(*(l))); } while (0)
 
 /****************************************************************************
  * Name: read_lock
@@ -1157,11 +1294,11 @@ SPINLOCK_INLINE void read_lock(FAR volatile rwlock_t *lock)
   nxsched_critmon_busywait(true, return_address(0));
   for (; ; )
     {
-      int32_t old = atomic_read(lock);
+      int32_t old = atomic_read(&lock->lock);
 
       if (old > RW_SP_WRITE_LOCKED)
         {
-          if (atomic_cmpxchg_acquire(lock, &old, old + 1))
+          if (atomic_cmpxchg_acquire(&lock->lock, &old, old + 1))
             {
               break;
             }
@@ -1211,14 +1348,14 @@ SPINLOCK_INLINE bool read_trylock(FAR volatile rwlock_t *lock)
 
   for (; ; )
     {
-      int32_t old = atomic_read(lock);
+      int32_t old = atomic_read(&lock->lock);
 
       if (old <= RW_SP_WRITE_LOCKED)
         {
           DEBUGASSERT(old == RW_SP_WRITE_LOCKED);
           break;
         }
-      else if (atomic_cmpxchg_acquire(lock, &old, old + 1))
+      else if (atomic_cmpxchg_acquire(&lock->lock, &old, old + 1))
         {
           ret = true;
           break;
@@ -1250,9 +1387,9 @@ bool read_trylock(FAR volatile rwlock_t *lock);
 
 static inline_function void read_unlock(FAR volatile rwlock_t *lock)
 {
-  DEBUGASSERT(atomic_read(lock) >= RW_SP_READ_LOCKED);
+  DEBUGASSERT(atomic_read(&lock->lock) >= RW_SP_READ_LOCKED);
 
-  atomic_sub_release(lock, 1);
+  atomic_sub_release(&lock->lock, 1);
   SPIN_KICK();
 }
 
@@ -1285,12 +1422,15 @@ static inline_function void read_unlock(FAR volatile rwlock_t *lock)
 #  ifdef CONFIG_SPINLOCK_INLINE
 SPINLOCK_INLINE void write_lock(FAR volatile rwlock_t *lock)
 {
+  /* Mark that we want to hold lock */
+
+  spinlock_mark_locking(&lock->info);
   nxsched_critmon_busywait(true, return_address(0));
 
   for (; ; )
     {
-      int zero = RW_SP_UNLOCKED;
-      if (atomic_cmpxchg_acquire((FAR atomic_int *)lock, &zero,
+      atomic_t zero = RW_SP_UNLOCKED;
+      if (atomic_cmpxchg_acquire(&lock->lock, &zero,
                                  RW_SP_WRITE_LOCKED))
         {
           break;
@@ -1298,6 +1438,8 @@ SPINLOCK_INLINE void write_lock(FAR volatile rwlock_t *lock)
 
       SPIN_WAIT();
     }
+
+  spinlock_mark_locked(&lock->info);
 
   nxsched_critmon_busywait(false, return_address(0));
 }
@@ -1333,9 +1475,15 @@ void write_lock(FAR volatile rwlock_t *lock);
 
 static inline_function bool write_trylock(FAR volatile rwlock_t *lock)
 {
-  int zero = RW_SP_UNLOCKED;
+  atomic_t zero = RW_SP_UNLOCKED;
+  bool ret = atomic_cmpxchg_acquire(&lock->lock, &zero, RW_SP_WRITE_LOCKED);
 
-  return atomic_cmpxchg_acquire(lock, &zero, RW_SP_WRITE_LOCKED);
+  if (ret)
+    {
+      spinlock_mark_locked(&lock->info);
+    }
+
+  return ret;
 }
 
 /****************************************************************************
@@ -1359,9 +1507,10 @@ static inline_function void write_unlock(FAR volatile rwlock_t *lock)
 {
   /* Ensure this cpu already get write lock */
 
-  DEBUGASSERT(atomic_read(lock) == RW_SP_WRITE_LOCKED);
+  DEBUGASSERT(atomic_read(&lock->lock) == RW_SP_WRITE_LOCKED);
 
-  atomic_set_release(lock, RW_SP_UNLOCKED);
+  spinlock_mark_unlocked(&lock->info);
+  atomic_set_release(&lock->lock, RW_SP_UNLOCKED);
   SPIN_KICK();
 }
 
@@ -1379,7 +1528,7 @@ static inline_function void write_unlock(FAR volatile rwlock_t *lock)
  *     with kernel APIs which suspend a caller thread. (e.g. nxsem_wait)
  *
  *   If SMP is not enabled:
- *     This function is equivalent to up_irq_save().
+ *     This function is equivalent to irq_save().
  *
  * Input Parameters:
  *   lock - Caller specific spinlock, not NULL.
@@ -1394,14 +1543,14 @@ static inline_function void write_unlock(FAR volatile rwlock_t *lock)
 static inline_function irqstate_t read_lock_irqsave(FAR rwlock_t *lock)
 {
   irqstate_t ret;
-  ret = up_irq_save();
+  ret = irq_save();
 
   read_lock(lock);
 
   return ret;
 }
 #else
-#  define read_lock_irqsave(l) ((void)(l), up_irq_save())
+#  define read_lock_irqsave(l) ((void)(l), irq_save())
 #endif
 
 /****************************************************************************
@@ -1414,7 +1563,7 @@ static inline_function irqstate_t read_lock_irqsave(FAR rwlock_t *lock)
  *     read_lock_irqsave(lock).
  *
  *   If SMP is not enabled:
- *     This function is equivalent to up_irq_restore().
+ *     This function is equivalent to irq_restore().
  *
  * Input Parameters:
  *   lock - Caller specific spinlock, not NULL.
@@ -1432,10 +1581,10 @@ static inline_function
 void read_unlock_irqrestore(rwlock_t *lock, irqstate_t flags)
 {
   read_unlock(lock);
-  up_irq_restore(flags);
+  irq_restore(flags);
 }
 #else
-#  define read_unlock_irqrestore(l, f) ((void)(l), up_irq_restore(f))
+#  define read_unlock_irqrestore(l, f) ((void)(l), irq_restore(f))
 #endif
 
 /****************************************************************************
@@ -1452,7 +1601,7 @@ void read_unlock_irqrestore(rwlock_t *lock, irqstate_t flags)
  *     with kernel APIs which suspend a caller thread. (e.g. nxsem_wait)
  *
  *   If SMP is not enabled:
- *     This function is equivalent to up_irq_save().
+ *     This function is equivalent to irq_save().
  *
  * Input Parameters:
  *   lock - Caller specific spinlock, not NULL.
@@ -1467,14 +1616,14 @@ void read_unlock_irqrestore(rwlock_t *lock, irqstate_t flags)
 static inline_function irqstate_t write_lock_irqsave(rwlock_t *lock)
 {
   irqstate_t ret;
-  ret = up_irq_save();
+  ret = irq_save();
 
   write_lock(lock);
 
   return ret;
 }
 #else
-#  define write_lock_irqsave(l) ((void)(l), up_irq_save())
+#  define write_lock_irqsave(l) ((void)(l), irq_save())
 #endif
 
 /****************************************************************************
@@ -1487,7 +1636,7 @@ static inline_function irqstate_t write_lock_irqsave(rwlock_t *lock)
  *     write_lock_irqsave(lock).
  *
  *   If SMP is not enabled:
- *     This function is equivalent to up_irq_restore().
+ *     This function is equivalent to irq_restore().
  *
  * Input Parameters:
  *   lock - Caller specific spinlock, not NULL.
@@ -1506,13 +1655,57 @@ void write_unlock_irqrestore(rwlock_t *lock, irqstate_t flags)
 {
   write_unlock(lock);
 
-  up_irq_restore(flags);
+  irq_restore(flags);
 }
 #else
-#  define write_unlock_irqrestore(l, f) ((void)(l), up_irq_restore(f))
+#  define write_unlock_irqrestore(l, f) ((void)(l), irq_restore(f))
 #endif
 
 #endif /* CONFIG_RW_SPINLOCK */
+
+/****************************************************************************
+ * Name: irq_save_nopreempt
+ *
+ * Description:
+ *     Disable local interrupts and disable preemption.
+ *
+ * Input Parameters:
+ *   lock - The spinlock to acquire
+ *
+ * Returned Value:
+ *   The previous IRQ state
+ *
+ ****************************************************************************/
+
+static inline_function
+irqstate_t irq_save_nopreempt(void)
+{
+  irqstate_t flags = irq_save();
+  sched_lock();
+
+  return flags;
+}
+
+/****************************************************************************
+ * Name: irq_restore_nopreempt
+ *
+ * Description:
+ *     Enable preemption and restore the interrupt state.
+ *
+ * Input Parameters:
+ *   flags  - flag of interrupts status
+ *
+ * Returned Value:
+ *   None
+ *
+ ****************************************************************************/
+
+static inline_function
+void irq_restore_nopreempt(irqstate_t flags)
+{
+  sched_unlock();
+  irq_restore(flags);
+}
 
 #if defined(__cplusplus)
 }

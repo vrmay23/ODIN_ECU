@@ -23,8 +23,21 @@ nsh
 
 Configures the NuttShell with USART1 as the serial console.
 
+can
+---
+
+FDCAN1 as a character driver (``/dev/can0``) at 250 kbit/s on the onboard
+CAN transceiver (CN18), with ``examples/can``.
+
+cansock
+-------
+
+FDCAN1 as a SocketCAN device (``can0``) at 250 kbit/s, with ``candump``
+and ``cansend``.
+
 jumbo
 -----
 
 Enables a broad set of NuttX features to provide additional build and runtime
-coverage.
+coverage.  DAC1 channel 1 (PA4) is registered as ``/dev/dac0`` and can be
+driven with the ``dac`` example.

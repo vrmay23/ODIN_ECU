@@ -1,24 +1,24 @@
-# ##############################################################################
+############################################################################
 # apps/crypto/wolfssl/Makefile
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# Licensed to the Apache Software Foundation (ASF) under one or more contributor
-# license agreements.  See the NOTICE file distributed with this work for
-# additional information regarding copyright ownership.  The ASF licenses this
-# file to you under the Apache License, Version 2.0 (the "License"); you may not
-# use this file except in compliance with the License.  You may obtain a copy of
-# the License at
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.  The
+# ASF licenses this file to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance with the
+# License.  You may obtain a copy of the License at
 #
-# http://www.apache.org/licenses/LICENSE-2.0
+#   http://www.apache.org/licenses/LICENSE-2.0
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
 # WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
-# License for the specific language governing permissions and limitations under
-# the License.
+# License for the specific language governing permissions and limitations
+# under the License.
 #
-# ##############################################################################
+############################################################################
 
 include $(APPDIR)/Make.defs
 
@@ -108,6 +108,15 @@ CSRCS += $(WOLFSSL_UNPACKNAME)/wolfcrypt/src/wc_port.c
 CSRCS += $(WOLFSSL_UNPACKNAME)/wolfcrypt/src/wolfevent.c
 CSRCS += $(WOLFSSL_UNPACKNAME)/wolfcrypt/src/wolfmath.c
 
+# QUIC support
+ifeq ($(CONFIG_NETUTILS_NGTCP2),y)
+
+CFLAGS += -DNETUTILS_NGTCP2
+CSRCS += $(WOLFSSL_UNPACKNAME)/src/quic.c
+CSRCS += $(WOLFSSL_UNPACKNAME)/wolfcrypt/src/evp.c
+
+endif
+
 CFLAGS += -DWOLFSSL_USER_SETTINGS
 
 ifneq ($(CONFIG_WOLFCRYPT_APPS),)
@@ -154,11 +163,14 @@ endif
 
 ifeq ($(CONFIG_WOLFSSL_APP_CLIENT_SERVER),y)
 wolfssl:
-	git clone git@github.com:wolfSSL/wolfssl.git $(WOLFSSL_UNPACKNAME)
+	git clone --depth 1 -b v$(WOLFSSL_VERSION)-stable git@github.com:wolfSSL/wolfssl.git $(WOLFSSL_UNPACKNAME)
 	git clone git@github.com:wolfSSL/wolfssl-examples.git $(WOLFSSL_EXAMPLESNAME)
 else
 wolfssl:
-	git clone git@github.com:wolfSSL/wolfssl.git $(WOLFSSL_UNPACKNAME)
+	git clone --depth 1 -b v$(WOLFSSL_VERSION)-stable git@github.com:wolfSSL/wolfssl.git $(WOLFSSL_UNPACKNAME)
+ifeq ($(CONFIG_NETUTILS_NGTCP2),y)
+	touch $(WOLFSSL_UNPACKNAME)/wolfssl/options.h
+endif
 endif
 
 context:: wolfssl

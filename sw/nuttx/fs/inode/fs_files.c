@@ -39,6 +39,7 @@
 
 #include <nuttx/fs/fs.h>
 #include <nuttx/kmalloc.h>
+#include <nuttx/mm/mempool.h>
 #include <nuttx/cancelpt.h>
 #include <nuttx/fs/ioctl.h>
 #include <nuttx/mutex.h>
@@ -56,9 +57,76 @@
 #include "inode/inode.h"
 #include "fs_heap.h"
 
+#if CONFIG_FS_PREALLOC_FILES > 0 || CONFIG_FS_ALLOC_FILES > 0
+/****************************************************************************
+ * Pre-processor Definitions
+ ****************************************************************************/
+
+#define FILE_POOL_BLOCKSIZE ALIGN_UP(sizeof(struct file), MM_ALIGN)
+
+/****************************************************************************
+ * Private Function Prototypes
+ ****************************************************************************/
+
+static FAR void *file_pool_alloc(FAR struct mempool_s *pool, size_t size);
+static void file_pool_free(FAR struct mempool_s *pool, FAR void *addr);
+static void file_pool_check(FAR struct mempool_s *pool, FAR void *addr);
+
+/****************************************************************************
+ * Private Data
+ ****************************************************************************/
+
+static char g_file_pool_buffer[CONFIG_FS_PREALLOC_FILES *
+  MEMPOOL_REALBLOCKSIZE(FILE_POOL_BLOCKSIZE) + MEMPOOL_HEADER_SIZE]
+  aligned_data(MM_ALIGN);
+
+static struct mempool_s g_file_mempool =
+{
+  .initialbase = g_file_pool_buffer,
+  .initialsize = sizeof(g_file_pool_buffer),
+  .blocksize   = FILE_POOL_BLOCKSIZE,
+  .expandsize  = CONFIG_FS_ALLOC_FILES *
+                 MEMPOOL_REALBLOCKSIZE(FILE_POOL_BLOCKSIZE) +
+                 MEMPOOL_HEADER_SIZE,
+  .name        = "file",
+  .alloc       = file_pool_alloc,
+  .free        = file_pool_free,
+  .check       = file_pool_check,
+};
+#endif
+
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
+
+#if CONFIG_FS_PREALLOC_FILES > 0 || CONFIG_FS_ALLOC_FILES > 0
+/****************************************************************************
+ * Name: file_pool_alloc
+ ****************************************************************************/
+
+static FAR void *file_pool_alloc(FAR struct mempool_s *pool, size_t size)
+{
+  return fs_heap_malloc(size);
+}
+
+/****************************************************************************
+ * Name: file_pool_free
+ ****************************************************************************/
+
+static void file_pool_free(FAR struct mempool_s *pool, FAR void *addr)
+{
+  fs_heap_free(addr);
+}
+
+/****************************************************************************
+ * Name: file_pool_check
+ ****************************************************************************/
+
+static void file_pool_check(FAR struct mempool_s *pool, FAR void *addr)
+{
+  DEBUGASSERT(fs_heap_member(addr));
+}
+#endif
 
 /****************************************************************************
  * Name: fdlist_limit
@@ -81,27 +149,41 @@ static inline int fdlist_limit(FAR struct fdlist *list)
  * Name: fdlist_get_by_index
  ****************************************************************************/
 
-static void fdlist_get_by_index(FAR struct fdlist *list,
-                                int l1, int l2,
-                                FAR struct file **filep,
-                                FAR struct fd **fdp)
+static FAR struct file *fdlist_get_by_index(FAR struct fdlist *list,
+                                            int l1, int l2,
+                                            FAR struct fd **fdp)
 {
-  FAR struct fd *fdp1;
+  FAR struct file *filep = NULL;
+  FAR struct fd *fdp1 = NULL;
   irqstate_t flags;
 
-  flags = spin_lock_irqsave_notrace(&list->fl_lock);
-  fdp1 = &list->fl_fds[l1][l2];
-  *filep = fdp1->f_file;
-  if (*filep != NULL)
+  if (list != NULL)
     {
-      atomic_add(&(*filep)->f_refs, 1);
+      /* Bound-check under the lock: fdlist_free() may detach the table
+       * at any time.
+       */
+
+      flags = spin_lock_irqsave_notrace(&list->fl_lock);
+      if (l1 >= 0 && l1 < list->fl_rows &&
+          l2 >= 0 && l2 < CONFIG_NFILE_DESCRIPTORS_PER_BLOCK)
+        {
+          fdp1  = &list->fl_fds[l1][l2];
+          filep = fdp1->f_file;
+          if (filep != NULL)
+            {
+              atomic_add(&filep->f_refs, 1);
+            }
+        }
+
+      spin_unlock_irqrestore_notrace(&list->fl_lock, flags);
     }
 
-  spin_unlock_irqrestore_notrace(&list->fl_lock, flags);
   if (fdp != NULL)
     {
       *fdp = fdp1;
     }
+
+  return filep;
 }
 
 /****************************************************************************
@@ -200,17 +282,20 @@ retry:
 }
 
 /****************************************************************************
- * Name: fdlist_uninstall
+ * Name: fdlist_clear_slot
+ *
+ * Description:
+ *   Detach the file from a descriptor slot and return it for the caller to
+ *   release.  The caller owns any required locking: fdlist_uninstall()
+ *   holds fl_lock, fdlist_free() runs on a detached private table.
+ *
  ****************************************************************************/
 
-static void fdlist_uninstall(FAR struct fdlist *list, FAR struct fd *fdp)
+static FAR struct file *fdlist_clear_slot(FAR struct fd *fdp)
 {
-  FAR struct file *filep = NULL;
-  irqstate_t flags;
+  FAR struct file *filep = fdp->f_file;
 
-  flags = spin_lock_irqsave_notrace(&list->fl_lock);
-
-  if (fdp->f_file != NULL)
+  if (filep != NULL)
     {
 #ifdef CONFIG_FDSAN
       fdp->f_tag_fdsan   = 0;
@@ -218,10 +303,23 @@ static void fdlist_uninstall(FAR struct fdlist *list, FAR struct fd *fdp)
 #ifdef CONFIG_FDCHECK
       fdp->f_tag_fdcheck = 0;
 #endif
-      filep              = fdp->f_file;
       fdp->f_file        = NULL;
     }
 
+  return filep;
+}
+
+/****************************************************************************
+ * Name: fdlist_uninstall
+ ****************************************************************************/
+
+static void fdlist_uninstall(FAR struct fdlist *list, FAR struct fd *fdp)
+{
+  FAR struct file *filep;
+  irqstate_t flags;
+
+  flags = spin_lock_irqsave_notrace(&list->fl_lock);
+  filep = fdlist_clear_slot(fdp);
   spin_unlock_irqrestore_notrace(&list->fl_lock, flags);
   file_put(filep);
 }
@@ -262,47 +360,6 @@ static void fdlist_install(FAR struct fdlist *list, int fd,
 }
 
 /****************************************************************************
- * Name: task_fssync
- ****************************************************************************/
-
-static void task_fssync(FAR struct tcb_s *tcb, FAR void *arg)
-{
-  FAR struct tcb_s *ctcb;
-  int pid = tcb->pid;
-  uint8_t rows;
-  int i;
-  int j;
-
-  if (tcb->group == NULL)
-    {
-      return;
-    }
-
-  rows = tcb->group->tg_fdlist.fl_rows;
-
-  for (i = 0; i < rows; i++)
-    {
-      for (j = 0; j < CONFIG_NFILE_DESCRIPTORS_PER_BLOCK; j++)
-        {
-          FAR struct file *filep;
-
-          ctcb = nxsched_get_tcb(pid);
-          if (ctcb == NULL || ctcb->group == NULL || ctcb != tcb)
-            {
-              return;
-            }
-
-          fdlist_get_by_index(&ctcb->group->tg_fdlist, i, j, &filep, NULL);
-          if (filep != NULL)
-            {
-              file_fsync(filep);
-              file_put(filep);
-            }
-        }
-    }
-}
-
-/****************************************************************************
  * Public Functions
  ****************************************************************************/
 
@@ -332,7 +389,17 @@ int fdlist_dup3(FAR struct fdlist *list, int fd1, int fd2, int flags)
   FAR struct fd *fdp1;
   int ret;
 
+  if (list == NULL)
+    {
+      return -EINVAL;
+    }
+
   if (fd1 == fd2)
+    {
+      return -EINVAL;
+    }
+
+  if ((flags & ~O_CLOEXEC) != 0)
     {
       return -EINVAL;
     }
@@ -341,11 +408,15 @@ int fdlist_dup3(FAR struct fdlist *list, int fd1, int fd2, int flags)
   fd2 = fdcheck_restore(fd2);
 #endif
 
-  /* Get the file descriptor list.  It should not be NULL in this context. */
-
   if (fd2 < 0 || fd2 >= fdlist_limit(list))
     {
       return -EBADF;
+    }
+
+  ret = fdlist_get2(list, fd1, &filep1, &fdp1);
+  if (ret < 0)
+    {
+      return ret;
     }
 
   if (fd2 >= fdlist_count(list))
@@ -354,14 +425,9 @@ int fdlist_dup3(FAR struct fdlist *list, int fd1, int fd2, int flags)
                           fd2 / CONFIG_NFILE_DESCRIPTORS_PER_BLOCK + 1);
       if (ret < 0)
         {
+          file_put(filep1);
           return ret;
         }
-    }
-
-  ret = fdlist_get2(list, fd1, &filep1, &fdp1);
-  if (ret < 0)
-    {
-      return ret;
     }
 
   fdlist_install(list, fd2, filep1, fdp1, flags, false);
@@ -401,7 +467,7 @@ void fdlist_init(FAR struct fdlist *list)
  *
  ****************************************************************************/
 
-#ifdef CONFIG_SCHED_DUMP_ON_EXIT
+#ifdef CONFIG_SCHED_DUMP_FDLIST
 void fdlist_dump(FAR struct fdlist *list)
 {
   FAR char *path;
@@ -480,30 +546,45 @@ void fdlist_dump(FAR struct fdlist *list)
 
 void fdlist_free(FAR struct fdlist *list)
 {
+  FAR struct fd **fds;
+  irqstate_t flags;
+  int rows;
   int i;
   int j;
 
-  /* Close each file descriptor .. Normally, you would need take the list
-   * mutex, but it is safe to ignore the mutex in this context
-   * because there should not be any references in this context.
+  /* The TCB stays reachable through the pid hash until
+   * nxsched_releasepid(), so detach the table first: a concurrent
+   * fdlist_get() then sees an empty list, never a freed row.  The
+   * detached table is private, so tear it down without the lock.
    */
 
-  for (i = list->fl_rows - 1; i >= 0; i--)
+  flags = spin_lock_irqsave_notrace(&list->fl_lock);
+  fds  = list->fl_fds;
+  rows = list->fl_rows;
+  list->fl_rows  = 0;
+  list->fl_fds   = &list->fl_prefd;
+  list->fl_prefd = list->fl_prefds;
+  spin_unlock_irqrestore_notrace(&list->fl_lock, flags);
+
+  for (i = rows - 1; i >= 0; i--)
     {
       for (j = CONFIG_NFILE_DESCRIPTORS_PER_BLOCK - 1; j >= 0; j--)
         {
-          fdlist_close(list, i * CONFIG_NFILE_DESCRIPTORS_PER_BLOCK + j);
+          FAR struct fd *fdp = &fds[i][j];
+          FAR struct file *filep = fdlist_clear_slot(fdp);
+
+          file_put(filep);
         }
 
-      if (i != 0)
+      if (fds[i] != list->fl_prefds)
         {
-          fs_heap_free(list->fl_fds[i]);
+          fs_heap_free(fds[i]);
         }
     }
 
-  if (list->fl_fds != &list->fl_prefd)
+  if (fds != &list->fl_prefd)
     {
-      fs_heap_free(list->fl_fds);
+      fs_heap_free(fds);
     }
 }
 
@@ -548,24 +629,14 @@ int fdlist_count(FAR struct fdlist *list)
 int fdlist_get2(FAR struct fdlist *list, int fd,
                 FAR struct file **filep, FAR struct fd **fdp)
 {
-  if (list == NULL)
-    {
-      return -EINVAL;
-    }
-
 #ifdef CONFIG_FDCHECK
   fd = fdcheck_restore(fd);
 #endif
 
-  if (fd < 0 || fd >= fdlist_count(list))
-    {
-      return -EBADF;
-    }
-
-  fdlist_get_by_index(list,
-                      fd / CONFIG_NFILE_DESCRIPTORS_PER_BLOCK,
-                      fd % CONFIG_NFILE_DESCRIPTORS_PER_BLOCK,
-                      filep, fdp);
+  *filep = fdlist_get_by_index(list,
+                               fd / CONFIG_NFILE_DESCRIPTORS_PER_BLOCK,
+                               fd % CONFIG_NFILE_DESCRIPTORS_PER_BLOCK,
+                               fdp);
   if (*filep == NULL)
     {
       return -EBADF;
@@ -597,14 +668,17 @@ int fdlist_dupfile(FAR struct fdlist *list, int oflags, int minfd,
   int i;
   int j;
 
-  DEBUGASSERT(filep);
+  if (list == NULL || filep == NULL || minfd < 0)
+    {
+      return -EINVAL;
+    }
 
 #ifdef CONFIG_FDCHECK
   minfd = fdcheck_restore(minfd);
 #endif
 
   limit = fdlist_limit(list);
-  if (minfd >= limit)
+  if (minfd < 0 || minfd >= limit)
     {
       return -EINVAL;
     }
@@ -767,7 +841,7 @@ int fdlist_copy(FAR struct fdlist *plist, FAR struct fdlist *clist,
             }
 #endif
 
-          fdlist_get_by_index(plist, i, j, &filep, &fdp);
+          filep = fdlist_get_by_index(plist, i, j, &fdp);
           if (filep == NULL)
             {
               continue;
@@ -829,7 +903,11 @@ int fdlist_copy(FAR struct fdlist *plist, FAR struct fdlist *clist,
 
 FAR struct file *file_allocate(void)
 {
+#if CONFIG_FS_PREALLOC_FILES > 0 || CONFIG_FS_ALLOC_FILES > 0
+  return mempool_zallocate(&g_file_mempool, 0);
+#else
   return fs_heap_zalloc(sizeof(struct file));
+#endif
 }
 
 /****************************************************************************
@@ -842,7 +920,11 @@ FAR struct file *file_allocate(void)
 
 void file_deallocate(FAR struct file *filep)
 {
+#if CONFIG_FS_PREALLOC_FILES > 0 || CONFIG_FS_ALLOC_FILES > 0
+  mempool_release(&g_file_mempool, filep);
+#else
   fs_heap_free(filep);
+#endif
 }
 
 /****************************************************************************
@@ -921,7 +1003,7 @@ int file_put(FAR struct file *filep)
           ferr("ERROR: fs putfilep file_close() failed: %d\n", ret);
         }
 
-      fs_heap_free(filep);
+      file_deallocate(filep);
     }
 
   return ret;
@@ -957,7 +1039,7 @@ int fdlist_dup2(FAR struct fdlist *list, int fd1, int fd2)
       FAR struct file *filep;
       int ret;
 
-      ret = file_get(fd1, &filep);
+      ret = fdlist_get2(list, fd1, &filep, NULL);
       if (ret < 0)
         {
           return ret;
@@ -1016,18 +1098,4 @@ int fdlist_close(FAR struct fdlist *list, int fd)
    */
 
   return file_put(filep);
-}
-
-/****************************************************************************
- * Name: sync
- *
- * Description:
- *   sync() causes all pending modifications to filesystem metadata and
- *   cached file data to be written to the underlying filesystems.
- *
- ****************************************************************************/
-
-void sync(void)
-{
-  nxsched_foreach(task_fssync, NULL);
 }

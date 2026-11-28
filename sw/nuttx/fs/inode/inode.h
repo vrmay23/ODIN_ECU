@@ -431,7 +431,13 @@ int inode_remove(FAR const char *path);
  *
  ****************************************************************************/
 
-void inode_addref(FAR struct inode *inode);
+static inline void inode_addref(FAR struct inode *inode)
+{
+  if (inode)
+    {
+      atomic_add(&inode->i_crefs, 1);
+    }
+}
 
 /****************************************************************************
  * Name: inode_release
@@ -529,7 +535,7 @@ int fs_checkopenperm(uid_t owner, gid_t group, mode_t mode, int oflags);
  *
  ****************************************************************************/
 
-int foreach_inode(foreach_inode_t handler, FAR void *arg);
+int foreach_inode(foreach_inode_t handler, FAR void *arg, bool readonly);
 
 /****************************************************************************
  * Name: inode_hash
@@ -587,6 +593,23 @@ static inline int dir_fstat(FAR struct file *filep, FAR struct stat *buf)
 }
 #else
 int dir_fstat(FAR struct file *filep, FAR struct stat *buf);
+#endif
+
+/****************************************************************************
+ * Name: dir_isdirectory
+ *
+ * Description:
+ *   Return true if filep is a directory opened with open().
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_DISABLE_DIRECTORY_OPERATIONS
+static inline bool dir_isdirectory(FAR struct file *filep)
+{
+  return false;
+}
+#else
+bool dir_isdirectory(FAR struct file *filep);
 #endif
 
 /****************************************************************************

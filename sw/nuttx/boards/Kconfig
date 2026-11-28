@@ -1,3 +1,24 @@
+############################################################################
+# boards/Kconfig
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.  The
+# ASF licenses this file to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance with the
+# License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+############################################################################
 #
 # For a description of the syntax of this configuration file,
 # see the file kconfig-language.txt in the NuttX tools repository.
@@ -595,6 +616,16 @@ config ARCH_BOARD_ESP32S3_EYE
 		The ESP32-S3-EYE is a small-sized AI development board produced by Espressif
 		featuring the ESP32-S3 CPU with a 2-Megapixel camera, an LCD display,
 		a microphone, an 8 MB Octal PSRAM and an 8 MB flash.
+
+config ARCH_BOARD_ESP32S3_R8
+	bool "Espressif ESP32-S3-R8 Board"
+	depends on ARCH_CHIP_ESP32S3WROOM1N4 || ARCH_CHIP_ESP32S3WROOM2N32R8V || ARCH_CHIP_ESP32S3CUSTOM
+	select ARCH_HAVE_LEDS
+	select ARCH_HAVE_BUTTONS
+	select ARCH_HAVE_IRQBUTTONS if ESPRESSIF_GPIO_IRQ
+	---help---
+		The ESP32-S3-R8 is a variant of the ESP32-S3-EYE board featuring an
+		ESP32-S3-WROOM-2-N32R8V module with 8 MB Octal PSRAM and an LCD display.
 
 config ARCH_BOARD_ESP32S3_LCD_EV
 	bool "Espressif ESP32-S3-LCD-EV Board"
@@ -2840,12 +2871,28 @@ config ARCH_BOARD_SABRE_6QUAD
 		This options selects support for NuttX on the NXP/Freescale Sabre
 		board featuring the iMX 6Quad CPU.
 
+config ARCH_BOARD_QEMU_RH850_U2C
+	bool "QEMU rh850-u2c machine"
+	depends on ARCH_CHIP_R7F702600
+	select ARCH_HAVE_POWEROFF
+	select ARCH_HAVE_RESET
+	---help---
+		This options selects support for NuttX on the QEMU rh850-u2c
+		machine, the Renesas RH850/U2C8 (R7F702600) with its G4KH CPU0.
+
 config ARCH_BOARD_A2G_TC397_5V_TFT
 	bool "Infineon's AURIX TC397 board: KIT_A2G_TC397_5V_TFT"
-	depends on ARCH_CHIP_TC39X
+	depends on ARCH_CHIP_TC397
 	---help---
 		This options selects support for NuttX on the Infineon's AURIX board
 		board featuring the TC397 6Quad CPU.
+
+config ARCH_BOARD_A2G_TC375_LITE
+	bool "Infineon's AURIX TC375 board: KIT_A2G_TC375_LITE"
+	depends on ARCH_CHIP_TC375
+	---help---
+		This options selects support for NuttX on the Infineon's AURIX board
+		board featuring the TC375 3-core CPU.
 
 config ARCH_BOARD_TRIBOARD_TC4X9_COM
 	bool "Infineon's AURIX TC4DA board: TRIBOARD_TC4X9_COM"
@@ -2853,6 +2900,13 @@ config ARCH_BOARD_TRIBOARD_TC4X9_COM
 	---help---
 		This options selects support for NuttX on the Infineon's AURIX board
 		board featuring the TC4DA 6Quad CPU.
+
+config ARCH_BOARD_A3G_TC4D7_LITE
+	bool "Infineon's AURIX TC4D7 board: KIT_A3G_TC4D7_LITE"
+	depends on ARCH_CHIP_TC4DX
+	---help---
+		This options selects support for NuttX on the Infineon's AURIX board
+		board featuring the TC4D7 6-core CPU.
 
 config ARCH_BOARD_QEMU_ARMV7A
 	bool "Qemu ARMv7a CPUs board"
@@ -2886,6 +2940,14 @@ config ARCH_BOARD_QEMU_ARMV7R
 	---help---
 		This selects support for NuttX on the QEMU ARMv7r + virt
 		board featuring the qemu ARMv7r CPUs.
+
+config ARCH_BOARD_QEMU_ARMV8R_AARCH32
+	bool "Qemu ARMv8r CPUs board"
+	depends on ARCH_CHIP_QEMU_ARM
+	select ARCH_HAVE_IRQBUTTONS
+	---help---
+		This selects support for NuttX on the QEMU ARMv8r + virt
+		board featuring the qemu ARMv8r aarch32 CPUs.
 
 config ARCH_BOARD_PINEPHONE
 	bool "PINE64 PinePhone"
@@ -4218,6 +4280,7 @@ config ARCH_BOARD
 	default "esp32s3-m5-cardputer"         if ARCH_BOARD_ESP32S3_M5_CARDPUTER
 	default "esp32s3-8048S043"             if ARCH_BOARD_ESP32S3_8048S043
 	default "esp32s3-eye"                  if ARCH_BOARD_ESP32S3_EYE
+	default "esp32s3-r8"                   if ARCH_BOARD_ESP32S3_R8
 	default "esp32s3-meadow"               if ARCH_BOARD_ESP32S3_MEADOW
 	default "esp32s3-lcd-ev"               if ARCH_BOARD_ESP32S3_LCD_EV
 	default "esp32s3-lhcbit"               if ARCH_BOARD_ESP32S3_LHCBIT
@@ -4452,12 +4515,16 @@ config ARCH_BOARD
 	default "starpro64"                    if ARCH_BOARD_EIC7700X_STARPRO64
 	default "eic7700-evb"                  if ARCH_BOARD_EIC7700X_EVB
 	default "sabre-6quad"                  if ARCH_BOARD_SABRE_6QUAD
+	default "qemu-rh850-u2c"               if ARCH_BOARD_QEMU_RH850_U2C
 	default "a2g-tc397-5v-tft"             if ARCH_BOARD_A2G_TC397_5V_TFT
+	default "a2g-tc375-lite"               if ARCH_BOARD_A2G_TC375_LITE
 	default "triboard_tc4x9_com"           if ARCH_BOARD_TRIBOARD_TC4X9_COM
+	default "a3g-tc4d7-lite"               if ARCH_BOARD_A3G_TC4D7_LITE
 	default "qemu-armv7a"                  if ARCH_BOARD_QEMU_ARMV7A
 	default "rtl8730e_evb"                     if ARCH_BOARD_RTL8730E_EVB
 	default "qemu-armv7r"                  if ARCH_BOARD_QEMU_ARMV7R
 	default "qemu-armv8a"                  if ARCH_BOARD_QEMU_ARMV8A
+	default "qemu-armv8r-aarch32"          if ARCH_BOARD_QEMU_ARMV8R_AARCH32
 	default "pinephone"                    if ARCH_BOARD_PINEPHONE
 	default "pinephonepro"                 if ARCH_BOARD_PINEPHONE_PRO
 	default "orangepi-5-pro"               if ARCH_BOARD_ORANGEPI_5_PRO
@@ -4698,8 +4765,17 @@ endif
 if ARCH_BOARD_SABRE_6QUAD
 source "boards/arm/imx6/sabre-6quad/Kconfig"
 endif
+if ARCH_BOARD_QEMU_RH850_U2C
+source "boards/rh850/u2c/qemu-rh850-u2c/Kconfig"
+endif
 if ARCH_BOARD_A2G_TC397_5V_TFT
-source "boards/tricore/tc3xx/a2g-tc397-5v-tft/Kconfig"
+source "boards/tricore/tc3x/a2g-tc397-5v-tft/Kconfig"
+endif
+if ARCH_BOARD_A2G_TC375_LITE
+source "boards/tricore/tc3x/a2g-tc375-lite/Kconfig"
+endif
+if ARCH_BOARD_A3G_TC4D7_LITE
+source "boards/tricore/tc4x/a3g-tc4d7-lite/Kconfig"
 endif
 if ARCH_BOARD_MPS2_AN500
 source "boards/arm/mps/mps2-an500/Kconfig"
@@ -4727,6 +4803,9 @@ source "boards/arm/rtl8730e/rtl8730e_evb/Kconfig"
 endif
 if ARCH_BOARD_QEMU_ARMV8A
 source "boards/arm64/qemu/qemu-armv8a/Kconfig"
+endif
+if ARCH_BOARD_QEMU_ARMV8R_AARCH32
+source "boards/arm/qemu/qemu-armv8r-aarch32/Kconfig"
 endif
 if ARCH_BOARD_PINEPHONE
 source "boards/arm64/a64/pinephone/Kconfig"
@@ -5677,6 +5756,9 @@ endif
 if ARCH_BOARD_ESP32S3_EYE
 source "boards/xtensa/esp32s3/esp32s3-eye/Kconfig"
 endif
+if ARCH_BOARD_ESP32S3_R8
+source "boards/xtensa/esp32s3/esp32s3-r8/Kconfig"
+endif
 if ARCH_BOARD_ESP32S3_MEADOW
 source "boards/xtensa/esp32s3/esp32s3-meadow/Kconfig"
 endif
@@ -5977,6 +6059,25 @@ config BOARD_CRASHDUMP_CUSTOM
 		Enable save crash dump info with custom method. only work with
 		board_crashdump api.
 
+config BOARD_COREDUMP_CPUID
+	int "The Coredump CPU ID"
+	default -1
+	depends on BMP && (!BOARD_CRASHDUMP_NONE || BOARD_CRASHDUMP_CUSTOM)
+	---help---
+		Specify which CPU is responsible for executing coredump in BMP
+		(Bound Multi-Processing) mode. In BMP mode, multiple CPUs may
+		trigger a panic simultaneously. Without this setting, each CPU
+		could attempt to perform a coredump at the same time, leading to
+		output corruption or resource conflicts (e.g., contention on the
+		syslog or storage device).
+
+		By setting this to a valid CPU ID (e.g., 0), only the designated
+		CPU will execute the coredump logic; other CPUs will skip it.
+
+		Set to -1 (default) to allow any CPU to perform the coredump,
+		which preserves the original behavior for single-core or SMP
+		configurations.
+
 config BOARD_COREDUMP_DEVPATH
 	string "Save Core Dump data with device PATH"
 	depends on BOARD_COREDUMP_BLKDEV || BOARD_COREDUMP_MTDDEV
@@ -6190,7 +6291,7 @@ config BOARDCTL_USBDEVCTRL
 config BOARDCTL_IRQ_AFFINITY
 	bool "Set an IRQ affinity to CPUs by software"
 	default n
-	depends on SMP
+	depends on !UP
 	---help---
 		Enables support for Set an IRQ affinity to CPUs by software.
 

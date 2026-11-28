@@ -29,6 +29,7 @@
 #include <string.h>
 #include <assert.h>
 #include <stdlib.h>
+#include <termios.h>
 
 #ifdef CONFIG_NSH_BUILTIN_APPS
 #  include <nuttx/lib/builtin.h>
@@ -304,8 +305,9 @@ static const struct cmdmap_s g_cmdmap[] =
     "[dns <dns-address>] [hw <hw-mac>] [up|down]"),
 #  endif
 #  if defined(CONFIG_NET_VLAN) && !defined(CONFIG_NSH_DISABLE_VCONFIG)
-  CMD_MAP("vconfig", cmd_vconfig, 3, 5,
-    "[add iface-name vlan-id [pcp]]|[rem vlan-name]"),
+  CMD_MAP("vconfig", cmd_vconfig, 3, 7,
+    "[add iface-name vlan-id [pcp [rx-type [rx-priority]]]]"
+    "|[rem vlan-name]"),
 #  endif
 #  ifndef CONFIG_NSH_DISABLE_IFUPDOWN
   CMD_MAP("ifdown",   cmd_ifdown,   2, 2, "<interface>"),
@@ -558,9 +560,8 @@ static const struct cmdmap_s g_cmdmap[] =
 #endif
 
 #if defined(CONFIG_RPTUN) && !defined(CONFIG_NSH_DISABLE_RPTUN)
-  CMD_MAP("rptun",    cmd_rptun,    2, 7,
-    "<start|stop|reset|dump|ping|test> <path|all>"
-    " [value|times length ack sleep]"),
+  CMD_MAP("rptun",    cmd_rptun,    2, 4,
+    "<start|stop|reset|dump> <path|all> [value|mask]"),
 #endif
 
 #ifndef CONFIG_NSH_DISABLE_SET
@@ -671,11 +672,13 @@ static const struct cmdmap_s g_cmdmap[] =
 #endif
 
 #if defined(CONFIG_DRIVERS_VIRTIO) && !defined(CONFIG_NSH_DISABLE_VIRTIO)
-  CMD_MAP("virtio",   cmd_virtio,   2, 3, "dump [type]"),
+  CMD_MAP("virtio",   cmd_virtio,   2, 6,
+          "dump [type] | ping <name> <times> <len> <period(ms)>"),
 #endif
 
 #if defined(CONFIG_DRIVERS_VHOST) && !defined(CONFIG_NSH_DISABLE_VHOST)
-  CMD_MAP("vhost",    cmd_vhost,    2, 3, "dump [type]"),
+  CMD_MAP("vhost",    cmd_vhost,    2, 6,
+          "dump [type] | ping <name> <times> <len> <period(ms)>"),
 #endif
 
 #if !defined(CONFIG_DISABLE_MOUNTPOINT)
@@ -1314,7 +1317,22 @@ int nsh_command(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char *argv[])
       builtin = builtin_for_index(index);
       if (builtin != NULL)
         {
-          return (builtin->main)(argc, (FAR char **)argv);
+          int tc = 0;
+          int ret;
+
+          if (vtbl->isctty)
+            {
+              tc = nsh_ioctl(vtbl, TIOCSCTTY, getpid());
+            }
+
+          ret = (builtin->main)(argc, (FAR char **)argv);
+
+          if (vtbl->isctty && tc == 0)
+            {
+              nsh_ioctl(vtbl, TIOCNOTTY, 0);
+            }
+
+          return ret;
         }
     }
 #endif

@@ -194,7 +194,6 @@ static const char *g_white_prefix[] =
   "Dl_info", /* Ref:  include/dlfcn.h */
   "Elf",     /* Ref:  include/elf.h, include/elf32.h, include/elf64.h */
   "GL",      /* Ref:  apps/graphics/tinygl/tinygl/include/GL/gl.h */
-  "Ifx",     /* Ref:  arch/tricore/src */
   "PDC_",    /* Ref:  apps/include/graphics/curses.h */
   "PRId",    /* Ref:  inttypes.h */
   "PRIi",    /* Ref:  inttypes.h */
@@ -239,11 +238,17 @@ static const char *g_white_prefix[] =
 
   "R_IOPORT_",
   "R_SCI_B_UART_",
+  "R_SCI_B_I2C_",
+  "R_RIIC_",
+  "R_CANFD_",
   "R_FSP_",
+  "R_GPT_",
   "RCR",
   "R_BSP",
   "R_CPG",
+  "R_XSPI_",
   "RSP_INT_STSn",
+  "R_RTC",
 
   /* Ref:  apps/system/microros, apps/examples/microros_*
    * ROS 2 standard message package names and rosidl scalar type names
@@ -377,6 +382,18 @@ static const char *g_white_suffix[] =
 
 static const char *g_white_content_list[] =
 {
+  /* Ref:  arch/arm/src/rzv2h (Renesas FSP register bitfield union
+   * member, e.g. R_CPG->CPG_CSDIV0_b.DIVCTL3)
+   */
+
+  "CPG_CSDIV0_b",
+
+  /* Ref:  arch/arm/src/rzv2h/rzv2h_qspi.c (Renesas FSP register
+   * bitfield union member)
+   */
+
+  "LIOCTL_b",
+
   /* Ref:
    * nuttx-apps/examples/wamr_module/module_hello.c
    * nuttx-apps/interpreters/wamr/wamr_custom_init.c
@@ -835,18 +852,30 @@ static const char *g_white_content_list[] =
   "buildVersion",
   "logSystem",
 
+  /* Ref:
+   * drivers/trace32/t32fdx/t32fdx.c
+   */
+
+  "T32_Fdx_DefineChannel",
+  "T32_Fdx_InitChannel",
+  "T32_Fdx_EnableChannel",
+  "T32_Fdx_SendPoll",
+  "T32_Fdx_Send",
+  "T32_Fdx_ReceivePoll",
+  "T32_Fdx_Receive",
+  "T32_Fdx_Poll",
+  "T32_Fdx_PollInterrupt",
+  "T32_Fdx_TraceInit",
+  "T32_Fdx_TraceData",
+  "T32_Fdx_TraceData2",
+  "T32_Fdx_GetTimebase",
+
   NULL
 };
 
 static const char *g_white_headers[] =
 {
   "windows.h",
-
-  /* Ref:
-   * arch/tricore/src/common/tricore_serial.c
-   */
-
-  "IfxAsclin_Asc.h",
   NULL
 };
 
@@ -904,15 +933,6 @@ static const char *g_white_files[] =
 
   "lpc43xx/spifi/src/spifilib_fam_standard_cmd.c",
 
-  /* Skip infineon illd files
-   * Ref:
-   * arch/tricore/src/illd
-   */
-
-  "Ifx_Cfg_Ssw.c",
-  "Ifx_Cfg_Ssw.h",
-  "Ifx_Cfg.h",
-
   /* Skip the GigaDevice GD32VW55x Wi-Fi/BLE SDK glue: the vendor config
    * headers, the lwIP-compat shims and the OS-facade files reference vendor
    * symbol names (mixed case) and vendor header layout that are not NuttX
@@ -924,6 +944,14 @@ static const char *g_white_files[] =
   "gd32vw55x/gdwifi/gdwifi_glue.c",
   "gd32vw55x/gdwifi/gdwifi_newlib_compat.c",
   "gd32vw55x/gdble/gd32_ble.c",
+
+  /* Skip the OpenSSL-to-Mbed-TLS compatibility wrapper: it implements the
+   * OpenSSL API, whose identifiers (X509_*, PKCS12_*, EVP_*, BIO_*, ...)
+   * are mixed case by definition.  Ref:
+   * apps/crypto/openssl_mbedtls_wrapper
+   */
+
+  "openssl_mbedtls_wrapper/",
 
   /* Skip libcxx support header (C++ file, not NuttX style) */
 
@@ -2557,6 +2585,7 @@ int main(int argc, char **argv, char **envp)
                    strncmp(&line[indent], "union\n", 6) == 0 ||  /* May be unnamed */
                    strncmp(&line[indent], "unsigned ", 9) == 0 ||
                    strncmp(&line[indent], "void ", 5) == 0 ||
+                   strncmp(&line[indent], "DEFINE_PER_CPU_", 15) == 0 ||  /* Maybe the percpu define */
                    strncmp(&line[indent], "volatile ", 9) == 0)
             {
               /* Check if this is extern "C";  We don't typically indent
@@ -4359,7 +4388,7 @@ int main(int argc, char **argv, char **envp)
                 }
               else if (!bfunctions && (indent & 1) != 0)
                 {
-                  ERROR("Bad left brace alignment", lineno, indent);
+                  ERROR("Bad right brace alignment", lineno, indent);
                 }
               else if (indent > 0 && prevdnest == 0 &&
                        (bexact ? indent != stmt_indent : (indent & 3) != 0))

@@ -1,3 +1,24 @@
+############################################################################
+# drivers/rpmsg/Kconfig
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.  The
+# ASF licenses this file to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance with the
+# License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+############################################################################
 #
 # For a description of the syntax of this configuration file,
 # see the file kconfig-language.txt in the NuttX tools repository.
@@ -7,8 +28,59 @@ config RPMSG
 	bool
 	default n
 	select OPENAMP
+	select SCHED_WORKQUEUE
 
 if RPMSG
+
+config RPMSG_CHAR
+	bool "rpmsg char support"
+	default n
+	---help---
+		User can use the /dev/rpmsg/<cpuname> to create the
+		endpoint and then use /dev/rpmsg-<name> to communicate with
+		remote processor.
+
+config RPMSG_CHAR_NPOLLWAITERS
+	int "rpmsg char number of the poll waiters"
+	default 2
+	depends on RPMSG_CHAR
+
+config RPMSG_WQUEUE_GLOBAL
+	bool "rpmsg global work queue"
+	default n
+	---help---
+		This is for rpmsg global work queue.
+
+config RPMSG_WQUEUE_PRIORITY
+	int "rpmsg work queue priority"
+	default 224
+
+config RPMSG_WQUEUE_STACKSIZE
+	int "rpmsg work queue stack size"
+	default 8192 if ARCH_64BIT && DEFAULT_TASK_STACKSIZE < 8192
+	default DEFAULT_TASK_STACKSIZE
+
+config RPMSG_WQUEUE_NUMBER
+	int "rpmsg work queue number"
+	default 1
+	range 1 256
+	---help---
+		This macro sets the number of rpmsg work queue. It can be
+		customized and the minimum value is 1.
+
+config RPMSG_RECURSIVE_LIMIT
+	int "rpmsg recursive limit"
+	default 8 if ARCH_SIM
+	default 2 if RPMSG_WQUEUE_STACKSIZE <= 4096
+	default 3 if RPMSG_WQUEUE_STACKSIZE <= 5120
+	default 4 if RPMSG_WQUEUE_STACKSIZE <= 6144
+	default 5 if RPMSG_WQUEUE_STACKSIZE <= 7168
+	default 6 if RPMSG_WQUEUE_STACKSIZE <= 8192
+	default 7 if RPMSG_WQUEUE_STACKSIZE <= 9216
+	default 8
+	---help---
+		This macro sets the maximum recursion depth allowed in the
+		rpmsg dispatch function.
 
 config RPMSG_TRACE
 	bool "rpmsg trace"
@@ -60,17 +132,41 @@ config RPMSG_WAKELOCK
 		RPMSGIOC_ACQUIRE_WAKELOCK and RPMSGIOC_RELEASE_WAKELOCK ioctls.
 		Both sides of the link must enable it.
 
-config RPMSG_PANIC_DUMP_LEVEL
-	int "rpmsg panic dump level"
-	default 1 if DEFAULT_SMALL
-	default 2 if !DEFAULT_SMALL
+config RPMSG_HEAP
+	bool "rpmsg heap manage support"
+	default n
 	---help---
-		Control rpmsg auto dump behavior on panic at
-		PANIC_KERNEL_FINAL stage:
-		  0 - Disable: no dump on panic
-		  1 - Info: brief dump on panic
-		  2 - Verbose: full dump on panic
-		Manual rpmsg dump command is not affected.
+		This is for rpmsg heap manage, it can be used to allocate/free
+		shm for slave.
+
+config RPMSG_DUMP_LEVEL
+	int "rpmsg dump level"
+	default 2 if DEFAULT_SMALL
+	default 3
+	range 0 3
+	---help---
+		Control what rpmsg can dump:
+		  0 - Disable: no dump support, RPMSGIOC_DUMP returns -ENOTTY
+		  1 - Manual: dump on request only (RPMSGIOC_DUMP)
+		  2 - Panic info: also a brief dump on panic, at the
+		      PANIC_KERNEL_FINAL stage
+		  3 - Panic verbose: also a full dump on panic
+
+config RPMSG_POOL_COUNT
+	int "rpmsg pool buffer count"
+	default 0
+	---help---
+		This macro sets the count of rpmsg pool buffers, each pool
+		can be used to allocate rpmsg buffers. 0 means disable
+		rpmsg pool.
+
+config RPMSG_POOL_SIZE
+	int "rpmsg pool size"
+	depends on RPMSG_POOL_COUNT != 0
+	default 64
+	---help---
+		This macro sets the size of each rpmsg pool, which is used
+		to allocate rpmsg buffers. The default value is 64 bytes.
 
 endif # RPMSG
 
@@ -87,6 +183,16 @@ config RPMSG_PORT
 	select RPMSG
 	---help---
 		Rpmsg port transport layer used for cross chip communication.
+
+config RPMSG_PORT_RETX
+	bool "Rpmsg Port Retransmission Support"
+	default y
+	depends on RPMSG_PORT
+	select RPMSG_PORT_SPI_CRC if RPMSG_PORT_SPI || RPMSG_PORT_SPI_SLAVE
+	---help---
+		Enable retransmission mechanism for rpmsg port transport.
+		When enabled, unacknowledged DATA frames will be retransmitted
+		via fast-retransmit triggered by duplicate ACKs.
 
 config RPMSG_PORT_SPI
 	bool "Rpmsg SPI Port Driver Support"
@@ -192,14 +298,6 @@ config RPMSG_VIRTIO
 
 if RPMSG_VIRTIO
 
-config RPMSG_VIRTIO_PRIORITY
-	int "rpmsg virtio priority"
-	default 224
-
-config RPMSG_VIRTIO_STACKSIZE
-	int "rpmsg virtio stack size"
-	default DEFAULT_TASK_STACKSIZE
-
 config RPMSG_VIRTIO_PM
 	bool "RPMsg VirtIO power management"
 	depends on PM
@@ -227,6 +325,21 @@ config RPMSG_VIRTIO_PM_AUTORELAX
 		Autorelax feature can improve power efficiency in multi-core systems because
 		it prevents unnecessary power consumption by reducing the times that system
 		enter and leave low-power states.
+
+config RPMSG_VIRTIO_START_SYNC
+	bool "rpmsg virtio start devices synchronously"
+	default n
+	---help---
+		By default probe defers the rpmsg device bring-up to the rpmsg work
+		queue.  Enable this to run it inline instead, so the device is ready
+		when probe returns, at the cost of blocking the probe caller.
+
+		The bring-up then announces the local services from outside the
+		rpmsg work queue, while the work queues of both cores answer each
+		other's announcements and wait for tx buffers recursively.  If
+		RPMSG_RECURSIVE_LIMIT is too small on either core, both cores wait
+		for tx buffers forever: sim, with 17 services and 8 buffers, needs
+		at least 4 on both cores.
 
 endif # RPMSG_VIRTIO
 

@@ -1,3 +1,24 @@
+############################################################################
+# drivers/sensors/Kconfig
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.  The
+# ASF licenses this file to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance with the
+# License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+############################################################################
 #
 # For a description of the syntax of this configuration file,
 # see the file kconfig-language.txt in the NuttX tools repository.
@@ -105,6 +126,14 @@ config SENSORS_FAKESENSOR
 		x,y,z
 		2.1234,3.23443,2.23456
 		...
+
+config FAKESENSOR_SCHED_PRIORITY
+	int "fakesensor thread sched priority"
+	default 100
+	depends on SENSORS_FAKESENSOR
+	---help---
+		Priority of the kernel thread that reads the csv file and
+		pushes the fake sensor data.
 
 config SENSORS_GOLDFISH_GNSS
 	bool "Goldfish GNSS Support"
@@ -1043,6 +1072,31 @@ config LSM303AGR_I2C_FREQUENCY
 	default 400000
 	range 1 400000
 	depends on SENSORS_LSM303AGR
+
+config SENSORS_LSM303AGR_UORB
+	bool "STMicro LSM303AGR uORB support"
+	default n
+	select I2C
+	---help---
+		Enable uORB driver support for the STMicro LSM303AGR accelerometer
+		and magnetometer.
+
+if SENSORS_LSM303AGR_UORB
+
+config SENSORS_LSM303AGR_UORB_I2C_FREQUENCY
+	int "LSM303AGR I2C frequency"
+	default 400000
+
+config SENSORS_LSM303AGR_UORB_THREAD_STACKSIZE
+	int "LSM303AGR polling thread stack size"
+	default 1024
+
+config SENSORS_LSM303AGR_UORB_BUFSIZE
+	int "LSM303AGR uORB buffer size"
+	default 10
+	range 0 100
+
+endif # SENSORS_LSM303AGR_UORB
 
 config SENSORS_LSM6DSL
 	bool "STMicro LSM6DSL support"

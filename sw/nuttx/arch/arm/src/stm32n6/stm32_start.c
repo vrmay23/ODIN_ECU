@@ -30,6 +30,7 @@
 #include <assert.h>
 #include <debug.h>
 
+#include <nuttx/cache.h>
 #include <nuttx/init.h>
 #include <nuttx/macro.h>
 #include <arch/barriers.h>
@@ -41,6 +42,7 @@
 #include "stm32.h"
 #include "stm32_gpio.h"
 #include "stm32_pwr.h"
+#include "stm32_rif.h"
 #include "stm32_start.h"
 #include "hardware/stm32n6xxx_bsec.h"
 #include "hardware/stm32n6xxx_ramcfg.h"
@@ -102,6 +104,13 @@ static inline void stm32_enable_lob(void)
  */
 
 void __start_c(void) noinstrument_function;
+
+/* Called from __start before the system clock is set up.  On some STM32
+ * families it runs before .data and .bss are initialized, so it must not
+ * rely on them.  A bootloader can hand over to the ROM bootloader here.
+ */
+
+void stm32_preclock_hook(void) weak_function;
 
 /****************************************************************************
  * Name: __start
@@ -247,7 +256,18 @@ void __start_c(void)
 
   stm32_enable_lob();
 
+  /* Let the board act before the system clock is set up. */
+
+  if (stm32_preclock_hook)
+    {
+      stm32_preclock_hook();
+    }
+
   stm32_clockconfig();
+
+  /* Give the enabled bus masters access to Secure memory */
+
+  stm32_rifconfig();
 
   /* Per ES0620, BSECEN must remain set or WFI/sleep fails.  Set it via
    * the atomic SET register, together with SYSCFGEN which we need below.
@@ -298,6 +318,18 @@ void __start_c(void)
 #ifdef CONFIG_STM32_USART10
   putreg32(RCC_APB2LPENR_USART10LPEN, STM32_RCC_APB2LPENSR);
 #endif
+#ifdef CONFIG_STM32_I2C1
+  putreg32(RCC_APB1LLPENR_I2C1LPEN, STM32_RCC_APB1LLPENSR);
+#endif
+#ifdef CONFIG_STM32_I2C2
+  putreg32(RCC_APB1LLPENR_I2C2LPEN, STM32_RCC_APB1LLPENSR);
+#endif
+#ifdef CONFIG_STM32_I2C3
+  putreg32(RCC_APB1LLPENR_I2C3LPEN, STM32_RCC_APB1LLPENSR);
+#endif
+#ifdef CONFIG_STM32_I2C4
+  putreg32(RCC_APB4LLPENR_I2C4LPEN, STM32_RCC_APB4LLPENSR);
+#endif
 #ifdef CONFIG_STM32_TIM
   putreg32(RCC_APB1LLPENR_ALLTIM, STM32_RCC_APB1LLPENSR);
   putreg32(RCC_APB2LPENR_ALLTIM, STM32_RCC_APB2LPENSR);
@@ -314,15 +346,33 @@ void __start_c(void)
 
   stm32_pwr_enablevddio(BOARD_PWR_VDDIO);
 
+  /* VDDIO4 and VDDIO5 (SDMMC2 pads) are validated in PWR SVMCR1 and
+   * SVMCR2 when the board provides BOARD_PWR_VDDIO4 (PWR_SVMCR1_* bits)
+   * and BOARD_PWR_VDDIO5 (PWR_SVMCR2_* bits).
+   */
+
+#ifdef BOARD_PWR_VDDIO4
+  modifyreg32(STM32_PWR_SVMCR1, 0, BOARD_PWR_VDDIO4);
+#endif
+
+#ifdef BOARD_PWR_VDDIO5
+  modifyreg32(STM32_PWR_SVMCR2, 0, BOARD_PWR_VDDIO5);
+#endif
+
   /* Apply the ES0620 I/O-compensation mitigation (write 0x287) to the
-   * domains we use.  Only VDDIO2 and VDDIO3 are touched: the other
-   * VDDIOxCCCR registers cannot be accessed without their VDDIOxSV bit
-   * set first (separate ES0620 erratum), and only VDDIO2/3 are declared
-   * supply-valid in BOARD_PWR_VDDIO above.
+   * domains we use.  Only VDDIO2, VDDIO3 and the board's VDDIO4/5 are
+   * touched: the other VDDIOxCCCR registers cannot be accessed without
+   * their VDDIOxSV bit set first (separate ES0620 erratum).
    */
 
   putreg32(SYSCFG_CCCR_ES0620_MANUAL, STM32_SYSCFG_VDDIO2CCCR);
   putreg32(SYSCFG_CCCR_ES0620_MANUAL, STM32_SYSCFG_VDDIO3CCCR);
+#ifdef BOARD_PWR_VDDIO4
+  putreg32(SYSCFG_CCCR_ES0620_MANUAL, STM32_SYSCFG_VDDIO4CCCR);
+#endif
+#ifdef BOARD_PWR_VDDIO5
+  putreg32(SYSCFG_CCCR_ES0620_MANUAL, STM32_SYSCFG_VDDIO5CCCR);
+#endif
   putreg32(SYSCFG_CCCR_ES0620_MANUAL, STM32_SYSCFG_VDDCCCR);
 
   putreg32((uint32_t)_vectors, STM32_SYSCFG_INITSVTORCR);
@@ -338,6 +388,13 @@ void __start_c(void)
 #endif
 
   stm32_board_initialize();
+
+  /* Enable the L1 I- and D-caches when configured.  As on STM32H7, this
+   * is done after the board initialization.
+   */
+
+  up_enable_icache();
+  up_enable_dcache();
 
   /* Final DSB+ISB after SCB writes (VTOR, SYSTICK_CTRL, SYSCFG INITSVTORCR)
    * before handing off to NuttX.

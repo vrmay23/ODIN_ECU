@@ -318,7 +318,34 @@ static int can_input_conn(FAR struct net_driver_s *dev,
 
   /* Perform the application callback */
 
-  flags = conn->input(conn, dev);
+  if (conn->rxcb != NULL)
+    {
+      /* Synchronous receive callback: deliver the frame directly.  A
+       * return of OK means the callback consumed the frame.
+       *
+       * Detach the current buffer first so that a nested transmit from
+       * inside the callback does not reuse dev->d_iob, then restore it.
+       */
+
+      FAR uint8_t *frame = dev->d_buf;
+      FAR struct iob_s *iob = dev->d_iob;
+
+      dev->d_buf = NULL;
+      dev->d_iob = NULL;
+      flags = CAN_NEWDATA;
+      ret = conn->rxcb(conn->rxarg, frame);
+      if (ret == OK)
+        {
+          flags = 0;
+        }
+
+      netdev_iob_replace(dev, iob);
+      dev->d_buf = frame;
+    }
+  else
+    {
+      flags = conn->input(conn, dev);
+    }
 
   /* If the operation was successful, the CAN_NEWDATA flag is removed
    * and thus the packet can be deleted (OK will be returned).
@@ -758,7 +785,10 @@ void can_conn_init(FAR struct can_conn_s *conn)
   conn->sndbufs = CONFIG_NET_SEND_BUFSIZE;
   nxsem_init(&conn->sndsem, 0, 0);
 #endif
-  nxrmutex_init(&conn->sconn.s_lock);
+
+  /* Use conn_init to initialize the connection structure */
+
+  conn_init(&conn->sconn);
 
   /* Enqueue the connection into the active list */
 
@@ -789,7 +819,6 @@ void can_conn_uninit(FAR struct can_conn_s *conn)
   /* Remove the connection from the active list */
 
   dq_rem(&conn->sconn.s_node, &g_active_can_connections);
-  nxrmutex_destroy(&conn->sconn.s_lock);
 
 #ifdef CONFIG_NET_CAN_WRITE_BUFFERS
   /* Free the write queue */
@@ -807,6 +836,10 @@ void can_conn_uninit(FAR struct can_conn_s *conn)
 #if CONFIG_NET_SEND_BUFSIZE > 0
   nxsem_destroy(&conn->sndsem);
 #endif
+
+  /* Use conn_uninit to release all connection resources */
+
+  conn_uninit(&conn->sconn);
 
   /* Free the readahead queue */
 

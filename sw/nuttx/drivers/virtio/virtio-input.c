@@ -30,6 +30,7 @@
 #include <string.h>
 #include <sys/param.h>
 
+#include <nuttx/percpu.h>
 #include <nuttx/queue.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/virtio/virtio.h>
@@ -77,7 +78,6 @@ struct virtio_input_priv
   union
   {
     struct mouse_report_s       mousesample;    /* Mouse event */
-    struct keyboard_event_s     keyboardsample; /* Keyboard event */
     struct touch_sample_s       touchsample;    /* Touchpad event */
   };
 };
@@ -94,17 +94,23 @@ static void virtio_input_dump(FAR struct virtio_device *vdev);
  * Private Data
  ****************************************************************************/
 
-static struct virtio_driver g_virtio_input_driver =
+static DEFINE_PER_CPU_BMP(struct virtio_driver, g_virtio_input_driver) =
 {
   .device = VIRTIO_ID_INPUT,     /* device id */
   .probe  = virtio_input_probe,  /* probe */
   .remove = virtio_input_remove, /* remove */
   .dump   = virtio_input_dump,   /* dump */
 };
+#define g_virtio_input_driver this_cpu_var_bmp(g_virtio_input_driver)
 
-static int g_virtio_mouse_idx    = 0;
-static int g_virtio_touch_idx    = 0;
-static int g_virtio_keyboard_idx = 0;
+static DEFINE_PER_CPU_BMP(int, g_virtio_mouse_idx);
+#define g_virtio_mouse_idx this_cpu_var_bmp(g_virtio_mouse_idx)
+
+static DEFINE_PER_CPU_BMP(int, g_virtio_touch_idx);
+#define g_virtio_touch_idx this_cpu_var_bmp(g_virtio_touch_idx)
+
+static DEFINE_PER_CPU_BMP(int, g_virtio_keyboard_idx);
+#define g_virtio_keyboard_idx this_cpu_var_bmp(g_virtio_keyboard_idx)
 
 /****************************************************************************
  * Private Functions
@@ -133,16 +139,11 @@ virtio_input_send_keyboard_event(FAR struct virtio_input_priv *priv,
       uint32_t trans_key;
       bool is_special;
 
+      /* Report each key at once: one update can change several keys */
+
       trans_key = keyboard_translate_virtio_code(event->code, &is_special);
-      priv->keyboardsample.code = trans_key;
-      priv->keyboardsample.type = types[is_special][event->value & 1];
-    }
-  else if (event->type == EV_SYN && event->code == SYN_REPORT)
-    {
-      keyboard_event(&(priv->keyboardlower),
-                     priv->keyboardsample.code,
-                     priv->keyboardsample.type);
-      memset(&priv->keyboardsample, 0, sizeof(priv->keyboardsample));
+      keyboard_event(&(priv->keyboardlower), trans_key,
+                     types[is_special][event->value & 1]);
     }
 }
 

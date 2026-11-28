@@ -1,3 +1,24 @@
+############################################################################
+# arch/xtensa/src/esp32s3/Kconfig
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.  The
+# ASF licenses this file to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance with the
+# License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+############################################################################
 #
 # For a description of the syntax of this configuration file,
 # see the file kconfig-language.txt in the NuttX tools repository.
@@ -850,6 +871,21 @@ config ESP32S3_USBSERIAL
 	default n
 	select OTHER_UART_SERIALDRIVER
 	select ARCH_HAVE_SERIAL_TERMIOS
+
+config ESP32S3_USBSERIAL_TXTIMEOUT
+	int "USB-Serial transmit timeout (ms)"
+	default 100
+	depends on ESP32S3_USBSERIAL
+	---help---
+		The data written to the USB-Serial/JTAG port leave the chip only
+		when the host reads the port.  With no program that has the port
+		open on the host, a write would block for ever, and with the
+		console on this port the whole system stops at the first messages.
+
+		When the host takes no data for this time, the driver discards
+		the data that wait and all the data written after that, until
+		the host reads again.  0 disables the timeout: a write waits for
+		the host for ever.
 
 config ESP32S3_OTG
 	bool "USB OTG"

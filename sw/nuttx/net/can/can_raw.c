@@ -35,6 +35,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/param.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -61,6 +62,8 @@
 #include "devif/devif.h"
 #include "netdev/netdev.h"
 #include "socket/socket.h"
+#include <nuttx/mm/mempool.h>
+
 #include "utils/utils.h"
 
 /****************************************************************************
@@ -154,10 +157,9 @@ static int can_raw_setsockopt(FAR struct socket *psock, int level,
 
 /* The array containing all CAN_RAW connections. */
 
-NET_BUFPOOL_DECLARE(g_can_raw_connections, sizeof(struct can_raw_conn_s),
-                    CONFIG_NET_CAN_PREALLOC_CONNS,
-                    CONFIG_NET_CAN_ALLOC_CONNS,
-                    CONFIG_NET_CAN_MAX_CONNS);
+MEMPOOL_DEFINE(g_can_raw_connections, sizeof(struct can_raw_conn_s),
+               CONFIG_NET_CAN_PREALLOC_CONNS, CONFIG_NET_CAN_MAX_CONNS,
+               CONFIG_NET_CAN_ALLOC_CONNS);
 
 /****************************************************************************
  * Public Data
@@ -325,11 +327,7 @@ static FAR struct can_conn_s *can_raw_alloc(void)
 {
   FAR struct can_raw_conn_s *raw;
 
-  /* The free list is protected by a a mutex. */
-
-  NET_BUFPOOL_LOCK(g_can_raw_connections);
-
-  raw = NET_BUFPOOL_TRYALLOC(g_can_raw_connections);
+  raw = mempool_zallocate(&g_can_raw_connections, 0);
   if (raw != NULL)
     {
       /* FIXME SocketCAN default behavior enables loopback */
@@ -359,7 +357,6 @@ static FAR struct can_conn_s *can_raw_alloc(void)
       can_conn_init(&raw->conn);
     }
 
-  NET_BUFPOOL_UNLOCK(g_can_raw_connections);
   return raw != NULL ? &raw->conn : NULL;
 }
 
@@ -374,19 +371,13 @@ static FAR struct can_conn_s *can_raw_alloc(void)
 
 static void can_raw_free(FAR struct can_conn_s *conn)
 {
-  /* The free list is protected by a mutex. */
-
   DEBUGASSERT(conn->crefs == 0);
-
-  NET_BUFPOOL_LOCK(g_can_raw_connections);
 
   can_conn_uninit(conn);
 
   /* Free the connection. */
 
-  NET_BUFPOOL_FREE(g_can_raw_connections, conn);
-
-  NET_BUFPOOL_UNLOCK(g_can_raw_connections);
+  mempool_release(&g_can_raw_connections, conn);
 }
 
 /****************************************************************************
@@ -1409,11 +1400,13 @@ static ssize_t can_raw_sendmsg(FAR struct socket *psock,
 
   if (nonblock)
     {
-      wb_iob = can_iob_timedalloc(0);
+      wb_iob = can_iob_timedalloc(false, 0, NULL, NULL);
     }
   else
     {
-      wb_iob = can_iob_timedalloc(_SO_TIMEOUT(conn->sconn.s_sndtimeo));
+      wb_iob = can_iob_timedalloc(false,
+                                  _SO_TIMEOUT(conn->sconn.s_sndtimeo),
+                                  &conn->sconn, NULL);
     }
 
   if (wb_iob == NULL)
@@ -2239,32 +2232,23 @@ static int can_raw_getsockname(FAR struct socket *psock,
                                FAR struct sockaddr *addr,
                                FAR socklen_t *addrlen)
 {
-  FAR struct sockaddr_can *canaddr;
   FAR struct can_conn_s *conn;
-
-  /* Check if enough space has been provided for the full address */
-
-  if (*addrlen < sizeof(struct sockaddr_can))
-    {
-      /* This function is supposed to return the partial address if
-       * a smaller buffer has been provided.  This support has not
-       * been implemented.
-       */
-
-      return -EINVAL;
-    }
+  struct sockaddr_can canaddr;
 
   conn = psock->s_conn;
 
   /* Return the address information in the address structure */
 
-  canaddr = (FAR struct sockaddr_can *)addr;
-  memset(canaddr, 0, sizeof(struct sockaddr_can));
+  memset(&canaddr, 0, sizeof(canaddr));
+  canaddr.can_family = AF_CAN;
+  canaddr.can_ifindex = can_get_ifindex(conn);
 
-  canaddr->can_family = AF_CAN;
-  canaddr->can_ifindex = can_get_ifindex(conn);
+  /* Copy as much of the address as the buffer holds.  *addrlen gives the
+   * length of the whole address, so the caller sees a truncation.
+   */
 
-  *addrlen = sizeof(struct sockaddr_can);
+  memcpy(addr, &canaddr, MIN(*addrlen, sizeof(canaddr)));
+  *addrlen = sizeof(canaddr);
   return OK;
 }
 

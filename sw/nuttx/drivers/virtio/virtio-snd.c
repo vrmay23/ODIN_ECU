@@ -32,6 +32,7 @@
 
 #include <nuttx/audio/audio.h>
 #include <nuttx/kmalloc.h>
+#include <nuttx/percpu.h>
 #include <nuttx/virtio/virtio.h>
 #include <nuttx/semaphore.h>
 
@@ -243,12 +244,13 @@ static const struct virtio_snd_format_map_s g_format_map[] =
     }
 };
 
-static struct virtio_driver g_virtio_snd_driver =
+static DEFINE_PER_CPU_BMP(struct virtio_driver, g_virtio_snd_driver) =
 {
   VIRTIO_ID_SOUND,                              /* device id */
   virtio_snd_probe,                             /* probe */
   virtio_snd_remove,                            /* remove */
 };
+#define g_virtio_snd_driver this_cpu_var_bmp(g_virtio_snd_driver)
 
 static const struct audio_ops_s g_virtio_snd_ops =
 {
@@ -435,7 +437,18 @@ static int virtio_snd_send_pcm(FAR struct virtio_snd_dev_s *sdev,
       vb[1].len = sizeof(*(buf->status));
     }
 
+  /* virtqueue_add_buffer() does not check the number of free descriptors.
+   * This can run in the completion interrupt, so do not wait: the caller
+   * keeps the buffer.
+   */
+
   flags = spin_lock_irqsave(&priv->lock);
+  if (vq->vq_free_cnt < nitems(vb))
+    {
+      spin_unlock_irqrestore(&priv->lock, flags);
+      return -ENOSPC;
+    }
+
   virtqueue_add_buffer(vq, vb, 1, 1, buf);
   virtqueue_kick(vq);
   sdev->cache_buffers++;

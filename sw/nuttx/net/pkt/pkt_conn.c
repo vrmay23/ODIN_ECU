@@ -25,10 +25,13 @@
  ****************************************************************************/
 
 #include <nuttx/config.h>
+
+#include <string.h>
 #if defined(CONFIG_NET) && defined(CONFIG_NET_PKT)
 
 #include <assert.h>
 #include <errno.h>
+#include <limits.h>
 #include <nuttx/debug.h>
 
 #include <arch/irq.h>
@@ -41,6 +44,7 @@
 #include <nuttx/net/net.h>
 #include <nuttx/net/netdev.h>
 #include <nuttx/net/ethernet.h>
+#include <nuttx/mm/mempool.h>
 
 #include "devif/devif.h"
 #include "netdev/netdev.h"
@@ -66,9 +70,15 @@
 
 /* The array containing all packet socket connections */
 
-NET_BUFPOOL_DECLARE(g_pkt_connections, sizeof(struct pkt_conn_s),
-                    CONFIG_NET_PKT_PREALLOC_CONNS,
-                    CONFIG_NET_PKT_ALLOC_CONNS, CONFIG_NET_PKT_MAX_CONNS);
+MEMPOOL_DEFINE(g_pkt_connections, sizeof(struct pkt_conn_s),
+               CONFIG_NET_PKT_PREALLOC_CONNS, CONFIG_NET_PKT_MAX_CONNS,
+               CONFIG_NET_PKT_ALLOC_CONNS);
+
+/* The list of all allocated packet socket connections is protected by this
+ * rmutex.
+ */
+
+static rmutex_t g_pkt_connections_lock = NXRMUTEX_INITIALIZER;
 
 /* A list of all allocated packet socket connections */
 
@@ -93,17 +103,23 @@ FAR struct pkt_conn_s *pkt_alloc(void)
 
   /* The free list is protected by a mutex. */
 
-  NET_BUFPOOL_LOCK(g_pkt_connections);
+  pkt_conn_list_lock();
 
-  conn = NET_BUFPOOL_TRYALLOC(g_pkt_connections);
+  conn = mempool_allocate(&g_pkt_connections, 0);
   if (conn)
     {
+      memset(conn, 0, sizeof(*conn));
+
+      /* Use conn_init to initialize the connection structure */
+
+      conn_init(&conn->sconn);
+
       /* Enqueue the connection into the active list */
 
       dq_addlast(&conn->sconn.s_node, &g_active_pkt_connections);
     }
 
-  NET_BUFPOOL_UNLOCK(g_pkt_connections);
+  pkt_conn_list_unlock();
   return conn;
 }
 
@@ -122,12 +138,27 @@ void pkt_free(FAR struct pkt_conn_s *conn)
 
   DEBUGASSERT(conn->crefs == 0);
 
-  NET_BUFPOOL_LOCK(g_pkt_connections);
+  pkt_conn_list_lock();
 
   /* Remove the connection from the active list */
 
   dq_rem(&conn->sconn.s_node, &g_active_pkt_connections);
-  nxrmutex_destroy(&conn->sconn.s_lock);
+
+  /* Use conn_uninit to release all connection resources */
+
+  conn_uninit(&conn->sconn);
+
+  /* Free the read-ahead data.  pkt_in_() queues frames with the list
+   * locked, so no new frame can come in after dq_rem().
+   */
+
+  iob_free_queue(&conn->readahead);
+
+  /* Free the read-ahead data.  pkt_in_() queues frames with the list
+   * locked, so no new frame can come in after dq_rem().
+   */
+
+  iob_free_queue(&conn->readahead);
 
 #ifdef CONFIG_NET_PKT_WRITE_BUFFERS
   /* Free the write queue */
@@ -137,9 +168,9 @@ void pkt_free(FAR struct pkt_conn_s *conn)
 
   /* Free the connection. */
 
-  NET_BUFPOOL_FREE(g_pkt_connections, conn);
+  mempool_release(&g_pkt_connections, conn);
 
-  NET_BUFPOOL_UNLOCK(g_pkt_connections);
+  pkt_conn_list_unlock();
 }
 
 /****************************************************************************
@@ -249,11 +280,32 @@ int pkt_sendmsg_is_valid(FAR struct socket *psock,
 {
   FAR struct sockaddr_ll *addr = msg->msg_name;
 
+  /* POSIX: fail with EMSGSIZE if msg_iovlen <= 0 or > IOV_MAX */
+
+  if (msg->msg_iovlen == 0 || msg->msg_iovlen > IOV_MAX)
+    {
+      return -EMSGSIZE;
+    }
+
   /* Only single iov supported */
 
   if (msg->msg_iovlen != 1)
     {
       return -ENOTSUP;
+    }
+
+  /* An iov must be provided */
+
+  if (msg->msg_iov == NULL)
+    {
+      return -EINVAL;
+    }
+
+  /* Elements of the iov must not be NULL if length is non-zero */
+
+  if (msg->msg_iov[0].iov_len > 0 && msg->msg_iov[0].iov_base == NULL)
+    {
+      return -EINVAL;
     }
 
   /* Verify that the sockfd corresponds to valid, allocated socket */
@@ -278,14 +330,26 @@ int pkt_sendmsg_is_valid(FAR struct socket *psock,
     }
   else if (psock->s_type == SOCK_RAW)
     {
+      /* The frame of a raw socket holds its link layer header.  An
+       * address is optional: if it is given, its interface index selects
+       * the network device.
+       */
+
       if (msg->msg_name != NULL)
         {
-          return -EAFNOSUPPORT;
+          if (msg->msg_namelen < sizeof(struct sockaddr_ll))
+            {
+              return -EINVAL;
+            }
+
+          *dev = netdev_findbyindex(addr->sll_ifindex);
         }
+      else
+        {
+          /* Get the device driver that will service this transfer */
 
-      /* Get the device driver that will service this transfer */
-
-      *dev = pkt_find_device(psock->s_conn);
+          *dev = pkt_find_device(psock->s_conn);
+        }
     }
   else
     {
@@ -313,7 +377,7 @@ int pkt_sendmsg_is_valid(FAR struct socket *psock,
 
 void pkt_conn_list_lock(void)
 {
-  NET_BUFPOOL_LOCK(g_pkt_connections);
+  nxrmutex_lock(&g_pkt_connections_lock);
 }
 
 /****************************************************************************
@@ -329,7 +393,7 @@ void pkt_conn_list_lock(void)
 
 void pkt_conn_list_unlock(void)
 {
-  NET_BUFPOOL_UNLOCK(g_pkt_connections);
+  nxrmutex_unlock(&g_pkt_connections_lock);
 }
 
 #endif /* CONFIG_NET && CONFIG_NET_PKT */

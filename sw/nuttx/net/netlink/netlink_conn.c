@@ -42,6 +42,7 @@
 #include <nuttx/net/net.h>
 #include <nuttx/net/netlink.h>
 #include <nuttx/tls.h>
+#include <nuttx/mm/mempool.h>
 
 #include "utils/utils.h"
 #include "netlink/netlink.h"
@@ -62,9 +63,15 @@
 
 /* The array containing all NetLink connections. */
 
-NET_BUFPOOL_DECLARE(g_netlink_connections, sizeof(struct netlink_conn_s),
-                    CONFIG_NETLINK_PREALLOC_CONNS,
-                    CONFIG_NETLINK_ALLOC_CONNS, CONFIG_NETLINK_MAX_CONNS);
+MEMPOOL_DEFINE(g_netlink_connections, sizeof(struct netlink_conn_s),
+               CONFIG_NETLINK_PREALLOC_CONNS, CONFIG_NETLINK_MAX_CONNS,
+               CONFIG_NETLINK_ALLOC_CONNS);
+
+/* The list of all allocated NetLink connections is protected by this
+ * rmutex.
+ */
+
+static rmutex_t g_netlink_connections_lock = NXRMUTEX_INITIALIZER;
 
 /* A list of all allocated NetLink connections */
 
@@ -157,17 +164,23 @@ FAR struct netlink_conn_s *netlink_alloc(void)
 
   /* The free list is protected by a mutex. */
 
-  NET_BUFPOOL_LOCK(g_netlink_connections);
+  nxrmutex_lock(&g_netlink_connections_lock);
 
-  conn = NET_BUFPOOL_TRYALLOC(g_netlink_connections);
+  conn = mempool_allocate(&g_netlink_connections, 0);
   if (conn != NULL)
     {
+      memset(conn, 0, sizeof(*conn));
+
+      /* Use conn_init to initialize the connection structure */
+
+      conn_init(&conn->sconn);
+
       /* Enqueue the connection into the active list */
 
       dq_addlast(&conn->sconn.s_node, &g_active_netlink_connections);
     }
 
-  NET_BUFPOOL_UNLOCK(g_netlink_connections);
+  nxrmutex_unlock(&g_netlink_connections_lock);
   return conn;
 }
 
@@ -188,7 +201,7 @@ void netlink_free(FAR struct netlink_conn_s *conn)
 
   DEBUGASSERT(conn->crefs == 0);
 
-  NET_BUFPOOL_LOCK(g_netlink_connections);
+  nxrmutex_lock(&g_netlink_connections_lock);
 
   /* Remove the connection from the active list */
 
@@ -203,9 +216,9 @@ void netlink_free(FAR struct netlink_conn_s *conn)
 
   /* Free the connection */
 
-  NET_BUFPOOL_FREE(g_netlink_connections, conn);
+  mempool_release(&g_netlink_connections, conn);
 
-  NET_BUFPOOL_UNLOCK(g_netlink_connections);
+  nxrmutex_unlock(&g_netlink_connections_lock);
 }
 
 /****************************************************************************
@@ -267,6 +280,53 @@ void netlink_add_response(NETLINK_HANDLE handle,
 
   netlink_notifier_signal(conn);
   netlink_unlock();
+}
+
+/****************************************************************************
+ * Name: netlink_add_ack
+ *
+ * Description:
+ *   Add one NLMSG_ERROR response with error 0 (an ACK) for a request.
+ *
+ * Input Parameters:
+ *   handle - The handle previously provided to the sendto() implementation
+ *            for the protocol.  This is an opaque reference to the Netlink
+ *            socket state structure.
+ *   req    - The request message header.
+ *
+ * Returned Value:
+ *   Zero (OK) is returned if the ACK was successfully added to the
+ *   response list.
+ *   A negated error value is returned if an unexpected error occurred.
+ *
+ ****************************************************************************/
+
+int netlink_add_ack(NETLINK_HANDLE handle, FAR const struct nlmsghdr *req)
+{
+  FAR struct netlink_conn_s *conn = handle;
+  FAR struct netlink_response_s *resp;
+  FAR struct nlmsgerr *err;
+
+  resp = kmm_zalloc(SIZEOF_NETLINK_RESPONSE_S(sizeof(struct nlmsgerr)));
+  if (resp == NULL)
+    {
+      return -ENOMEM;
+    }
+
+  /* As Linux, the ACK holds only the header of the request */
+
+  resp->msg.nlmsg_len   = NLMSG_LENGTH(sizeof(struct nlmsgerr));
+  resp->msg.nlmsg_type  = NLMSG_ERROR;
+  resp->msg.nlmsg_flags = NLM_F_CAPPED;
+  resp->msg.nlmsg_seq   = req->nlmsg_seq;
+  resp->msg.nlmsg_pid   = conn->pid;
+
+  err        = NLMSG_DATA(&resp->msg);
+  err->error = 0;
+  memcpy(&err->msg, req, sizeof(struct nlmsghdr));
+
+  netlink_add_response(handle, resp);
+  return OK;
 }
 
 /****************************************************************************

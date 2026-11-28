@@ -34,7 +34,6 @@ set(SRCS
     lib_getopt_common.c
     lib_getopt.c
     lib_getopt_long.c
-    lib_getopt_longonly.c
     lib_getoptvars.c
     lib_getoptargp.c
     lib_getopterrp.c
@@ -64,11 +63,7 @@ set(SRCS
     lib_unlinkat.c
     lib_usleep.c
     lib_getpgrp.c
-    lib_getpgid.c
-    lib_getsid.c
-    lib_setpgid.c
     lib_setpgrp.c
-    lib_setsid.c
     lib_lockf.c
     lib_flock.c
     lib_getpass.c
@@ -76,6 +71,13 @@ set(SRCS
     lib_fchdir.c
     lib_confstr.c
     lib_ulimit.c)
+
+# With process groups, the kernel has getpgid(), getsid(), setpgid() and
+# setsid().
+
+if(NOT CONFIG_SCHED_PROCESS_GROUPS)
+  list(APPEND SRCS lib_getpgid.c lib_getsid.c lib_setpgid.c lib_setsid.c)
+endif()
 
 if(CONFIG_SCHED_WAITPID)
   list(APPEND SRCS lib_wait.c)
@@ -118,9 +120,7 @@ if(CONFIG_LIBC_EXECFUNCS)
   list(APPEND SRCS lib_execl.c lib_execle.c lib_execv.c lib_execvp.c)
 endif()
 
-if(NOT CONFIG_DISABLE_MOUNTPOINTS)
-  list(APPEND SRCS lib_truncate.c lib_posix_fallocate.c)
-endif()
+list(APPEND SRCS lib_truncate.c lib_fallocate.c)
 
 if(CONFIG_ARCH_HAVE_VFORK OR CONFIG_ARCH_HAVE_FORK)
   list(APPEND SRCS lib_fork.c)

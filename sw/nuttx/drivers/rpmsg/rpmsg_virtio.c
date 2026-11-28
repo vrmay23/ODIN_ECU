@@ -30,12 +30,12 @@
 #include <syslog.h>
 
 #include <nuttx/kmalloc.h>
-#include <nuttx/kthread.h>
 #include <nuttx/nuttx.h>
 #include <nuttx/power/pm.h>
 #include <nuttx/rpmsg/rpmsg_virtio.h>
 #include <nuttx/semaphore.h>
 #include <nuttx/spinlock.h>
+#include <nuttx/virtio/virtio.h>
 #include <nuttx/virtio/virtio-config.h>
 #include <nuttx/wdog.h>
 #include <openamp/rpmsg_virtio.h>
@@ -47,11 +47,21 @@
  ****************************************************************************/
 
 #define RPMSG_VIRTIO_TIMEOUT_MS      20
+
+/* The tx buffer acquisition gives up after the buffer has been
+ * unavailable for RPMSG_VIRTIO_TIMEOUTTX_COUNT consecutive timeout slices,
+ * i.e. ~15s (RPMSG_TICK_COUNT usec / per-slice wait time).
+ */
+
+#define RPMSG_VIRTIO_TIMEOUTTX_COUNT \
+  (RPMSG_TICK_COUNT / (RPMSG_VIRTIO_TIMEOUT_MS * USEC_PER_MSEC))
+
 #define RPMSG_VIRTIO_FEATURES        (1 << VIRTIO_RPMSG_F_NS | \
                                       1 << VIRTIO_RPMSG_F_ACK | \
                                       1 << VIRTIO_RPMSG_F_BUFSZ | \
                                       1 << VIRTIO_RPMSG_F_CPUNAME | \
-                                      1 << VIRTIO_RPMSG_F_BUFADDR)
+                                      1 << VIRTIO_RPMSG_F_BUFADDR | \
+                                      1 << VIRTIO_RPMSG_F_PRIORITY)
 
 #ifdef CONFIG_OPENAMP_CACHE
 #  define RPMSG_VIRTIO_INVALIDATE(x) metal_cache_invalidate(&x, sizeof(x))
@@ -63,12 +73,6 @@
  * Private Types
  ****************************************************************************/
 
-struct rpmsg_virtio_node_s
-{
-  FAR struct rpmsg_hdr           *hdr;
-  struct metal_list               node;
-};
-
 struct rpmsg_virtio_priv_s
 {
   struct rpmsg_s                  rpmsg;
@@ -77,13 +81,14 @@ struct rpmsg_virtio_priv_s
   FAR struct virtio_device       *vdev;
   sem_t                           semrx;
   sem_t                           semtx;
-  pid_t                           tid;
   vq_notify                       notifytx;
   uint16_t                        headrx;
   uint16_t                        headtx;
-  FAR struct rpmsg_virtio_node_s *noderx;
-  struct metal_list               freerx;
-  struct metal_list               readyrx;
+  int                             sleepertx;
+  int                             timeouttx;  /* Consecutive tx wait slices */
+#ifndef CONFIG_RPMSG_VIRTIO_START_SYNC
+  struct work_s                   startwork;
+#endif
 #ifdef CONFIG_RPMSG_VIRTIO_PM
   spinlock_t                      lock;
   struct pm_wakelock_s            wakelock;
@@ -96,12 +101,15 @@ struct rpmsg_virtio_priv_s
  * Private Function Prototypes
  ****************************************************************************/
 
-static void rpmsg_virtio_rx_wakeup(FAR struct rpmsg_virtio_priv_s *priv);
-static void rpmsg_virtio_tx_wakeup(FAR struct rpmsg_virtio_priv_s *priv);
-
-static int rpmsg_virtio_wait(FAR struct rpmsg_s *rpmsg, FAR sem_t *sem);
-static int rpmsg_virtio_post(FAR struct rpmsg_s *rpmsg, FAR sem_t *sem);
+static int rpmsg_virtio_wait(FAR struct rpmsg_s *rpmsg, clock_t delay);
+static int rpmsg_virtio_post(FAR struct rpmsg_s *rpmsg);
+#if CONFIG_RPMSG_DUMP_LEVEL > RPMSG_DUMP_DISABLE
 static void rpmsg_virtio_dump(FAR struct rpmsg_s *rpmsg, bool verbose);
+#endif
+static FAR void *rpmsg_virtio_alloc_buf(FAR struct rpmsg_s *rpmsg,
+                                        size_t size, size_t align);
+static void rpmsg_virtio_free_buf(FAR struct rpmsg_s *rpmsg,
+                                  FAR void *addr);
 
 static void rpmsg_virtio_rx_callback(FAR struct virtqueue *vq);
 static void rpmsg_virtio_tx_callback(FAR struct virtqueue *vq);
@@ -111,49 +119,40 @@ static void rpmsg_virtio_tx_notify(FAR struct virtqueue *vq);
  * Private Data
  ****************************************************************************/
 
-static const struct rpmsg_ops_s g_rpmsg_virtio_ops =
-{
-  rpmsg_virtio_wait,
-  rpmsg_virtio_post,
-  NULL,
-  NULL,
-  rpmsg_virtio_dump,
-};
-
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
 
+#if CONFIG_RPMSG_DUMP_LEVEL > RPMSG_DUMP_DISABLE || \
+    defined(CONFIG_RPMSG_VIRTIO_PM)
 /****************************************************************************
  * Name: rpmsg_virtio_buffer_nused
  ****************************************************************************/
 
-static int rpmsg_virtio_buffer_nused(FAR struct rpmsg_virtio_device *rvdev,
-                                     bool rx)
+static uint16_t
+rpmsg_virtio_buffer_nused(FAR struct rpmsg_virtio_device *rvdev, bool rx)
 {
   FAR struct virtqueue *vq = rx ? rvdev->rvq : rvdev->svq;
-  bool is_host = rpmsg_virtio_get_role(rvdev) == RPMSG_HOST;
   uint16_t nused;
 
-  if (is_host)
+  if (VIRTIO_ROLE_IS_DRIVER(rvdev->vdev))
     {
       RPMSG_VIRTIO_INVALIDATE(vq->vq_ring.used->idx);
     }
-  else
+  else if (VIRTIO_ROLE_IS_DEVICE(rvdev->vdev))
     {
       RPMSG_VIRTIO_INVALIDATE(vq->vq_ring.avail->idx);
     }
 
   nused = vq->vq_ring.avail->idx - vq->vq_ring.used->idx;
-  if (is_host ^ rx)
+  if (VIRTIO_ROLE_IS_DRIVER(rvdev->vdev) == rx)
     {
-      return nused;
+      nused = vq->vq_nentries - nused;
     }
-  else
-    {
-      return vq->vq_nentries - nused;
-    }
+
+  return nused;
 }
+#endif
 
 /****************************************************************************
  * Name: rpmsg_virtio_pm_callback
@@ -213,7 +212,7 @@ rpmsg_virtio_pm_action(FAR struct rpmsg_virtio_priv_s *priv, bool stay)
    */
 
   if (!stay && count > 0 &&
-      rpmsg_virtio_buffer_nused(&priv->rvdev, false) == 0)
+      rpmsg_virtio_buffer_nused(&priv->rvdev, false) == 0u)
     {
       pm_wakelock_relax(&priv->wakelock);
     }
@@ -227,23 +226,15 @@ rpmsg_virtio_pm_action(FAR struct rpmsg_virtio_priv_s *priv, bool stay)
 #endif
 
 /****************************************************************************
- * Name: rpmsg_virtio_is_recursive
- ****************************************************************************/
-
-static bool rpmsg_virtio_is_recursive(FAR struct rpmsg_virtio_priv_s *priv)
-{
-  return nxsched_gettid() == priv->tid;
-}
-
-/****************************************************************************
  * Name: rpmsg_virtio_process_rx_buffer
  *
  * Note: this function must be called with the rdev->lock held
  ****************************************************************************/
 
-static int rpmsg_virtio_process_rx_buffer(FAR struct rpmsg_device *rdev,
-                                          FAR struct rpmsg_endpoint *ept,
-                                          FAR struct rpmsg_hdr *hdr)
+static inline_function int
+rpmsg_virtio_process_rx_buffer(FAR struct rpmsg_device *rdev,
+                               FAR struct rpmsg_endpoint *ept,
+                               FAR struct rpmsg_hdr *hdr)
 {
   size_t len = hdr->len + sizeof(*hdr);
   int status;
@@ -285,48 +276,28 @@ static int rpmsg_virtio_process_rx_buffer(FAR struct rpmsg_device *rdev,
  * Name: rpmsg_virtio_rx_worker
  ****************************************************************************/
 
-static void rpmsg_virtio_rx_worker(FAR struct rpmsg_virtio_priv_s *priv)
+static void rpmsg_virtio_rx_worker(FAR struct rpmsg_s *rpmsg, FAR void *arg)
 {
+  FAR struct rpmsg_virtio_priv_s *priv =
+    (FAR struct rpmsg_virtio_priv_s *)rpmsg;
   FAR struct virtio_device *vdev = priv->vdev;
   FAR struct rpmsg_virtio_device *rvdev = vdev->priv;
   FAR struct rpmsg_device *rdev = &rvdev->rdev;
-  FAR struct rpmsg_virtio_node_s *node;
+  FAR struct rpmsg_hdr *hdr = arg;
   FAR struct rpmsg_endpoint *ept;
-  FAR struct metal_list *tmp;
-  FAR struct rpmsg_hdr *hdr;
-  bool release = false;
-  int status;
+  int status = RPMSG_SUCCESS;
 
   metal_mutex_acquire(&rdev->lock);
-  while ((tmp = metal_list_first(&priv->readyrx)) != NULL)
+  ept = rpmsg_get_ept_from_addr(rdev, hdr->dst);
+  if (ept)
     {
-      metal_list_del(tmp);
-      node = container_of(tmp, struct rpmsg_virtio_node_s, node);
-      hdr = node->hdr;
-      metal_list_add_tail(&priv->freerx, &node->node);
-
-      ept = rpmsg_get_ept_from_addr(rdev, hdr->dst);
-      if (ept)
-        {
-          status = rpmsg_virtio_process_rx_buffer(rdev, ept, hdr);
-        }
-      else
-        {
-          status = RPMSG_SUCCESS;
-        }
-
-      if (status != RPMSG_SUCCESS_BUFFER_RELEASED &&
-          rpmsg_virtio_buf_held_dec_test(hdr))
-        {
-          rpmsg_virtio_release_rx_buffer_nolock(rvdev, hdr);
-          release = true;
-        }
+      status = rpmsg_virtio_process_rx_buffer(rdev, ept, hdr);
     }
 
-  if (release)
+  if (status != RPMSG_SUCCESS_BUFFER_RELEASED &&
+      rpmsg_virtio_buf_held_dec_test(hdr))
     {
-      /* tell peer we return some rx buffer */
-
+      rpmsg_virtio_release_rx_buffer_nolock(rvdev, hdr);
       virtqueue_kick(rvdev->rvq);
     }
 
@@ -334,87 +305,42 @@ static void rpmsg_virtio_rx_worker(FAR struct rpmsg_virtio_priv_s *priv)
 }
 
 /****************************************************************************
- * Name: rpmsg_virtio_rx_wakeup
- ****************************************************************************/
-
-static void rpmsg_virtio_rx_wakeup(FAR struct rpmsg_virtio_priv_s *priv)
-{
-  int semcount;
-
-  nxsem_get_value(&priv->semrx, &semcount);
-  while (semcount++ < 1)
-    {
-      nxsem_post(&priv->semrx);
-    }
-}
-
-/****************************************************************************
- * Name: rpmsg_virtio_tx_wakeup
- ****************************************************************************/
-
-static void rpmsg_virtio_tx_wakeup(FAR struct rpmsg_virtio_priv_s *priv)
-{
-  int semcount;
-
-  nxsem_get_value(&priv->semtx, &semcount);
-  while (semcount++ < 1)
-    {
-      nxsem_post(&priv->semtx);
-    }
-}
-
-/****************************************************************************
  * Name: rpmsg_virtio_wait
  ****************************************************************************/
 
-static int rpmsg_virtio_wait(FAR struct rpmsg_s *rpmsg, FAR sem_t *sem)
+static int rpmsg_virtio_wait(FAR struct rpmsg_s *rpmsg, clock_t delay)
 {
   FAR struct rpmsg_virtio_priv_s *priv =
     (FAR struct rpmsg_virtio_priv_s *)rpmsg;
-  int ret;
 
-  if (!rpmsg_virtio_is_recursive(priv))
+  if (delay > MSEC2TICK(RPMSG_VIRTIO_TIMEOUT_MS))
     {
-      return nxsem_wait_uninterruptible(sem);
+      delay = MSEC2TICK(RPMSG_VIRTIO_TIMEOUT_MS);
     }
 
-  while (1)
-    {
-      ret = nxsem_trywait(sem);
-      if (ret >= 0)
-        {
-          break;
-        }
-
-      nxsem_wait(&priv->semtx);
-      rpmsg_virtio_rx_worker(priv);
-    }
-
-  return ret;
+  return nxsem_tickwait(&priv->semtx, delay);
 }
 
 /****************************************************************************
  * Name: rpmsg_virtio_post
  ****************************************************************************/
 
-static int rpmsg_virtio_post(FAR struct rpmsg_s *rpmsg, FAR sem_t *sem)
+static int rpmsg_virtio_post(FAR struct rpmsg_s *rpmsg)
 {
   FAR struct rpmsg_virtio_priv_s *priv =
     (FAR struct rpmsg_virtio_priv_s *)rpmsg;
-  int semcount;
-  int ret;
+  int semcount = 0;
 
-  nxsem_get_value(sem, &semcount);
-  ret = nxsem_post(sem);
-
-  if (priv && semcount >= 0)
+  nxsem_get_value(&priv->semtx, &semcount);
+  while (semcount++ < 1)
     {
-      rpmsg_virtio_tx_wakeup(priv);
+      nxsem_post(&priv->semtx);
     }
 
-  return ret;
+  return OK;
 }
 
+#if CONFIG_RPMSG_DUMP_LEVEL > RPMSG_DUMP_DISABLE
 /****************************************************************************
  * Name: rpmsg_virtio_dump_buffer
  ****************************************************************************/
@@ -423,22 +349,20 @@ static void rpmsg_virtio_dump_buffer(FAR struct rpmsg_virtio_device *rvdev,
                                      bool rx)
 {
   FAR struct virtqueue *vq = rx ? rvdev->rvq : rvdev->svq;
-  unsigned int role;
   FAR void *addr;
-  int desc_idx;
-  int unretrieved;
-  int num;
-  int i;
+  uint16_t unretrieved = 0;
+  uint16_t desc_idx;
+  uint16_t num;
+  uint16_t i;
 
-  role = rpmsg_virtio_get_role(rvdev);
   num = rpmsg_virtio_buffer_nused(rvdev, rx);
 
-  if (role == RPMSG_HOST)
+  if (VIRTIO_ROLE_IS_DRIVER(rvdev->vdev))
     {
       RPMSG_VIRTIO_INVALIDATE(vq->vq_ring.used->idx);
       unretrieved = vq->vq_ring.used->idx - vq->vq_used_cons_idx;
     }
-  else
+  else if (VIRTIO_ROLE_IS_DEVICE(rvdev->vdev))
     {
       RPMSG_VIRTIO_INVALIDATE(vq->vq_ring.avail->idx);
       unretrieved = vq->vq_ring.avail->idx - vq->vq_available_idx;
@@ -446,32 +370,32 @@ static void rpmsg_virtio_dump_buffer(FAR struct rpmsg_virtio_device *rvdev,
 
   if (rx)
     {
-      syslog(LOG_EMERG, "    RX buffer total %d\n", vq->vq_nentries);
-      syslog(LOG_EMERG, "      unretrieved %d\n", unretrieved);
-      syslog(LOG_EMERG, "      retrieved %d\n", vq->vq_queued_cnt);
-      syslog(LOG_EMERG, "      pending %d:\n", num);
+      syslog(LOG_EMERG, "    RX buffer total %u\n", vq->vq_nentries);
+      syslog(LOG_EMERG, "      unretrieved %u\n", unretrieved);
+      syslog(LOG_EMERG, "      retrieved %u\n", vq->vq_queued_cnt);
+      syslog(LOG_EMERG, "      pending %u:\n", num);
     }
   else
     {
-      syslog(LOG_EMERG, "    TX buffer total %d\n", vq->vq_nentries);
-      syslog(LOG_EMERG, "      unretrieved %d\n", unretrieved);
-      syslog(LOG_EMERG, "      retrieved %d\n", vq->vq_free_cnt);
-      syslog(LOG_EMERG, "      sent %d:\n", num);
+      syslog(LOG_EMERG, "    TX buffer total %u\n", vq->vq_nentries);
+      syslog(LOG_EMERG, "      unretrieved %u\n", unretrieved);
+      syslog(LOG_EMERG, "      retrieved %u\n", vq->vq_free_cnt);
+      syslog(LOG_EMERG, "      sent %u:\n", num);
     }
 
-  for (i = 0; i < num; i++)
+  for (i = 0u; i < num; i++)
     {
-      if ((role == RPMSG_HOST) ^ rx)
+      if (VIRTIO_ROLE_IS_DRIVER(rvdev->vdev) ^ rx)
         {
           RPMSG_VIRTIO_INVALIDATE(vq->vq_ring.used->idx);
-          desc_idx = (vq->vq_ring.used->idx + i) & (vq->vq_nentries - 1);
+          desc_idx = (vq->vq_ring.used->idx + i) & (vq->vq_nentries - 1u);
           RPMSG_VIRTIO_INVALIDATE(vq->vq_ring.avail->ring[desc_idx]);
           desc_idx = vq->vq_ring.avail->ring[desc_idx];
         }
       else
         {
           RPMSG_VIRTIO_INVALIDATE(vq->vq_ring.avail->idx);
-          desc_idx = (vq->vq_ring.avail->idx + i) & (vq->vq_nentries - 1);
+          desc_idx = (vq->vq_ring.avail->idx + i) & (vq->vq_nentries - 1u);
           RPMSG_VIRTIO_INVALIDATE(vq->vq_ring.used->ring[desc_idx].id);
           desc_idx = vq->vq_ring.used->ring[desc_idx].id;
         }
@@ -526,35 +450,77 @@ static void rpmsg_virtio_dump(FAR struct rpmsg_s *rpmsg, bool verbose)
          priv->rpmsg.local_cpuname, priv->rpmsg.cpuname, priv->headrx,
          priv->headtx);
 
-  if (!rvdev->vdev || !rdev->ns_unbind_cb)
+  if (rvdev->vdev && rdev->ns_unbind_cb)
     {
-      return;
+      metal_mutex_acquire(&rdev->lock);
+      if (verbose)
+        {
+          syslog(LOG_EMERG,
+                 "Dump rpmsg info between cpu (master: %s)%s <==> %s:\n",
+                 VIRTIO_ROLE_IS_DRIVER(rvdev->vdev) ? "yes" : "no",
+                 priv->rpmsg.local_cpuname, priv->rpmsg.cpuname);
+
+          rpmsg_dump_epts(rdev);
+        }
+
+      syslog(LOG_EMERG, "rpmsg vq RX:\n");
+      virtqueue_dump(rvdev->rvq);
+      syslog(LOG_EMERG, "rpmsg vq TX:\n");
+      virtqueue_dump(rvdev->svq);
+
+      if (verbose)
+        {
+          syslog(LOG_EMERG, "  rpmsg buffer list:\n");
+          rpmsg_virtio_dump_buffer(rvdev, true);
+          rpmsg_virtio_dump_buffer(rvdev, false);
+        }
+
+      metal_mutex_release(&rdev->lock);
+    }
+}
+#endif
+
+/****************************************************************************
+ * Name: rpmsg_virtio_alloc_buf
+ ****************************************************************************/
+
+static FAR void *rpmsg_virtio_alloc_buf(FAR struct rpmsg_s *rpmsg,
+                                        size_t size, size_t align)
+{
+  FAR struct rpmsg_virtio_priv_s *priv =
+    (FAR struct rpmsg_virtio_priv_s *)rpmsg;
+  FAR void *buf = NULL;
+
+  if (VIRTIO_ROLE_IS_DRIVER(priv->vdev))
+    {
+      buf = virtio_malloc_buf(priv->vdev, size, align);
+    }
+  else if (VIRTIO_ROLE_IS_DEVICE(priv->vdev))
+    {
+      buf = rpmsg_heap_alloc(&rpmsg->heap, size, align);
     }
 
-  metal_mutex_acquire(&rdev->lock);
-  if (verbose)
+  return buf;
+}
+
+/****************************************************************************
+ * Name: rpmsg_virtio_free_buf
+ ****************************************************************************/
+
+static void rpmsg_virtio_free_buf(FAR struct rpmsg_s *rpmsg,
+                                  FAR void *addr)
+{
+  FAR struct rpmsg_virtio_priv_s *priv =
+    (FAR struct rpmsg_virtio_priv_s *)rpmsg;
+
+  if (VIRTIO_ROLE_IS_DRIVER(priv->vdev))
     {
-      syslog(LOG_EMERG,
-             "Dump rpmsg info between cpu (master: %s)%s <==> %s:\n",
-             rpmsg_virtio_get_role(rvdev) == RPMSG_HOST ?
-             "yes" : "no", priv->rpmsg.local_cpuname, priv->rpmsg.cpuname);
-
-      rpmsg_dump_epts(rdev);
+      virtio_free_buf(priv->vdev, addr);
     }
-
-  syslog(LOG_EMERG, "rpmsg vq RX:\n");
-  virtqueue_dump(rvdev->rvq);
-  syslog(LOG_EMERG, "rpmsg vq TX:\n");
-  virtqueue_dump(rvdev->svq);
-
-  if (verbose)
+  else if (VIRTIO_ROLE_IS_DEVICE(priv->vdev))
     {
-      syslog(LOG_EMERG, "  rpmsg buffer list:\n");
-      rpmsg_virtio_dump_buffer(rvdev, true);
-      rpmsg_virtio_dump_buffer(rvdev, false);
+      rpmsg_heap_free(&rpmsg->heap, addr);
     }
-
-  metal_mutex_release(&rdev->lock);
 }
 
 /****************************************************************************
@@ -566,12 +532,12 @@ static void rpmsg_virtio_rx_update(FAR struct rpmsg_virtio_priv_s *priv,
 {
   FAR struct rpmsg_virtio_device *rvdev = &priv->rvdev;
 
-  if (rpmsg_virtio_get_role(rvdev) == RPMSG_HOST)
+  if (VIRTIO_ROLE_IS_DRIVER(rvdev->vdev))
     {
       RPMSG_VIRTIO_INVALIDATE(rvq->vq_ring.used->idx);
       priv->headrx = rvq->vq_ring.used->idx;
     }
-  else
+  else if (VIRTIO_ROLE_IS_DEVICE(rvdev->vdev))
     {
       RPMSG_VIRTIO_INVALIDATE(rvq->vq_ring.avail->idx);
       priv->headrx = rvq->vq_ring.avail->idx;
@@ -583,34 +549,16 @@ static void rpmsg_virtio_update_tx(FAR struct rpmsg_virtio_priv_s *priv)
   FAR struct rpmsg_virtio_device *rvdev = &priv->rvdev;
   FAR struct virtqueue *svq = rvdev->svq;
 
-  if (rpmsg_virtio_get_role(rvdev) == RPMSG_HOST)
+  if (VIRTIO_ROLE_IS_DRIVER(rvdev->vdev))
     {
       RPMSG_VIRTIO_INVALIDATE(svq->vq_ring.avail->idx);
       priv->headtx = svq->vq_ring.avail->idx;
     }
-  else
+  else if (VIRTIO_ROLE_IS_DEVICE(rvdev->vdev))
     {
       RPMSG_VIRTIO_INVALIDATE(svq->vq_ring.used->idx);
       priv->headtx = svq->vq_ring.used->idx;
     }
-}
-
-/****************************************************************************
- * Name: rpmsg_virtio_rx_enqueue
- ****************************************************************************/
-
-static void rpmsg_virtio_rx_enqueue(FAR struct rpmsg_virtio_priv_s *priv,
-                                    FAR struct rpmsg_hdr *hdr)
-{
-  FAR struct rpmsg_virtio_node_s *node;
-  FAR struct metal_list *tmp;
-
-  tmp = metal_list_first(&priv->freerx);
-  DEBUGASSERT(tmp != NULL);
-  metal_list_del(tmp);
-  node = container_of(tmp, struct rpmsg_virtio_node_s, node);
-  node->hdr = hdr;
-  metal_list_add_tail(&priv->readyrx, &node->node);
 }
 
 /****************************************************************************
@@ -624,55 +572,96 @@ static void rpmsg_virtio_rx_dispatch(FAR struct rpmsg_virtio_priv_s *priv)
   FAR struct rpmsg_endpoint *ept;
   FAR struct rpmsg_hdr *hdr;
   bool release = false;
-  bool last = false;
+  bool last;
   uint32_t len;
   uint16_t idx;
   int status;
 
   metal_mutex_acquire(&rdev->lock);
-  while (!last)
+  do
     {
-      /* Process the received data from remote node */
-
-      hdr = rpmsg_virtio_get_rx_buffer(rvdev, &len, &idx, &last);
-      if (hdr == NULL)
+      virtqueue_disable_cb(rvdev->rvq);
+      last = false;
+      while (!last)
         {
-          break;
-        }
+          /* Process the received data from remote node */
 
-      hdr->reserved = idx;
-
-      /* Drop a message whose length does not fit its buffer */
-
-      ept = len >= sizeof(*hdr) && hdr->len <= len - sizeof(*hdr) ?
-            rpmsg_get_ept_from_addr(rdev, hdr->dst) : NULL;
-      RPMSG_BUF_HELD_INC(hdr);
-
-      if (ept)
-        {
-          if (ept->priority == RPMSG_PRIO_RT &&
-              ept->dest_addr != RPMSG_ADDR_ANY)
+          hdr = rpmsg_virtio_get_rx_buffer(rvdev, &len, &idx, &last);
+          if (hdr == NULL)
             {
-              status = rpmsg_virtio_process_rx_buffer(rdev, ept, hdr);
+              break;
+            }
+
+          hdr->reserved = idx;
+
+          /* Drop a message whose length does not fit its buffer */
+
+          ept = len >= sizeof(*hdr) && hdr->len <= len - sizeof(*hdr) ?
+                rpmsg_get_ept_from_addr(rdev, hdr->dst) : NULL;
+          RPMSG_BUF_HELD_INC(hdr);
+
+          if (ept)
+            {
+              uint8_t priority = ept->priority;
+
+              if (ept == &rdev->ns_ept)
+                {
+                  FAR struct rpmsg_endpoint *ept_;
+                  FAR struct rpmsg_ns_msg *ns_msg;
+
+                  ns_msg =
+                    (FAR struct rpmsg_ns_msg *)RPMSG_LOCATE_DATA(hdr);
+                  ept_ = rpmsg_get_endpoint(rdev, ns_msg->name,
+                                            RPMSG_ADDR_ANY, hdr->dst);
+
+                  /* Only inherit non-RT priority from the matched endpoint,
+                   * ns_ept should not use RT priority to avoid overflow in
+                   * priority calculation.
+                   */
+
+                  if (ept_ && ept_->priority != RPMSG_PRIO_RT)
+                    {
+                      priority = ept_->priority;
+                    }
+                }
+
+              if (priority == RPMSG_PRIO_RT && ept != &rdev->ns_ept &&
+                  ept->dest_addr != RPMSG_ADDR_ANY)
+                {
+                  status = rpmsg_virtio_process_rx_buffer(rdev, ept,
+                                                          hdr);
+                }
+              else
+                {
+                  /* Unbound RT endpoint: its NS message was queued with
+                   * ns_ept's priority, use the same one to keep order.
+                   */
+
+                  if (priority == RPMSG_PRIO_RT &&
+                      ept->dest_addr == RPMSG_ADDR_ANY)
+                    {
+                      priority = rdev->ns_ept.priority;
+                    }
+
+                  rpmsg_queue_rx_work(&priv->rpmsg, priority,
+                                      rpmsg_virtio_rx_worker, hdr);
+                  status = RPMSG_SUCCESS_BUFFER_RELEASED;
+                }
             }
           else
             {
-              rpmsg_virtio_rx_enqueue(priv, hdr);
-              status = RPMSG_SUCCESS_BUFFER_RELEASED;
+              status = RPMSG_SUCCESS;
+            }
+
+          if (status != RPMSG_SUCCESS_BUFFER_RELEASED &&
+              rpmsg_virtio_buf_held_dec_test(hdr))
+            {
+              rpmsg_virtio_release_rx_buffer_nolock(rvdev, hdr);
+              release = true;
             }
         }
-      else
-        {
-          status = RPMSG_SUCCESS;
-        }
-
-      if (status != RPMSG_SUCCESS_BUFFER_RELEASED &&
-          rpmsg_virtio_buf_held_dec_test(hdr))
-        {
-          rpmsg_virtio_release_rx_buffer_nolock(rvdev, hdr);
-          release = true;
-        }
     }
+  while (virtqueue_enable_cb(rvdev->rvq));
 
   if (release)
     {
@@ -681,15 +670,7 @@ static void rpmsg_virtio_rx_dispatch(FAR struct rpmsg_virtio_priv_s *priv)
       virtqueue_kick(rvdev->rvq);
     }
 
-  if (!metal_list_is_empty(&priv->readyrx))
-    {
-      metal_mutex_release(&rdev->lock);
-      rpmsg_virtio_rx_wakeup(priv);
-    }
-  else
-    {
-      metal_mutex_release(&rdev->lock);
-    }
+  metal_mutex_release(&rdev->lock);
 }
 
 /****************************************************************************
@@ -719,7 +700,7 @@ static void rpmsg_virtio_tx_callback(FAR struct virtqueue *vq)
   FAR struct rpmsg_virtio_priv_s *priv =
     container_of(vq->vq_dev->priv, struct rpmsg_virtio_priv_s, rvdev);
 
-  rpmsg_virtio_tx_wakeup(priv);
+  rpmsg_virtio_post(&priv->rpmsg);
 
   /* rpmsg_virtio_tx_callback() called normally means the tx buffer has been
    * returned by peer, so call rpmsg_virtio_pm_action(false) to enter to
@@ -757,26 +738,98 @@ static int rpmsg_virtio_notify_wait(FAR struct rpmsg_device *rdev,
 {
   FAR struct rpmsg_virtio_priv_s *priv =
     container_of(rdev, struct rpmsg_virtio_priv_s, rvdev);
+  FAR struct virtqueue *vq = priv->rvdev.svq;
+  int ret = 0;
 
-  if (!rpmsg_virtio_is_recursive(priv))
+  metal_mutex_acquire(&rdev->lock);
+  if (priv->sleepertx++ == 0)
     {
-      return RPMSG_EOPNOTSUPP;
+      /* We are the first sleeping context, enable tx-complete interrupts */
+
+      virtqueue_enable_cb(vq);
     }
 
-  /* Wait to wakeup */
+  if ((VIRTIO_ROLE_IS_DRIVER(priv->vdev) && virtqueue_nused(vq) == 0) ||
+      (VIRTIO_ROLE_IS_DEVICE(priv->vdev) && virtqueue_navail(vq) == 0))
+    {
+      metal_mutex_release(&rdev->lock);
+      ret = rpmsg_tickwait(&priv->rvdev.rdev.ns_ept, &priv->semtx,
+                           MSEC2TICK(RPMSG_VIRTIO_TIMEOUT_MS));
+      metal_mutex_acquire(&rdev->lock);
+    }
 
-  nxsem_tickwait(&priv->semtx, MSEC2TICK(RPMSG_VIRTIO_TIMEOUT_MS));
-  rpmsg_virtio_rx_worker(priv);
+  /* Disable "tx-complete" interrupts after waking up if we're the last
+   * sleeper. This avoids redundant interrupt overhead when buffers are
+   * available.
+   */
 
-  return 0;
+  if (--priv->sleepertx == 0)
+    {
+      /* We are the last sleeping context, disable tx-complete interrupts */
+
+      virtqueue_disable_cb(vq);
+    }
+
+  /* Track how long the tx buffer stays unavailable. A non-timeout wakeup
+   * means the peer returned a buffer (progress), so reset the counter.
+   * A timeout is normally swallowed (return 0) so the OpenAMP wait loop
+   * retries and pending recursive work can complete. Only after ~15s of
+   * consecutive timeouts do we surface -ETIMEDOUT, which makes the
+   * OpenAMP layer break out and assert on the lost tx buffer.
+   */
+
+  if (ret != -ETIMEDOUT)
+    {
+      priv->timeouttx = 0;
+    }
+  else if (++priv->timeouttx < RPMSG_VIRTIO_TIMEOUTTX_COUNT)
+    {
+      ret = 0;
+    }
+  else
+    {
+      /* Surface the timeout to the OpenAMP wait loop and re-arm the
+       * counter so a later send attempt gets a full budget again.
+       */
+
+      priv->timeouttx = 0;
+    }
+
+  metal_mutex_release(&rdev->lock);
+  return ret;
 }
 
 /****************************************************************************
- * Name: rpmsg_virtio_start
+ * Name: rpmsg_virtio_start_worker
+ *
+ * Description:
+ *   Register the rpmsg device and bring up the rpmsg virtio device.  Runs
+ *   either inline in the probe context (CONFIG_RPMSG_VIRTIO_START_SYNC) or
+ *   on the rpmsg work queue.
+ *
  ****************************************************************************/
 
-static int rpmsg_virtio_start(FAR struct rpmsg_virtio_priv_s *priv)
+static void rpmsg_virtio_start_worker(FAR void *arg)
 {
+  static const struct rpmsg_ops_s g_rpmsg_virtio_ops =
+  {
+    rpmsg_virtio_wait,
+    rpmsg_virtio_post,
+    NULL,
+    NULL,
+#if CONFIG_RPMSG_DUMP_LEVEL > RPMSG_DUMP_DISABLE
+    rpmsg_virtio_dump,
+#else
+    NULL,
+#endif
+    NULL,
+    rpmsg_virtio_alloc_buf,
+    rpmsg_virtio_free_buf,
+  };
+
+  FAR struct rpmsg_s *rpmsg = (FAR struct rpmsg_s *)arg;
+  FAR struct rpmsg_virtio_priv_s *priv =
+    (FAR struct rpmsg_virtio_priv_s *)rpmsg;
   FAR struct virtio_device *vdev = priv->vdev;
   struct rpmsg_virtio_config config =
   {
@@ -787,8 +840,8 @@ static int rpmsg_virtio_start(FAR struct rpmsg_virtio_priv_s *priv)
     rpmsg_virtio_tx_callback,
   };
 
-  uint16_t nrx;
-  uint16_t i;
+  char name[64];
+  uint16_t nrx = 0;
   int ret;
 
   if (virtio_has_feature(vdev, VIRTIO_RPMSG_F_BUFSZ))
@@ -799,14 +852,15 @@ static int rpmsg_virtio_start(FAR struct rpmsg_virtio_priv_s *priv)
                                 &config.r2h_buf_size);
     }
 
-  if (vdev->role == VIRTIO_DEV_DRIVER)
+  if (VIRTIO_ROLE_IS_DRIVER(vdev))
     {
+      atomic_or(&rpmsg->signals, RPMSG_SIGNAL_ALLOC_LOCAL);
       if (virtio_has_feature(vdev, VIRTIO_RPMSG_F_BUFADDR))
         {
           FAR void *shmbuf_va0;
           FAR void *shmbuf_va1;
-          uint64_t shmbuf_pa0;
-          uint64_t shmbuf_pa1;
+          uint64_t shmbuf_pa0 = 0ull;
+          uint64_t shmbuf_pa1 = 0ull;
 
           /* In OpenAMP, priv->pool[0] is the RX share memory pool,
            * should use r2h_buf_addr and r2h_buf_size
@@ -833,83 +887,55 @@ static int rpmsg_virtio_start(FAR struct rpmsg_virtio_priv_s *priv)
 
       nrx = vdev->vrings_info[0].info.num_descs;
     }
-  else
+  else if (VIRTIO_ROLE_IS_DEVICE(vdev))
     {
       nrx = vdev->vrings_info[1].info.num_descs;
     }
 
-  priv->noderx = kmm_malloc(nrx * sizeof(*priv->noderx));
-  if (priv->noderx == NULL)
+  /* Register the rpmsg to rpmsg framework */
+
+  snprintf(name, sizeof(name), "/dev/rpmsg/%s", priv->rpmsg.cpuname);
+  ret = rpmsg_register(name, &priv->rpmsg, &g_rpmsg_virtio_ops, nrx);
+  if (ret >= 0)
     {
-      return -ENOMEM;
-    }
+      /* The name service bind callback is passed as NULL here and the
+       * extra-carrying variant is installed below instead: taking the
+       * announced extra data needs a wider signature than the one
+       * rpmsg_init_vdev_with_config() accepts. Installing it afterwards is
+       * required in any case, as the init memsets the whole device.
+       */
 
-  metal_list_init(&priv->readyrx);
-  metal_list_init(&priv->freerx);
-  for (i = 0; i < nrx; i++)
+      ret = rpmsg_init_vdev_with_config(&priv->rvdev, vdev, NULL,
+                                        metal_io_get_region(),
+                                        priv->pool, &config);
+      if (ret >= 0)
+        {
+          priv->notifytx = priv->rvdev.svq->notify;
+          priv->rvdev.svq->notify = rpmsg_virtio_tx_notify;
+          priv->rvdev.notify_wait_cb = rpmsg_virtio_notify_wait;
+          priv->rvdev.rdev.ns_bind_extra_cb = rpmsg_ns_bind_extra;
+          priv->rvdev.rdev.ns_unbind_cb = rpmsg_ns_unbind;
+
+          /* Wake up the rx thread to process message */
+
+          rpmsg_virtio_rx_update(priv, priv->rvdev.rvq);
+          rpmsg_virtio_rx_dispatch(priv);
+          priv->init = true;
+
+          /* Broadcast device_created to all registers */
+
+          rpmsg_device_created(&priv->rpmsg);
+        }
+      else
+        {
+          rpmsgerr("rpmsg_init_vdev failed, ret=%d\n", ret);
+          rpmsg_unregister(name, &priv->rpmsg);
+        }
+    }
+  else
     {
-      metal_list_add_tail(&priv->freerx, &priv->noderx[i].node);
+      rpmsgerr("rpmsg register failed, ret=%d\n", ret);
     }
-
-  ret = rpmsg_init_vdev_with_config(&priv->rvdev, vdev, rpmsg_ns_bind,
-                                    metal_io_get_region(),
-                                    priv->pool, &config);
-  if (ret < 0)
-    {
-      rpmsgerr("rpmsg_init_vdev failed, ret=%d\n", ret);
-      kmm_free(priv->noderx);
-      return ret;
-    }
-
-  priv->notifytx = priv->rvdev.svq->notify;
-  priv->rvdev.svq->notify = rpmsg_virtio_tx_notify;
-  priv->rvdev.notify_wait_cb = rpmsg_virtio_notify_wait;
-  priv->rvdev.rdev.ns_unbind_cb = rpmsg_ns_unbind;
-
-  /* Wake up the rx thread to process message */
-
-  rpmsg_virtio_rx_update(priv, priv->rvdev.rvq);
-  rpmsg_virtio_rx_dispatch(priv);
-  priv->init = true;
-
-  /* Open tx buffer return callback before the services created below can
-   * wait for a tx buffer.
-   */
-
-  virtqueue_enable_cb(priv->rvdev.svq);
-
-  /* Broadcast device_created to all registers */
-
-  rpmsg_device_created(&priv->rpmsg);
-
-  return ret;
-}
-
-/****************************************************************************
- * Name: rpmsg_virtio_thread
- ****************************************************************************/
-
-static int rpmsg_virtio_thread(int argc, FAR char *argv[])
-{
-  FAR struct rpmsg_virtio_priv_s *priv = (FAR struct rpmsg_virtio_priv_s *)
-    ((uintptr_t)strtoul(argv[2], NULL, 16));
-  int ret;
-
-  priv->tid = nxsched_gettid();
-  ret = rpmsg_virtio_start(priv);
-  if (ret < 0)
-    {
-      rpmsgerr("virtio rpmsg start failed, ret=%d\n", ret);
-      return ret;
-    }
-
-  while (1)
-    {
-      nxsem_wait_uninterruptible(&priv->semrx);
-      rpmsg_virtio_rx_worker(priv);
-    }
-
-  return 0;
 }
 
 /****************************************************************************
@@ -924,106 +950,106 @@ int rpmsg_virtio_probe_cpuname(FAR struct virtio_device *vdev,
                                FAR const char *cpuname)
 {
   FAR struct rpmsg_virtio_priv_s *priv;
-  FAR char *argv[3];
-  uint64_t features;
+  uint8_t priority;
+#ifdef CONFIG_RPMSG_VIRTIO_PM
   char name[64];
-  char arg1[32];
-  int ret;
+#endif
+  int ret = -ENOMEM;
 
   priv = kmm_zalloc(sizeof(*priv));
-  if (priv == NULL)
+  if (priv != NULL)
     {
-      rpmsgerr("No enough memory\n");
-      return -ENOMEM;
-    }
+      priv->vdev = vdev;
+      nxsem_init(&priv->semrx, 0, 0);
+      nxsem_init(&priv->semtx, 0, 0);
 
-  priv->vdev = vdev;
-  nxsem_init(&priv->semrx, 0, 0);
-  nxsem_init(&priv->semtx, 0, 0);
-
-  if (vdev->role == VIRTIO_DEV_DRIVER)
-    {
-      virtio_set_status(vdev, VIRTIO_CONFIG_STATUS_DRIVER);
-      virtio_negotiate_features(vdev, RPMSG_VIRTIO_FEATURES, NULL);
-      virtio_set_status(vdev, VIRTIO_CONFIG_FEATURES_OK);
-    }
-  else
-    {
-      virtio_get_features(vdev, &features);
-    }
-
-  /* Read the virtio rpmsg config to get the local/remote cpu name  */
-
-  if (virtio_has_feature(vdev, VIRTIO_RPMSG_F_CPUNAME))
-    {
-      if (vdev->role == VIRTIO_DEV_DRIVER)
+      if (VIRTIO_ROLE_IS_DRIVER(vdev))
         {
-          virtio_read_config_bytes(vdev, offsetof(struct fw_rsc_config,
-                                                  host_cpuname),
-                                  priv->rpmsg.local_cpuname,
-                                  VIRTIO_RPMSG_CPUNAME_SIZE);
-          virtio_read_config_bytes(vdev, offsetof(struct fw_rsc_config,
-                                                  remote_cpuname),
-                                  priv->rpmsg.cpuname,
-                                  VIRTIO_RPMSG_CPUNAME_SIZE);
+          virtio_set_status(vdev, VIRTIO_CONFIG_STATUS_DRIVER);
+          virtio_negotiate_features(vdev, RPMSG_VIRTIO_FEATURES, NULL);
+          virtio_set_status(vdev, VIRTIO_CONFIG_FEATURES_OK);
+        }
+      else if (VIRTIO_ROLE_IS_DEVICE(vdev))
+        {
+          uint64_t features;
+
+          virtio_get_features(vdev, &features);
+        }
+
+      /* Read the virtio rpmsg config to get the local/remote cpu name  */
+
+      if (virtio_has_feature(vdev, VIRTIO_RPMSG_F_CPUNAME))
+        {
+          if (VIRTIO_ROLE_IS_DRIVER(vdev))
+            {
+              virtio_read_config_bytes(vdev, offsetof(struct fw_rsc_config,
+                                                      host_cpuname),
+                                      priv->rpmsg.local_cpuname,
+                                      VIRTIO_RPMSG_CPUNAME_SIZE);
+              virtio_read_config_bytes(vdev, offsetof(struct fw_rsc_config,
+                                                      remote_cpuname),
+                                      priv->rpmsg.cpuname,
+                                      VIRTIO_RPMSG_CPUNAME_SIZE);
+            }
+          else if (VIRTIO_ROLE_IS_DEVICE(vdev))
+            {
+              virtio_read_config_bytes(vdev, offsetof(struct fw_rsc_config,
+                                                      host_cpuname),
+                                      priv->rpmsg.cpuname,
+                                      VIRTIO_RPMSG_CPUNAME_SIZE);
+              virtio_read_config_bytes(vdev, offsetof(struct fw_rsc_config,
+                                                      remote_cpuname),
+                                      priv->rpmsg.local_cpuname,
+                                      VIRTIO_RPMSG_CPUNAME_SIZE);
+            }
         }
       else
         {
-          virtio_read_config_bytes(vdev, offsetof(struct fw_rsc_config,
-                                                  host_cpuname),
-                                  priv->rpmsg.cpuname,
-                                  VIRTIO_RPMSG_CPUNAME_SIZE);
-          virtio_read_config_bytes(vdev, offsetof(struct fw_rsc_config,
-                                                  remote_cpuname),
-                                  priv->rpmsg.local_cpuname,
-                                  VIRTIO_RPMSG_CPUNAME_SIZE);
+          DEBUGASSERT(cpuname != NULL);
+          strlcpy(priv->rpmsg.cpuname, cpuname, VIRTIO_RPMSG_CPUNAME_SIZE);
+        }
+
+      if (virtio_has_feature(vdev, VIRTIO_RPMSG_F_PRIORITY))
+        {
+          virtio_read_config(vdev, offsetof(struct fw_rsc_config, priority),
+                             &priority, sizeof(priority));
+        }
+      else
+        {
+          priority = CONFIG_RPMSG_WQUEUE_PRIORITY;
+        }
+
+      ret = rpmsg_init_wqueues(&priv->rpmsg, priority);
+      if (ret >= 0)
+        {
+#ifdef CONFIG_RPMSG_VIRTIO_PM
+          spin_lock_init(&priv->lock);
+          snprintf(name, sizeof(name), "rpmsg-virtio-%s",
+                   priv->rpmsg.cpuname);
+          pm_wakelock_init(&priv->wakelock, name, PM_IDLE_DOMAIN, PM_IDLE);
+#endif
+
+#ifdef CONFIG_RPMSG_VIRTIO_START_SYNC
+          rpmsg_virtio_start_worker(&priv->rpmsg);
+#else
+          rpmsg_queue_work(&priv->rpmsg, RPMSG_PRIO_DEFAULT,
+                           &priv->startwork, rpmsg_virtio_start_worker,
+                           &priv->rpmsg);
+#endif
+        }
+      else
+        {
+          rpmsgerr("rpmsg_init_wqueues failed, ret=%d\n", ret);
+          nxsem_destroy(&priv->semtx);
+          nxsem_destroy(&priv->semrx);
+          kmm_free(priv);
         }
     }
   else
     {
-      DEBUGASSERT(cpuname != NULL);
-      strlcpy(priv->rpmsg.cpuname, cpuname, VIRTIO_RPMSG_CPUNAME_SIZE);
+      rpmsgerr("No enough memory\n");
     }
 
-  /* Register the rpmsg to rpmsg framework */
-
-  snprintf(name, sizeof(name), "/dev/rpmsg/%s", priv->rpmsg.cpuname);
-  ret = rpmsg_register(name, &priv->rpmsg, &g_rpmsg_virtio_ops);
-  if (ret < 0)
-    {
-      rpmsgerr("rpmsg register failed, ret=%d\n", ret);
-      goto err;
-    }
-
-  snprintf(arg1, sizeof(arg1), "%p", priv);
-  argv[0] = priv->rpmsg.cpuname;
-  argv[1] = arg1;
-  argv[2] = NULL;
-  ret = kthread_create("rpmsg-virtio", CONFIG_RPMSG_VIRTIO_PRIORITY,
-                       CONFIG_RPMSG_VIRTIO_STACKSIZE,
-                       rpmsg_virtio_thread, argv);
-  if (ret < 0)
-    {
-      rpmsgerr("kthread_create failed, ret=%d\n", ret);
-      goto err_kthread;
-    }
-
-  priv->tid = ret;
-
-#ifdef CONFIG_RPMSG_VIRTIO_PM
-  spin_lock_init(&priv->lock);
-  snprintf(name, sizeof(name), "rpmsg-virtio-%s", priv->rpmsg.cpuname);
-  pm_wakelock_init(&priv->wakelock, name, PM_IDLE_DOMAIN, PM_IDLE);
-#endif
-
-  return ret;
-
-err_kthread:
-  rpmsg_unregister(name, &priv->rpmsg);
-err:
-  nxsem_destroy(&priv->semtx);
-  nxsem_destroy(&priv->semrx);
-  kmm_free(priv);
   return ret;
 }
 
@@ -1050,11 +1076,6 @@ void rpmsg_virtio_remove(FAR struct virtio_device *vdev)
   pm_wakelock_uninit(&priv->wakelock);
 #endif
 
-  /* Unregister the rpmsg */
-
-  snprintf(name, sizeof(name), "/dev/rpmsg/%s", priv->rpmsg.cpuname);
-  rpmsg_unregister(name, &priv->rpmsg);
-
   /* Disable tx buffer return callback */
 
   virtqueue_disable_cb(priv->rvdev.svq);
@@ -1063,9 +1084,18 @@ void rpmsg_virtio_remove(FAR struct virtio_device *vdev)
 
   rpmsg_device_destroy(&priv->rpmsg);
 
+  /* Deinit the rpmsg wqueues */
+
+  rpmsg_deinit_wqueues(&priv->rpmsg);
+
+  /* Unregister the rpmsg */
+
+  snprintf(name, sizeof(name), "/dev/rpmsg/%s", priv->rpmsg.cpuname);
+  rpmsg_unregister(name, &priv->rpmsg);
+
   /* Reset the rpmsg virtio device for driver */
 
-  if (vdev->role == VIRTIO_DEV_DRIVER)
+  if (VIRTIO_ROLE_IS_DRIVER(vdev))
     {
       virtio_reset_device(vdev);
     }
@@ -1074,10 +1104,10 @@ void rpmsg_virtio_remove(FAR struct virtio_device *vdev)
 
   rpmsg_deinit_vdev(&priv->rvdev);
 
-  /* Delete the kthread before freeing noderx: it walks readyrx/freerx */
+  /* Destroy the rpmsg virtio semaphores */
 
-  kthread_delete(priv->tid);
-  kmm_free(priv->noderx);
+  nxsem_destroy(&priv->semtx);
+  nxsem_destroy(&priv->semrx);
 
   /* Free the private data */
 

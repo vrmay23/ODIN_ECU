@@ -38,6 +38,9 @@
 config STM32_HAVE_IP_GPIO_M33M55_V1
 	bool
 
+config STM32_HAVE_GPIO_DELAY
+	bool
+
 config STM32_HAVE_IP_EXTI_M33M55_V1
 	bool
 
@@ -232,6 +235,9 @@ config STM32_HAVE_IP_DAC_M3M4_V2
 config STM32_HAVE_IP_DAC_M0_V1
 	bool
 
+config STM32_HAVE_IP_DAC_M33_V1
+	bool
+
 config STM32_HAVE_DAC1
 	bool
 
@@ -279,6 +285,9 @@ config STM32_HAVE_DCMI
 	bool
 
 config STM32_HAVE_IP_DCMI_V1
+	bool
+
+config STM32_HAVE_DCMIPP
 	bool
 
 # DFSDM capabilities
@@ -341,7 +350,7 @@ config STM32_HAVE_IP_DMA_V1_8CH_DMAMUX
 config STM32_HAVE_IP_DMA_V2_STREAM
 	bool
 
-config STM32_HAVE_IP_DMA2D_M3M4_V1
+config STM32_HAVE_IP_DMA2D_V1
 	bool
 
 # DTS capabilities
@@ -357,6 +366,17 @@ config STM32_HAVE_ETHMAC
 config STM32_HAVE_IP_ETHMAC_M3M4_V1
 	bool
 
+# Synopsys Ethernet QoS MAC (STM32H5, STM32H7, STM32N6)
+
+config STM32_HAVE_IP_ETHMAC_V2
+	bool
+
+config STM32_HAVE_ETH_RGMII
+	bool
+
+config STM32_HAVE_ETH_AXI
+	bool
+
 config STM32_HAVE_ETHRNET
 	bool
 
@@ -364,9 +384,6 @@ config STM32_HAVE_ETHERNET
 	bool
 
 # FDCAN capabilities
-
-config STM32_HAVE_FDCAN_H7
-	bool
 
 config STM32_HAVE_FDCAN1
 	bool
@@ -377,10 +394,10 @@ config STM32_HAVE_FDCAN2
 config STM32_HAVE_FDCAN3
 	bool
 
-config STM32_HAVE_IP_FDCAN_MCAN_M0_V1
+config STM32_HAVE_IP_FDCAN_MCAN_V1
 	bool
 
-config STM32_HAVE_IP_FDCAN_MCAN_M3M4_V1
+config STM32_HAVE_IP_FDCAN_MCAN_V2
 	bool
 
 # FLASH capabilities
@@ -456,9 +473,6 @@ config STM32_HAVE_IP_HRTIM_M3M4_V1
 
 # I2C capabilities
 
-config STM32_HAVE_I2C_H5
-	bool
-
 config STM32_HAVE_I2C5
 	bool
 
@@ -468,14 +482,8 @@ config STM32_HAVE_I2C6
 config STM32_HAVE_IP_I2C_M3M4_V1
 	bool
 
-config STM32_HAVE_IP_I2C_M3M4_V2
+config STM32_HAVE_IP_I2C_V2
 	bool
-
-config STM32_HAVE_IP_I2C_M33M55_V2
-	bool
-	---help---
-		I2C v2 of the Cortex-M33 and Cortex-M55 families with the kernel
-		clock from board.h (STM32H5, STM32N6).
 
 config STM32_HAVE_IP_I2C_M0_V1
 	bool
@@ -530,7 +538,10 @@ config STM32_HAVE_LPUART
 config STM32_HAVE_LTDC
 	bool
 
-config STM32_HAVE_IP_LTDC_M3M4_V1
+config STM32_HAVE_IP_LTDC_V1
+	bool
+
+config STM32_HAVE_IP_LTDC_V2
 	bool
 
 config STM32_HAVE_DSIHOST
@@ -791,6 +802,11 @@ config STM32_HAVE_SDMMC2
 config STM32_HAVE_IP_SDIO_M3M4_V1
 	bool
 
+config STM32_HAVE_IP_SDMMC_V2
+	bool
+	---help---
+		SDMMC with an internal DMA (IDMA) (STM32H7, STM32N6).
+
 # SECURITY capabilities
 
 config STM32_HAVE_FIREWALL
@@ -834,7 +850,7 @@ config STM32_HAVE_HASH
 config STM32_HAVE_SPI_CORE_DMA
 	bool
 	default y if STM32_COMMON_LEGACY || STM32_COMMON_F0_L0_G0_C0
-	default y if STM32_COMMON_F7_H7_H5
+	default y if STM32_COMMON_F7_H7_H5 || STM32_HAVE_IP_SPI_V5
 	default y if ARCH_CHIP_STM32WL5
 	default y if STM32_COMMON_L4_L5_U5 && STM32_SPI
 	default y if ARCH_CHIP_STM32WB && (STM32_SPI1 || STM32_SPI2) && STM32_DMA
@@ -842,12 +858,12 @@ config STM32_HAVE_SPI_CORE_DMA
 config STM32_HAVE_SPI_DMA_FAMILY_WL5
 	bool
 	default y if STM32_COMMON_LEGACY || ARCH_CHIP_STM32F7
-	default y if STM32_COMMON_H7_H5 || ARCH_CHIP_STM32WL5
+	default y if STM32_COMMON_H7_H5 || ARCH_CHIP_STM32WL5 || STM32_HAVE_IP_SPI_V5
 
 config STM32_HAVE_SPI_DMA_FAMILY
 	bool
 	default y if STM32_COMMON_LEGACY || ARCH_CHIP_STM32F7
-	default y if STM32_COMMON_H7_H5
+	default y if STM32_COMMON_H7_H5 || STM32_HAVE_IP_SPI_V5
 
 config STM32_HAVE_IP_SPI_V1
 	bool
@@ -860,6 +876,11 @@ config STM32_HAVE_IP_SPI_V3
 
 config STM32_HAVE_IP_SPI_V4
 	bool
+
+config STM32_HAVE_IP_SPI_V5
+	bool
+	---help---
+		SPI with FIFOs, TSIZE and a kernel clock (STM32H5, STM32N6).
 
 config STM32_HAVE_SPI1
 	bool
@@ -1239,6 +1260,19 @@ config STM32_HAVE_IP_OTGFS_M3M4_V1
 
 config STM32_HAVE_IP_OTGHS_M3M4_V1
 	bool
+
+config STM32_HAVE_IP_OTG_V2
+	bool
+
+config STM32_HAVE_OTGHS_USBDEV
+	bool
+	---help---
+		The OTG v2 driver supports the OTG HS device role (STM32H7).
+
+config STM32_HAVE_OTGHS_HOST
+	bool
+	---help---
+		The OTG v2 driver supports the OTG HS host role (STM32N6).
 
 config STM32_HAVE_COMMON_USBHOST_DEBUG
 	bool

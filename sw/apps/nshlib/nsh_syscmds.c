@@ -689,6 +689,8 @@ static int cmd_rpmsg_help(FAR struct nsh_vtbl_s *vtbl, int argc,
   nsh_output(vtbl, "             Bit0 - Request need ack or not.\n");
   nsh_output(vtbl, "             Bit1 - Check the data or not.\n");
   nsh_output(vtbl, "             Bit2 - Random length or not.\n");
+  nsh_output(vtbl, "             Bit3 - Use the RT endpoint "
+             "(RPMSG_PRIO_RT) or not.\n");
   nsh_output(vtbl, "             Bit4~7 - Request or response or other"
                                           "command for future use.\n");
   nsh_output(vtbl, "<sleep(ms)>  Sleep interval between two operations.\n");
@@ -726,28 +728,55 @@ int cmd_rpmsg(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
  ****************************************************************************/
 
 #if defined(CONFIG_RPTUN) && !defined(CONFIG_NSH_DISABLE_RPTUN)
-static int cmd_rptun_cb(FAR int *cmd, FAR unsigned long *val,
-                        FAR char **argv)
+static int cmd_rptun_once(FAR struct nsh_vtbl_s *vtbl,
+                          FAR const char *path, FAR char **argv)
 {
+  unsigned long val = 0;
+  int cmd;
+  int fd;
+
   if (strcmp(argv[1], "start") == 0)
     {
-      *cmd = RPTUNIOC_START;
+      cmd = RPTUNIOC_START;
     }
   else if (strcmp(argv[1], "stop") == 0)
     {
-      *cmd = RPTUNIOC_STOP;
+      cmd = RPTUNIOC_STOP;
     }
   else if (strcmp(argv[1], "reset") == 0)
     {
-      *val = atoi(argv[3]);
-      *cmd = RPTUNIOC_RESET;
+      if (argv[3] == NULL)
+        {
+          nsh_error(vtbl, g_fmtargrequired, argv[0]);
+          return ERROR;
+        }
+
+      cmd = RPTUNIOC_RESET;
+      val = atoi(argv[3]);
+    }
+  else if (strcmp(argv[1], "dump") == 0)
+    {
+      cmd = RPTUNIOC_DUMP;
+      val = argv[3] != NULL ? atoi(argv[3]) : RPTUN_DUMP_SYSLOG;
     }
   else
     {
+      nsh_output(vtbl, g_fmtarginvalid, argv[1]);
       return ERROR;
     }
 
-  return OK;
+  fd = open(path, O_CLOEXEC);
+  if (fd < 0)
+    {
+      nsh_output(vtbl, g_fmtarginvalid, path);
+      return ERROR;
+    }
+
+  cmd = ioctl(fd, cmd, val);
+
+  close(fd);
+
+  return cmd;
 }
 
 static int cmd_rptun_recursive(FAR struct nsh_vtbl_s *vtbl,
@@ -766,7 +795,7 @@ static int cmd_rptun_recursive(FAR struct nsh_vtbl_s *vtbl,
   path = nsh_getdirpath(vtbl, dirpath, entryp->d_name);
   if (path)
     {
-      ret = cmd_rpmsg_once(vtbl, path, pvarg, cmd_rptun_cb);
+      ret = cmd_rptun_once(vtbl, path, pvarg);
       free(path);
     }
 
@@ -778,9 +807,13 @@ int cmd_rptun(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
   if (argc >= 2 && strcmp(argv[1], "-h") == 0)
     {
       nsh_output(vtbl, "usage:\n\n");
-      nsh_output(vtbl, "rptun <start|stop> <path>\n");
-      nsh_output(vtbl, "rptun <reset> <path> <resetvalue>\n");
-      return cmd_rpmsg_help(vtbl, argc, argv);
+      nsh_output(vtbl, "%s <start|stop> <path>\n", argv[0]);
+      nsh_output(vtbl, "%s reset <path> <resetvalue>\n", argv[0]);
+      nsh_output(vtbl, "%s dump <path> [mask]\n\n", argv[0]);
+      nsh_output(vtbl, "<path>       Rptun device path, or all.\n");
+      nsh_output(vtbl, "[mask]       What to dump: 1 the peer's syslog "
+                 "(default), 2 the resource table.\n\n");
+      return OK;
     }
 
   if (argc < 3)
@@ -795,7 +828,7 @@ int cmd_rptun(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
                                   cmd_rptun_recursive, argv);
     }
 
-  return cmd_rpmsg_once(vtbl, argv[2], argv, cmd_rptun_cb);
+  return cmd_rptun_once(vtbl, argv[2], argv);
 }
 #endif
 
@@ -1137,14 +1170,28 @@ static int cmd_virtio_common_usage(FAR struct nsh_vtbl_s *vtbl,
   nsh_output(vtbl, "Description:\n");
   nsh_output(vtbl, "  Display information about registered %s\n", argv[0]);
   nsh_output(vtbl, "  devices. Output is sent to syslog.\n");
+  nsh_output(vtbl, "  %s ping <name> <times> <len> "
+                   "<period(ms)>\n\n", argv[0]);
+  nsh_output(vtbl, "<name>       Instance name, as printed by "
+                   "'%s dump', or 'all'.\n", argv[0]);
+  nsh_output(vtbl, "<times>      Number of ping operations.\n");
+  nsh_output(vtbl, "<len>        Request length in bytes, header "
+                   "included.\n");
+  nsh_output(vtbl, "<period(ms)> Sleep interval between two "
+                   "operations.\n\n");
+  nsh_output(vtbl, "Results are printed to syslog. Use '%s dump all' to "
+                   "list devices\n", argv[0]);
+  nsh_output(vtbl, "(ping shows up as 'unknown' with id=63, it is not in "
+                   "the openamp name table).\n");
   return OK;
 }
 
 static int cmd_virtio_common(FAR struct nsh_vtbl_s *vtbl, int argc,
-                             FAR char **argv, FAR const char *devpath,
-                             int ioc_cmd)
+                             FAR char **argv, FAR const char *devpath)
 {
-  FAR const char *dev_name = NULL;
+  struct virtio_ping_s ping;
+  unsigned long arg = 0;
+  int cmd;
   int fd;
   int ret;
 
@@ -1157,17 +1204,41 @@ static int cmd_virtio_common(FAR struct nsh_vtbl_s *vtbl, int argc,
     {
       return cmd_virtio_common_usage(vtbl, argv);
     }
-  else if (strcmp(argv[1], "dump") != 0)
+  else if (strcmp(argv[1], "dump") == 0)
+    {
+      /* Get optional type argument, pass directly to kernel, which will
+       * parse it.
+       */
+
+      cmd = VIRTIOIOC_DUMP;
+      if (argc >= 3)
+        {
+          arg = (unsigned long)argv[2];
+        }
+    }
+  else if (strcmp(argv[1], "ping") == 0)
+    {
+      /* <cmd> ping <name> <times> <len> <period> */
+
+      if (argc < 6)
+        {
+          nsh_error(vtbl, g_fmtargrequired, argv[0]);
+          return ERROR;
+        }
+
+      memset(&ping, 0, sizeof(ping));
+      strlcpy(ping.name, argv[2], VIRTIO_PING_NAMELEN);
+      ping.times = atoi(argv[3]);
+      ping.len   = atoi(argv[4]);
+      ping.sleep = atoi(argv[5]);
+
+      cmd = VIRTIOIOC_PING;
+      arg = (unsigned long)(uintptr_t)&ping;
+    }
+  else
     {
       nsh_output(vtbl, g_fmtarginvalid, argv[1]);
       return ERROR;
-    }
-
-  /* Get optional type argument, pass directly to kernel */
-
-  if (argc >= 3)
-    {
-      dev_name = argv[2];
     }
 
   fd = open(devpath, O_CLOEXEC);
@@ -1177,9 +1248,7 @@ static int cmd_virtio_common(FAR struct nsh_vtbl_s *vtbl, int argc,
       return ERROR;
     }
 
-  /* Pass type name string to kernel, kernel will parse it */
-
-  ret = ioctl(fd, ioc_cmd, (unsigned long)dev_name);
+  ret = ioctl(fd, cmd, arg);
   close(fd);
 
   if (ret < 0)
@@ -1199,7 +1268,7 @@ static int cmd_virtio_common(FAR struct nsh_vtbl_s *vtbl, int argc,
 #if defined(CONFIG_DRIVERS_VIRTIO) && !defined(CONFIG_NSH_DISABLE_VIRTIO)
 int cmd_virtio(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
 {
-  return cmd_virtio_common(vtbl, argc, argv, "/dev/virtio", VIRTIOIOC_DUMP);
+  return cmd_virtio_common(vtbl, argc, argv, "/dev/virtio");
 }
 #endif
 
@@ -1210,6 +1279,6 @@ int cmd_virtio(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
 #if defined(CONFIG_DRIVERS_VHOST) && !defined(CONFIG_NSH_DISABLE_VHOST)
 int cmd_vhost(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
 {
-  return cmd_virtio_common(vtbl, argc, argv, "/dev/vhost", VHOSTIOC_DUMP);
+  return cmd_virtio_common(vtbl, argc, argv, "/dev/vhost");
 }
 #endif

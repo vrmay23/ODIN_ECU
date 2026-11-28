@@ -44,6 +44,28 @@ set(ASMEXT
     asm
     CACHE INTERNAL "")
 
+# The .asm sources go through the C preprocessor first, as the .S sources of
+# GCC, so that they can use the configuration and the headers.  ctc -Ep leaves
+# no line markers, which the assembler does not take.
+
+if(CMAKE_NINJA_FORCE_RESPONSE_FILE)
+  # With the response files that the top-level CMakeLists.txt forces for Ninja,
+  # the defines and includes are only in the response file, which also has the
+  # control program options that ctc does not take, so ctc only gets the -D, -U
+  # and -I options of it.
+
+  set(CMAKE_ASM_COMPILE_OBJECT
+      "grep -o -E -e \"-[DUI][^ ]+\" ${CMAKE_BINARY_DIR}/$RSP_FILE > <OBJECT>.opt"
+      "${TOOLCHAIN_PREFIX}ctc -f <OBJECT>.opt -Ep <SOURCE> -o <OBJECT>.src"
+      "<CMAKE_ASM_COMPILER> <DEFINES> <INCLUDES> <FLAGS> -c <OBJECT>.src -o <OBJECT>"
+  )
+else()
+  set(CMAKE_ASM_COMPILE_OBJECT
+      "${TOOLCHAIN_PREFIX}ctc -Ep <DEFINES> <INCLUDES> <SOURCE> -o <OBJECT>.src"
+      "<CMAKE_ASM_COMPILER> <DEFINES> <INCLUDES> <FLAGS> -c <OBJECT>.src -o <OBJECT>"
+  )
+endif()
+
 if(CONFIG_OUTPUT_STRIP_PATHS)
   # TASKING cctc has no -fmacro-prefix-map. Convert absolute source paths to
   # relative paths by cd-ing to code root before compilation, so __FILE__ embeds
@@ -105,11 +127,10 @@ set(CMAKE_CXX_LINK_EXECUTABLE
 
 # Architecture flags
 
-add_compile_options(--lsl-core=vtc)
 add_link_options(-v)
-if(CONFIG_ARCH_CHIP_TC3XX)
+if(CONFIG_ARCH_CHIP_TC3X)
   add_compile_options($<$<COMPILE_LANGUAGE:C>:--iso=11>)
-elseif(CONFIG_ARCH_CHIP_TC4XX)
+elseif(CONFIG_ARCH_CHIP_TC4X)
   add_compile_options($<$<COMPILE_LANGUAGE:C>:--iso=17>)
 endif()
 add_compile_options(
@@ -120,7 +141,7 @@ add_compile_options($<$<COMPILE_LANGUAGE:CXX>:--c++=14>)
 add_compile_options($<$<COMPILE_LANGUAGE:CXX>:--g++>)
 add_compile_options(
   $<$<COMPILE_LANGUAGE:CXX>:--language=+gcc,+volatile,-strings,-kanji>)
-add_compile_options(--pass-c++=-D__CTC__)
+add_compile_options($<$<COMPILE_LANGUAGE:CXX>:--pass-c++=-D__CTC__>)
 
 function(get_tasking_ctc_root OUT_VAR)
   set(${OUT_VAR} "")
@@ -157,7 +178,7 @@ add_compile_options(--integer-enumeration)
 
 # tradeoff between speed (-t0) and size (-t4) (default: 4)
 
-add_compile_options(--tradeoff=2)
+add_compile_options(--tradeoff=${CONFIG_ARCH_TASKING_TRADEOFF})
 
 # mergering of sections
 
@@ -202,7 +223,7 @@ add_compile_options(--fp-model=2)
 add_link_options(-lc_fpu)
 add_link_options(-lfp_fpu)
 
-add_link_options(--core=mpe:vtc)
+add_link_options(--core=mpe:tc0)
 add_link_options(--hex-format=s -mcrfiklsmnoduq)
 add_link_options(-lrt)
 
@@ -244,22 +265,23 @@ set(TASKING_CXX_WARNINGS
     68,161,940,1097,1105,1315,1858,2213,2496,2529,2964,3085)
 
 add_compile_options(--pass-c=--no-warnings=${TASKING_WARNINGS})
-add_compile_options(--pass-c++=--no-warnings=${TASKING_CXX_WARNINGS})
+add_compile_options(
+  $<$<COMPILE_LANGUAGE:CXX>:--pass-c++=--no-warnings=${TASKING_CXX_WARNINGS}>)
 
 if(NOT CONFIG_CXX_EXCEPTION)
-  add_compile_options(--pass-c++=--no-exceptions)
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:--pass-c++=--no-exceptions>)
 endif()
 
 if(CONFIG_CXX_RTTI)
-  add_compile_options(--pass-c++=--rtti)
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:--pass-c++=--rtti>)
 endif()
 
 set(NUTTX_FIND_TOOLCHAIN_LIB_DEFINED true)
 function(nuttx_find_toolchain_lib)
   if(TASKING_ROOT_PATH AND ARGN)
-    if(CONFIG_ARCH_CHIP_TC3XX)
+    if(CONFIG_ARCH_CHIP_TC3X)
       nuttx_add_extra_library(${TASKING_ROOT_PATH}/lib/tc162/${ARGN})
-    elseif(CONFIG_ARCH_CHIP_TC4XX)
+    elseif(CONFIG_ARCH_CHIP_TC4X)
       nuttx_add_extra_library(${TASKING_ROOT_PATH}/lib/tc18/${ARGN})
     endif()
   endif()

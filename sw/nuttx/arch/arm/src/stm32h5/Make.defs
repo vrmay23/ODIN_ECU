@@ -48,24 +48,12 @@ ifeq ($(CONFIG_ADC),y)
 CHIP_CSRCS += stm32_adc.c
 endif
 
-ifeq ($(CONFIG_STM32_DAC),y)
-CHIP_CSRCS += stm32_dac.c
-endif
-
-ifeq ($(CONFIG_STM32_FDCAN_CHARDRIVER),y)
-CHIP_CSRCS += stm32_fdcan.c
-endif
-
 ifeq ($(CONFIG_STM32_ICACHE),y)
 CHIP_CSRCS += stm32_icache.c
 endif
 
 ifeq ($(CONFIG_STM32H5_EFUSE),y)
 CHIP_CSRCS += stm32_efuse.c
-endif
-
-ifeq ($(CONFIG_STM32_SPI),y)
-CHIP_CSRCS += stm32_spi.c
 endif
 
 ifeq ($(CONFIG_STM32_QSPI1),y)
@@ -82,14 +70,6 @@ endif
 
 ifeq ($(CONFIG_STM32_USBFS_HOST),y)
 CHIP_CSRCS += stm32_usbdrdhost.c
-endif
-
-ifeq ($(CONFIG_STM32_ETHMAC),y)
-CHIP_CSRCS += stm32_ethernet.c
-endif
-
-ifeq ($(CONFIG_MDIO_BUS),y)
-CHIP_CSRCS += stm32_mdio.c
 endif
 
 ifeq ($(CONFIG_STM32_DTS),y)

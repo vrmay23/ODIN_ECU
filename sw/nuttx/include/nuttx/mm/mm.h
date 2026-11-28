@@ -28,6 +28,7 @@
  ****************************************************************************/
 
 #include <nuttx/config.h>
+#include <nuttx/compiler.h>
 #include <nuttx/userspace.h>
 
 #include <sys/types.h>
@@ -39,6 +40,10 @@
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
+
+/* Callback type for mm_delayfreecb(). */
+
+typedef CODE void (*mm_delaycb_t)(FAR void *mem);
 
 /* Configuration ************************************************************/
 
@@ -126,7 +131,7 @@
  * structure from the userspace interface.
  */
 
-#  define USR_HEAP (*USERSPACE->us_data->us_heap)
+#  define USR_HEAP USERSPACE_HEAP
 
 #else
 /* Otherwise, the user heap data structures are in common .bss */
@@ -142,12 +147,14 @@
  */
 
 #ifdef CONFIG_MM_KERNEL_HEAP
+#  define KNR_HEAP g_kmmheap
 #  if defined(CONFIG_ARCH_ADDRENV) && defined(CONFIG_BUILD_KERNEL)
 #    define MM_INTERNAL_HEAP(heap) ((heap) == g_kmmheap)
 #  else
 #    define MM_INTERNAL_HEAP(heap) ((heap) == USR_HEAP || (heap) == g_kmmheap)
 #  endif
 #else
+#  define KNR_HEAP USR_HEAP
 #  if defined(CONFIG_ARCH_ADDRENV) && defined(CONFIG_BUILD_KERNEL)
 #    define MM_INTERNAL_HEAP(heap) 0
 #  else
@@ -349,12 +356,35 @@ size_t kmm_malloc_size(FAR void *mem);
 /* Functions contained in mm_free.c *****************************************/
 
 void mm_free(FAR struct mm_heap_s *heap, FAR void *mem);
+void mm_delayfreecb(FAR struct mm_heap_s *heap, FAR void *mem,
+                    mm_delaycb_t cb);
+
+static inline_function
+void mm_delayfree(FAR struct mm_heap_s *heap, FAR void *mem)
+{
+  mm_delayfreecb(heap, mem, NULL);
+}
 
 /* Functions contained in kmm_free.c ****************************************/
 
 #ifdef CONFIG_MM_KERNEL_HEAP
 void kmm_free(FAR void *mem);
+void kmm_delayfreecb(FAR void *mem, mm_delaycb_t cb);
+
+static inline_function void kmm_delayfree(FAR void *mem)
+{
+  kmm_delayfreecb(mem, NULL);
+}
 #endif
+
+/* Functions contained in umm_free.c ****************************************/
+
+void umm_delayfreecb(FAR void *mem, mm_delaycb_t cb);
+
+static inline_function void umm_delayfree(FAR void *mem)
+{
+  umm_delayfreecb(mem, NULL);
+}
 
 /* Functions contained in mm_realloc.c **************************************/
 
@@ -503,9 +533,9 @@ void kmm_checkcorruption(void);
 /* Functions contained in fs_procfspressure.c *******************************/
 
 #ifdef CONFIG_FS_PROCFS_INCLUDE_PRESSURE
-void mm_notify_pressure(size_t remaining, size_t largest);
+void mm_notify_pressure(FAR struct mm_heap_s *heap);
 #else
-#  define mm_notify_pressure(remaining, largest)
+#  define mm_notify_pressure(heap)
 #endif
 
 #ifdef __cplusplus

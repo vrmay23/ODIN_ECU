@@ -36,9 +36,11 @@
 #include <nuttx/circbuf.h>
 #include <nuttx/fs/uio.h>
 #include <nuttx/nuttx.h>
+#include <nuttx/percpu.h>
 #include <nuttx/spinlock.h>
 
 #include "socket/socket.h"
+#include "utils/utils.h"
 #include "vsock/vsock.h"
 #include "vsock/vsock_virtio.h"
 
@@ -250,18 +252,27 @@ const struct sock_intf_s g_vsock_sockif =
  * Private Data
  ****************************************************************************/
 
-static atomic_t g_vsock_port = VSOCK_LAST_RESERVED_PORT;
+static DEFINE_PER_CPU_BMP(atomic_t, g_vsock_port) =
+  VSOCK_LAST_RESERVED_PORT;
+#define g_vsock_port this_cpu_var_bmp(g_vsock_port)
 
-static FAR struct kwork_wqueue_s *g_vsock_wqueue = NULL;
+static DEFINE_PER_CPU_BSS_BMP(FAR struct kwork_wqueue_s *, g_vsock_wqueue);
+#define g_vsock_wqueue this_cpu_var_bmp(g_vsock_wqueue)
 
 /* List and their locks */
 
-static struct list_node g_vsock_conn = LIST_INITIAL_VALUE(g_vsock_conn);
-static struct list_node g_vsock_transport =
-  LIST_INITIAL_VALUE(g_vsock_transport);
+static DEFINE_PER_CPU_BSS_BMP(struct list_node, g_vsock_conn);
+#define g_vsock_conn this_cpu_var_bmp(g_vsock_conn)
 
-static spinlock_t g_vsock_conn_lock = SP_UNLOCKED;
-static spinlock_t g_vsock_transport_lock = SP_UNLOCKED;
+static DEFINE_PER_CPU_BSS_BMP(struct list_node, g_vsock_transport);
+#define g_vsock_transport this_cpu_var_bmp(g_vsock_transport)
+
+static DEFINE_PER_CPU_BMP(spinlock_t, g_vsock_conn_lock) = SP_UNLOCKED;
+#define g_vsock_conn_lock this_cpu_var_bmp(g_vsock_conn_lock)
+
+static DEFINE_PER_CPU_BMP(spinlock_t, g_vsock_transport_lock) =
+  SP_UNLOCKED;
+#define g_vsock_transport_lock this_cpu_var_bmp(g_vsock_transport_lock)
 
 /****************************************************************************
  * Private Functions
@@ -478,6 +489,7 @@ static void vsock_free(FAR struct vsock_conn_s *conn)
   vsockdbg("vsock free, conn=%p\n", conn);
   nxrmutex_destroy(&conn->rx_lock);
   nxrmutex_destroy(&conn->tx_lock);
+  conn_uninit(&conn->sconn);
   nxsem_destroy(&conn->rx_sem);
   nxsem_destroy(&conn->tx_sem);
   circbuf_uninit(&conn->rx_buf);
@@ -549,6 +561,7 @@ static FAR struct vsock_conn_s *vsock_alloc(void)
 
   nxrmutex_init(&conn->rx_lock);
   nxrmutex_init(&conn->tx_lock);
+  conn_init(&conn->sconn);
   spin_lock_init(&conn->poll_lock);
   spin_lock_init(&conn->cnt_lock);
   nxsem_init(&conn->rx_sem, 0, 0);
@@ -1139,12 +1152,13 @@ static int vsock_recv_connecting(FAR struct vsock_conn_s *conn,
     {
       case VIRTIO_VSOCK_OP_RESPONSE:
         vsockdbg("conn=%p, VSOCK_CONNECTED\n", conn);
+        conn->sconn.s_flags &= ~_SF_CONNECTING;
         conn->sconn.s_flags |= _SF_CONNECTED;
         vsock_notify(conn, VSOCK_NOTIFY_SEND);
         return 0;
       case VIRTIO_VSOCK_OP_RST:
         vrterr("conn=%p, VSOCK_RST\n", conn);
-        ret = -ECONNRESET;
+        ret = -ECONNREFUSED;
         break;
       default:
         vrterr("conn=%p, VSOCK_ERROR, op=%u\n", conn, hdr->op);
@@ -1153,6 +1167,7 @@ static int vsock_recv_connecting(FAR struct vsock_conn_s *conn,
 
   vsock_reset(conn, pkt);
   conn->sconn.s_error = ret;
+  conn->sconn.s_flags &= ~_SF_CONNECTING;
   vsock_notify(conn, VSOCK_NOTIFY_ERROR);
   return ret;
 }
@@ -1245,6 +1260,7 @@ static int vsock_recv_listening(FAR struct vsock_conn_s *conn,
   vsockdbg("create conn=%p dst_port=%" PRIu32 "\n", newconn, hdr->dst_port);
 
   vsock_update_tx_credit(newconn, pkt);
+  newconn->sconn.s_flags &= ~_SF_CONNECTING;
   newconn->sconn.s_flags |= _SF_CONNECTED;
   vsock_insert_conn(newconn);
   vsock_notify(conn, VSOCK_NOTIFY_LISTEN);
@@ -1714,7 +1730,6 @@ static int vsock_connect(FAR struct socket *psock,
       goto err_with_bind;
     }
 
-  conn->sconn.s_flags |= _SF_CONNECTING;
   if (_SS_ISNONBLOCK(conn->sconn.s_flags))
     {
       ret = -EINPROGRESS;
@@ -2540,6 +2555,9 @@ void vsock_transport_register(FAR struct vsock_transport_s *t)
 int vsock_initialize(void)
 {
   int ret = OK;
+
+  list_initialize(&g_vsock_conn);
+  list_initialize(&g_vsock_transport);
 
   g_vsock_wqueue = work_queue_create("vsock_work",
                                      CONFIG_NET_VSOCK_WORK_PRIORITY,

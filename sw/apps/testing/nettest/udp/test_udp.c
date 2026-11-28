@@ -60,6 +60,7 @@ int main(int argc, FAR char *argv[])
       TEST_UDP(test_udp_v6only_tcp_set0),
       TEST_UDP(test_udp_v6only_tcp_ipv4),
       TEST_UDP(test_udp_v6only_tcp_bound),
+      TEST_UDP(test_udp_v6only_tcp_mapped),
 #endif
       TEST_UDP(test_udp_family_alone),
       TEST_UDP(test_udp_family_both),
@@ -73,6 +74,8 @@ int main(int argc, FAR char *argv[])
       TEST_UDP(test_udp_bind_v4_v6only),
       TEST_UDP(test_udp_bind_reuse),
       TEST_UDP(test_udp_bind_v6addr),
+      TEST_UDP(test_udp_epollet_idle),
+      TEST_UDP(test_udp_epollet_send),
     };
 
   return cmocka_run_group_tests(udp_tests, NULL, NULL);

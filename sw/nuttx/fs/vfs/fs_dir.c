@@ -525,6 +525,9 @@ static ssize_t dir_read(FAR struct file *filep, FAR char *buffer,
       /* The node is part of the root pseudo file system */
 
       ret = read_pseudodir(dir, entry);
+#ifdef CONFIG_PSEUDOFS_ATTRIBUTES
+      nxclock_gettime(CLOCK_REALTIME, &dir->fd_root->i_atime);
+#endif
     }
 
   /* ret < 0 is an error. Special case: ret = -ENOENT is end of file */
@@ -729,4 +732,17 @@ int dir_fstat(FAR struct file *filep, FAR struct stat *buf)
 
   dir = filep->f_priv;
   return nx_stat(dir->fd_path, buf, 1);
+}
+
+/****************************************************************************
+ * Name: dir_isdirectory
+ *
+ * Description:
+ *   Return true if filep is a directory opened with open().
+ *
+ ****************************************************************************/
+
+bool dir_isdirectory(FAR struct file *filep)
+{
+  return filep->f_inode == &g_dir_inode;
 }

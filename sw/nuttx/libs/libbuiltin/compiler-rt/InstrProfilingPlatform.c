@@ -1,6 +1,8 @@
 /****************************************************************************
  * libs/libbuiltin/compiler-rt/InstrProfilingPlatform.c
  *
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
  * this work for additional information regarding copyright ownership.  The
@@ -121,12 +123,6 @@ char *__llvm_profile_end_bitmap(void)
 }
 
 COMPILER_RT_VISIBILITY
-uint32_t *__llvm_profile_begin_orderfile(void)
-{
-  return 0;
-}
-
-COMPILER_RT_VISIBILITY
 ValueProfNode *__llvm_profile_begin_vnodes(void)
 {
   return 0;
@@ -137,6 +133,54 @@ ValueProfNode *__llvm_profile_end_vnodes(void)
 {
   return 0;
 }
+
+#if defined(INSTR_PROF_ORDERFILE_COMMON)
+COMPILER_RT_VISIBILITY
+uint32_t *__llvm_profile_begin_orderfile(void)
+{
+  return 0;
+}
+#endif
+
+#if defined(INSTR_PROF_VTAB_COMMON)
+COMPILER_RT_VISIBILITY
+const VTableProfData *__llvm_profile_begin_vtables(void)
+{
+  return 0;
+}
+
+COMPILER_RT_VISIBILITY
+const VTableProfData *__llvm_profile_end_vtables(void)
+{
+  return 0;
+}
+
+COMPILER_RT_VISIBILITY
+const char *__llvm_profile_begin_vtabnames(void)
+{
+  return 0;
+}
+
+COMPILER_RT_VISIBILITY
+const char *__llvm_profile_end_vtabnames(void)
+{
+  return 0;
+}
+#endif
+
+#if defined(INSTR_PROF_COVINIT_COMMON)
+COMPILER_RT_VISIBILITY
+const __llvm_gcov_init_func_struct *__llvm_profile_begin_covinit(void)
+{
+  return 0;
+}
+
+COMPILER_RT_VISIBILITY
+const __llvm_gcov_init_func_struct *__llvm_profile_end_covinit(void)
+{
+  return 0;
+}
+#endif
 
 COMPILER_RT_VISIBILITY int __llvm_write_binary_ids(ProfDataWriter *Writer)
 {

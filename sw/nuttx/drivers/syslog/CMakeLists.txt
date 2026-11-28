@@ -36,7 +36,7 @@ if(CONFIG_SYSLOG)
     list(APPEND SRCS vsyslog.c)
   endif()
 
-  list(APPEND SRCS syslog_channel.c syslog_write.c syslog_flush.c)
+  list(APPEND SRCS setlogmask.c syslog_channel.c syslog_write.c syslog_flush.c)
 endif()
 
 if(CONFIG_SYSLOG_INTBUFFER)
@@ -85,6 +85,12 @@ endif()
 
 if(CONFIG_SYSLOG_RPMSG)
   list(APPEND SRCS syslog_rpmsg.c)
+  if(NOT "${CONFIG_SYSLOG_RPMSG_BUFFER_SECTION}" STREQUAL "")
+    target_compile_definitions(
+      drivers
+      PRIVATE
+        -DSYSLOG_RPMSG_BUFFER_SECTION="${CONFIG_SYSLOG_RPMSG_BUFFER_SECTION}")
+  endif()
 endif()
 
 if(CONFIG_SYSLOG_RPMSG_SERVER)

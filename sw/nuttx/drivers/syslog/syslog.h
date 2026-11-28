@@ -91,6 +91,7 @@ g_syslog_channel[CONFIG_SYSLOG_MAX_CHANNELS];
  *
  ****************************************************************************/
 
+#ifdef CONFIG_SYSLOG_OPENLOG
 static inline FAR const char *syslog_ident(FAR char *tail, size_t size)
 {
   FAR struct task_info_s *info;
@@ -124,6 +125,7 @@ static inline FAR const char *syslog_ident(FAR char *tail, size_t size)
 
   return info->ta_openlog.ol_ident;
 }
+#endif
 
 /****************************************************************************
  * Public Function Prototypes
@@ -322,6 +324,15 @@ void syslog_flush_intbuffer(bool force);
 
 ssize_t syslog_write_foreach(int priority, FAR const char *buffer,
                              size_t buflen, bool force);
+
+#ifdef CONFIG_SYSLOG_DEFAULT_PANIC_ONLY
+/****************************************************************************
+ * Name: syslog_panic_notifier_register
+ ****************************************************************************/
+
+void syslog_panic_notifier_register(void);
+#endif
+
 #endif /* CONFIG_SYSLOG */
 
 #ifdef __cplusplus

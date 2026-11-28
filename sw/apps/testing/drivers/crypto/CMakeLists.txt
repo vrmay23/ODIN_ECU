@@ -62,6 +62,19 @@ if(CONFIG_TESTING_CRYPTO)
       SRCS
       aesctr.c)
   endif()
+  if(CONFIG_TESTING_CRYPTO_AES_GCM)
+    nuttx_add_application(
+      NAME
+      aesgcm
+      PRIORITY
+      ${CONFIG_TESTING_CRYPTO_PRIORITY}
+      STACKSIZE
+      ${CONFIG_TESTING_CRYPTO_STACKSIZE}
+      MODULE
+      ${CONFIG_TESTING_CRYPTO}
+      SRCS
+      aesgcm.c)
+  endif()
 
   if(CONFIG_TESTING_CRYPTO_AES_CBC)
     nuttx_add_application(
@@ -103,6 +116,34 @@ if(CONFIG_TESTING_CRYPTO)
       ${CONFIG_TESTING_CRYPTO}
       SRCS
       hash.c)
+  endif()
+
+  if(CONFIG_TESTING_CRYPTO_CRC8)
+    nuttx_add_application(
+      NAME
+      crc8
+      PRIORITY
+      ${CONFIG_TESTING_CRYPTO_PRIORITY}
+      STACKSIZE
+      ${CONFIG_TESTING_CRYPTO_STACKSIZE}
+      MODULE
+      ${CONFIG_TESTING_CRYPTO}
+      SRCS
+      crc8.c)
+  endif()
+
+  if(CONFIG_TESTING_CRYPTO_CRC16)
+    nuttx_add_application(
+      NAME
+      crc16
+      PRIORITY
+      ${CONFIG_TESTING_CRYPTO_PRIORITY}
+      STACKSIZE
+      ${CONFIG_TESTING_CRYPTO_STACKSIZE}
+      MODULE
+      ${CONFIG_TESTING_CRYPTO}
+      SRCS
+      crc16.c)
   endif()
 
   if(CONFIG_TESTING_CRYPTO_CRC32)
@@ -159,6 +200,18 @@ if(CONFIG_TESTING_CRYPTO)
       ${CONFIG_TESTING_CRYPTO}
       SRCS
       dhm.c)
+
+    nuttx_add_application(
+      NAME
+      ecdh
+      PRIORITY
+      ${CONFIG_TESTING_CRYPTO_PRIORITY}
+      STACKSIZE
+      ${CONFIG_TESTING_CRYPTO_STACKSIZE}
+      MODULE
+      ${CONFIG_TESTING_CRYPTO}
+      SRCS
+      ecdh.c)
   endif()
 
   if(CONFIG_TESTING_CRYPTO_RSA)
@@ -257,6 +310,48 @@ if(CONFIG_TESTING_CRYPTO)
       ${CONFIG_TESTING_CRYPTO}
       SRCS
       blfcbc.c)
+  endif()
+
+  if(CONFIG_TESTING_CRYPTO_CLONE)
+    nuttx_add_application(
+      NAME
+      clone
+      PRIORITY
+      ${CONFIG_TESTING_CRYPTO_PRIORITY}
+      STACKSIZE
+      ${CONFIG_TESTING_CRYPTO_STACKSIZE}
+      MODULE
+      ${CONFIG_TESTING_CRYPTO}
+      SRCS
+      clone.c)
+  endif()
+
+  if(CONFIG_TESTING_CRYPTO_ASYNC)
+    nuttx_add_application(
+      NAME
+      async
+      PRIORITY
+      ${CONFIG_TESTING_CRYPTO_PRIORITY}
+      STACKSIZE
+      ${CONFIG_TESTING_CRYPTO_STACKSIZE}
+      MODULE
+      ${CONFIG_TESTING_CRYPTO}
+      SRCS
+      async.c)
+  endif()
+
+  if(CONFIG_TESTING_CRYPTO_KEY_MANAGEMENT)
+    nuttx_add_application(
+      NAME
+      keymanagement
+      PRIORITY
+      ${CONFIG_TESTING_CRYPTO_PRIORITY}
+      STACKSIZE
+      ${CONFIG_TESTING_CRYPTO_STACKSIZE}
+      MODULE
+      ${CONFIG_TESTING_CRYPTO}
+      SRCS
+      keymanagement.c)
   endif()
 
 endif()

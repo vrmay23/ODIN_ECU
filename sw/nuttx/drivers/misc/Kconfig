@@ -1,3 +1,24 @@
+############################################################################
+# drivers/misc/Kconfig
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.  The
+# ASF licenses this file to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance with the
+# License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+############################################################################
 #
 # For a description of the syntax of this configuration file,
 # see the file kconfig-language.txt in the NuttX tools repository.
@@ -39,6 +60,18 @@ config DEV_RPMSG_SERVER
 	default n
 	depends on RPMSG
 
+config DEV_RPMSG_OPEN_MAX
+	int "Rpmsg Device max concurrent opens per device"
+	default 2
+	depends on DEV_RPMSG || DEV_RPMSG_SERVER
+	---help---
+		Maximum number of concurrent open() instances supported per rpmsg
+		device.  The per-open data blocks (client: struct rpmsgdev_priv_s,
+		server: struct rpmsgdev_device_s) are preallocated as a fixed-size
+		array inside each device/endpoint instance to avoid dynamic
+		allocation.  open() is rejected with -ENOMEM once all slots are in
+		use.
+
 if DEV_RPMSG_SERVER
 
 config DEV_RPMSG_SERVER_WORK_PRIORITY
@@ -50,73 +83,6 @@ config DEV_RPMSG_SERVER_WORK_STACKSIZE
 	default DEFAULT_TASK_STACKSIZE
 
 endif # DEV_RPMSG_SERVER
-
-choice
-	prompt "Select OP-TEE dev implementation"
-	default DEV_OPTEE_NONE
-	---help---
-		There are three implementations of optee server,
-		one is soft tee server which does not distinguish
-		between secure and non-secure states and uses socket communication,
-		and the other two is teeos which runs in the secure state of
-		the cpu and uses either RPMsg cross-core communication or arm SMCs.
-		Warning: SMC implementation has only been tested on arm64.
-
-config DEV_OPTEE_LOCAL
-	bool "OPTEE Local Socket Support"
-	depends on NET_LOCAL
-	depends on FS_ANONMAP
-	depends on ALLOW_BSD_COMPONENTS
-
-config DEV_OPTEE_RPMSG
-	bool "OP-TEE RPMSG Socket Support"
-	depends on NET_RPMSG
-	depends on FS_ANONMAP
-	depends on ALLOW_BSD_COMPONENTS
-
-config DEV_OPTEE_SMC
-	bool "OP-TEE SMC CC Support"
-	depends on ARCH_ARM || ARCH_ARM64
-	depends on FS_ANONMAP
-	depends on ALLOW_BSD_COMPONENTS
-
-config DEV_OPTEE_NONE
-	bool "Disable OP-TEE driver"
-
-endchoice
-
-config DEV_OPTEE_SUPPLICANT
-	bool "Enables kernel driver for TEE supplicant"
-	default n
-	depends on DEV_OPTEE_SMC
-
-if DEV_OPTEE_RPMSG
-
-config OPTEE_REMOTE_CPU_NAME
-	string "The cpuname on which the OP-TEE server runs"
-	default "tee"
-
-endif # DEV_OPTEE_RPMSG
-
-if DEV_OPTEE_SMC
-
-choice
-	prompt "Select OP-TEE conduit method"
-	default DEV_OPTEE_SMC_CONDUIT_SMC
-	---help---
-		Select between the 2 supported conduit methods for invoking the secure
-		world: SMC (when running at EL1) and HVC (when running at EL2, which is
-		not supported by NuttX yet).
-
-config DEV_OPTEE_SMC_CONDUIT_SMC
-	bool "Use SMC calls to invoke OP-TEE"
-
-config DEV_OPTEE_SMC_CONDUIT_HVC
-	bool "Use HVC calls to invoke OP-TEE"
-
-endchoice
-
-endif # DEV_OPTEE_SMC
 
 config DRVR_MKRD
 	bool "RAM disk wrapper (mkrd)"
@@ -140,6 +106,19 @@ config BLK_RPMSG_SERVER
 config GOLDFISH_PIPE
 	bool "Goldfish Pipe Support"
 	default n
+
+config QEMU_FWCFG
+	bool "QEMU fw_cfg Support"
+	default n
+	depends on MTD_CONFIG_NAMED
+	---help---
+		Enable a read-only driver for the QEMU fw_cfg device.  The MMIO
+		region is discovered from the "qemu,fw-cfg-mmio" node of the
+		flattened device tree and exposed as a character device
+		(/dev/qemufwcfg).  Named "file" items published by QEMU (e.g.
+		-fw_cfg name=opt/xxx,string=...) can be read from user space using
+		the configdata ioctl interface (CFGDIOC_GETCONFIG,
+		CFGDIOC_FINDCONFIG, CFGDIOC_FIRSTCONFIG, CFGDIOC_NEXTCONFIG).
 
 # ARCH needs to support memory access while CPU is running to be able to use
 # the LWL CONSOLE

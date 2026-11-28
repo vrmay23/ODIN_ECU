@@ -207,15 +207,15 @@ static uint32_t psock_send_eventhandler(FAR struct net_driver_s *dev,
 ssize_t pkt_sendmsg(FAR struct socket *psock, FAR const struct msghdr *msg,
                     int flags)
 {
-  FAR const void *buf = msg->msg_iov->iov_base;
-  size_t len = msg->msg_iov->iov_len;
-  FAR struct sockaddr_ll *addr = msg->msg_name;
+  FAR struct sockaddr_ll *addr;
   FAR struct net_driver_s *dev;
   FAR struct pkt_conn_s *conn;
+  FAR const void *buf;
   FAR struct iob_s *iob;
   bool nonblock;
+  size_t len;
   int offset = 0;
-  int ret = OK;
+  int ret;
 
   /* Validity check */
 
@@ -225,13 +225,17 @@ ssize_t pkt_sendmsg(FAR struct socket *psock, FAR const struct msghdr *msg,
       return ret;
     }
 
-  if (len <= 0)
+  buf  = msg->msg_iov[0].iov_base;
+  len  = msg->msg_iov[0].iov_len;
+  addr = msg->msg_name;
+
+  if (len == 0)
     {
       return 0;
     }
 
   conn = psock->s_conn;
-  if (psock->s_type == SOCK_DGRAM)
+  if (addr != NULL)
     {
       /* Set the interface index for devif_poll can match the conn */
 
@@ -267,9 +271,8 @@ ssize_t pkt_sendmsg(FAR struct socket *psock, FAR const struct msghdr *msg,
   iob = iob_tryalloc(true);
   if (iob == NULL && !nonblock)
     {
-      conn_dev_unlock(&conn->sconn, dev);
-      iob = net_iobtimedalloc(true, _SO_TIMEOUT(conn->sconn.s_sndtimeo));
-      conn_dev_lock(&conn->sconn, dev);
+      iob = conn_dev_iobtimedalloc(true, _SO_TIMEOUT(conn->sconn.s_sndtimeo),
+                                   &conn->sconn, dev);
     }
 
   if (iob == NULL)

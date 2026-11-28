@@ -6,6 +6,27 @@ Video Device Drivers
    needed to work with video drivers are provided in this header
    file.
 
+V4L2 capture
+------------
+
+``drivers/video/v4l2_cap.c`` implements ``/dev/videoN`` on top of an
+image sensor (``imgsensor_register()``, ``include/nuttx/video/imgsensor.h``)
+for the formats and the controls and an image data interface
+(``imgdata_register()``, ``include/nuttx/video/imgdata.h``) that writes
+the frames to memory.  ``V4L2_CID_GAIN`` is the sensor gain in driver
+units, ``V4L2_CID_EXPOSURE_ABSOLUTE`` the exposure time in 100 us units.
+
+imx335
+------
+
+Sony IMX335 5 MP sensor (``CONFIG_VIDEO_IMX335``): I2C address 0x1a,
+2592x1944 RAW10 RGGB on two MIPI CSI-2 lanes at 30 frames per second,
+input clock 6, 18, 24, 27 or 74.25 MHz.  It supports
+``V4L2_CID_EXPOSURE_ABSOLUTE`` and ``V4L2_CID_GAIN`` (0.3 dB steps, 0-240
+for 0-72 dB); the initial values are ``CONFIG_VIDEO_IMX335_EXPOSURE`` and
+``CONFIG_VIDEO_IMX335_GAIN``.  It
+needs a capture interface with an image signal processor.
+
 max7456
 -------
 
@@ -71,3 +92,47 @@ probably more useful for me than you, but there they are in case I'm wrong
 about that.
 
 b.g.
+
+Depth (time-of-flight) cameras
+------------------------------
+
+Multizone and depth time-of-flight sensors produce an image and are V4L2
+capture devices; single-zone sensors report one distance through the
+sensor framework (``SENSOR_TYPE_PROXIMITY``).  The frame is
+``V4L2_PIX_FMT_Z16``: one little-endian 16-bit distance in millimetres
+per pixel, 0 when the pixel has no valid target.  The resolutions and
+the frame rates are V4L2 frame sizes and frame intervals; an interval
+entry that sets a size or a format only applies to it.
+
+vl53l5cx
+--------
+
+ST VL53L5CX multizone time-of-flight sensor (``CONFIG_VIDEO_VL53L5CX``) on
+I2C, address 0x29.  The driver provides both the ``imgsensor`` and
+``imgdata`` ops; ``vl53l5cx_register()`` checks the device ID and
+registers its own capture device with ``capture_register()``.  The one
+format is ``V4L2_PIX_FMT_Z16`` in the sensor's zone order:
+
+=====  ==========  ==============
+Size   Frame rate  Default
+=====  ==========  ==============
+8x8    1-15 Hz     yes, at 15 Hz
+4x4    1-60 Hz
+=====  ==========  ==============
+
+A zone is 0 when its target status is not 5 or 9; in the first frame
+after a start all zones have status 6 (no wrap-around check yet).  A
+frame that fails the integrity check is returned zeroed with
+``V4L2_BUF_FLAG_ERROR``; a frame with no queued buffer is dropped and the
+sensor keeps ranging.  Frame intervals are rounded to whole frames per
+second.  The first ``VIDIOC_STREAMON`` boots the sensor and writes its
+firmware (about 1.1 s at 1 MHz I2C); the last close puts it to sleep.
+The sensor INT output starts each frame read on the low priority work
+queue; the board passes the INT handling and the I2C address in
+``struct vl53l5cx_config_s``.
+
+The sensor keeps its firmware in RAM.  The build downloads the firmware
+and default data, ``vl53l5cx_buffers.h`` from ST's VL53L5CX Ultra Lite
+Driver (X-CUBE-TOF1 v3.4.3), to ``drivers/video/vl53l5cx``.  It is under
+the BSD-3-Clause license, so the driver depends on
+``CONFIG_ALLOW_BSD_COMPONENTS``.

@@ -74,6 +74,15 @@ SIGTTOU     Suspend Task           CONFIG_SIG_SIGSTOP_ACTION
 SIGCONT     Resume Task            CONFIG_SIG_SIGSTOP_ACTION
 ==========  ====================   =========================
 
+With ``CONFIG_SCHED_HAVE_PARENT``, the parent of a process that stops gets
+``SIGCHLD`` with ``si_code`` ``CLD_STOPPED`` (``si_status`` is the signal),
+and ``waitpid()`` with ``WUNTRACED`` (``waitid()`` with ``WSTOPPED``)
+reports the stop once.  When the process continues on ``SIGCONT``, the
+parent gets ``CLD_CONTINUED``, and ``WCONTINUED`` reports it.  If the
+``SIGCHLD`` action of the parent has ``SA_NOCLDSTOP``, the parent gets no
+``SIGCHLD`` for the two events, but ``waitpid()`` and ``waitid()`` still
+report them.  ``SIGKILL`` also ends a stopped process.
+
 Ignored By Default
 ------------------
 
@@ -287,6 +296,9 @@ provided by NuttX:
        supported but only for ``SIGCHLD``.  ``SIGCHLD`` set to ``SIG_IGN``
        has the same effect if ``CONFIG_SIG_DEFAULT`` is defined.  Any
        other action for ``SIGCHLD`` keeps the child status again.
+       ``SA_NOCLDSTOP`` for ``SIGCHLD`` is also supported if
+       ``CONFIG_SCHED_HAVE_PARENT`` and ``CONFIG_SIG_SIGSTOP_ACTION`` are
+       defined.
 
 .. c:function:: int sigignore(int signo);
 
@@ -543,9 +555,12 @@ Equivalent to sigtimedwait() with a NULL timeout parameter. (see below).
 
   :param pid: The id of the task to receive the signal. The POSIX
     ``kill()`` specification encodes process group information as zero
-    and negative pid values. A process group is one process in NuttX:
-    ``0`` is the caller and ``-pid`` is the process ``pid``. ``-1`` (all
-    processes) is not supported and gives ``ENOSYS``.
+    and negative pid values. With ``CONFIG_SCHED_PROCESS_GROUPS``, ``0``
+    is the process group of the caller and ``-pid`` is the process group
+    ``pid``: each process of the group that the caller may control gets
+    the signal. Without it, a process group is one process: ``0`` is the
+    caller and ``-pid`` is the process ``pid``. ``-1`` (all processes) is
+    not supported and gives ``ENOSYS``.
   :param signo: The signal number to send. If signo is zero, no signal is
     sent, but all error checking is performed.
 
@@ -556,9 +571,9 @@ Equivalent to sigtimedwait() with a NULL timeout parameter. (see below).
 
   -  Default action is to ignore signals.
   -  Signals are processed one at a time in order
-  -  A process group is one process, so a signal to a process group goes
-     to that process. A signal to all processes (``pid`` -1) is not
-     supported.
+  -  Without ``CONFIG_SCHED_PROCESS_GROUPS``, a process group is one
+     process, so a signal to a process group goes to that process. A
+     signal to all processes (``pid`` -1) is not supported.
 
 .. c:function:: int pause(void);
 

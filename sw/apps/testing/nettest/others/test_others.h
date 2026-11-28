@@ -1,6 +1,8 @@
 /****************************************************************************
  * apps/testing/nettest/others/test_others.h
  *
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
  * this work for additional information regarding copyright ownership.  The
@@ -44,10 +46,9 @@ int test_others_group_setup(FAR void **state);
 int test_others_group_teardown(FAR void **state);
 
 /****************************************************************************
- * Name: test_others_bufpool
+ * Name: test_others_chksum
  ****************************************************************************/
 
-void test_others_bufpool(FAR void **state);
 void test_others_chksum(FAR void **state);
 
 #endif /* __APPS_TESTING_NETTEST_OTHERS_TEST_OTHERS_H */

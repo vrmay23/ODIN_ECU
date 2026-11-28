@@ -26,10 +26,25 @@ set(SRCS)
 
 # Required STM32N6 files
 
-list(APPEND SRCS stm32_irq.c stm32_rcc.c stm32_start.c stm32_pwr.c)
+list(
+  APPEND
+  SRCS
+  stm32_irq.c
+  stm32_rcc.c
+  stm32_start.c
+  stm32_pwr.c
+  stm32_rif.c)
 
 if(NOT CONFIG_ARCH_IDLE_CUSTOM)
   list(APPEND SRCS stm32_idle.c)
+endif()
+
+if(CONFIG_STM32_OTGHS)
+  list(APPEND SRCS stm32_otg_phyif.c)
+endif()
+
+if(CONFIG_STM32_DCMIPP)
+  list(APPEND SRCS stm32_csi.c stm32_dcmipp.c)
 endif()
 
 # Chip-specific RCC

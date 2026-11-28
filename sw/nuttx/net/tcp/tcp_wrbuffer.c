@@ -42,6 +42,7 @@
 #include <nuttx/semaphore.h>
 #include <nuttx/net/net.h>
 #include <nuttx/mm/iob.h>
+#include <nuttx/mm/mempool.h>
 
 #include "utils/utils.h"
 #include "tcp/tcp.h"
@@ -54,9 +55,9 @@
 
 /* This is the state of the global write buffer resource */
 
-NET_BUFPOOL_DECLARE(g_wrbuffer, sizeof(struct tcp_wrbuffer_s),
-                    CONFIG_NET_TCP_NWRBCHAINS,
-                    CONFIG_NET_TCP_ALLOC_WRBCHAINS, 0);
+MEMPOOL_DEFINE(g_wrbuffer, sizeof(struct tcp_wrbuffer_s),
+               CONFIG_NET_TCP_NWRBCHAINS, 0,
+               CONFIG_NET_TCP_ALLOC_WRBCHAINS);
 
 /****************************************************************************
  * Public Functions
@@ -69,10 +70,11 @@ NET_BUFPOOL_DECLARE(g_wrbuffer, sizeof(struct tcp_wrbuffer_s),
  *   Allocate a TCP write buffer by taking a pre-allocated buffer from
  *   the free list.  This function is called from TCP logic when a buffer
  *   of TCP data is about to sent
- *   This function is wrapped version of tcp_wrbuffer_alloc(),
  *   this wait will be terminated when the specified timeout expires.
  *
  * Input Parameters:
+ *   sconn     - The socket connection structure.
+ *   dev       - The network device structure.
  *   timeout   - The relative time to wait until a timeout is declared.
  *
  * Assumptions:
@@ -80,7 +82,9 @@ NET_BUFPOOL_DECLARE(g_wrbuffer, sizeof(struct tcp_wrbuffer_s),
  *
  ****************************************************************************/
 
-FAR struct tcp_wrbuffer_s *tcp_wrbuffer_timedalloc(unsigned int timeout)
+FAR struct tcp_wrbuffer_s *
+tcp_wrbuffer_timedalloc(FAR struct socket_conn_s *sconn,
+                        FAR struct net_driver_s *dev, unsigned int timeout)
 {
   FAR struct tcp_wrbuffer_s *wrb;
 
@@ -92,15 +96,17 @@ FAR struct tcp_wrbuffer_s *tcp_wrbuffer_timedalloc(unsigned int timeout)
    * buffer
    */
 
-  wrb = NET_BUFPOOL_TIMEDALLOC(g_wrbuffer, timeout);
+  wrb = mempool_allocate(&g_wrbuffer, timeout);
   if (wrb == NULL)
     {
       return NULL;
     }
 
+  memset(wrb, 0, sizeof(*wrb));
+
   /* Now get the first I/O buffer for the write buffer structure */
 
-  wrb->wb_iob = net_iobtimedalloc(true, timeout);
+  wrb->wb_iob = conn_dev_iobtimedalloc(true, timeout, sconn, dev);
 
   /* Did we get an IOB?  We should always get one except under some really
    * weird error conditions.
@@ -114,27 +120,6 @@ FAR struct tcp_wrbuffer_s *tcp_wrbuffer_timedalloc(unsigned int timeout)
     }
 
   return wrb;
-}
-
-/****************************************************************************
- * Name: tcp_wrbuffer_alloc
- *
- * Description:
- *   Allocate a TCP write buffer by taking a pre-allocated buffer from
- *   the free list.  This function is called from TCP logic when a buffer
- *   of TCP data is about to sent
- *
- * Input Parameters:
- *   None
- *
- * Assumptions:
- *   Called from user logic with the network locked.
- *
- ****************************************************************************/
-
-FAR struct tcp_wrbuffer_s *tcp_wrbuffer_alloc(void)
-{
-  return tcp_wrbuffer_timedalloc(UINT_MAX);
 }
 
 /****************************************************************************
@@ -157,7 +142,7 @@ FAR struct tcp_wrbuffer_s *tcp_wrbuffer_alloc(void)
 
 FAR struct tcp_wrbuffer_s *tcp_wrbuffer_tryalloc(void)
 {
-  return tcp_wrbuffer_timedalloc(0);
+  return tcp_wrbuffer_timedalloc(NULL, NULL, 0);
 }
 
 /****************************************************************************
@@ -194,7 +179,7 @@ void tcp_wrbuffer_release(FAR struct tcp_wrbuffer_s *wrb)
 
   /* Then free the write buffer structure */
 
-  NET_BUFPOOL_FREE(g_wrbuffer, wrb);
+  mempool_release(&g_wrbuffer, wrb);
 }
 
 /****************************************************************************
@@ -211,7 +196,6 @@ void tcp_wrbuffer_release(FAR struct tcp_wrbuffer_s *wrb)
  *
  ****************************************************************************/
 
-#if CONFIG_NET_SEND_BUFSIZE > 0
 uint32_t tcp_wrbuffer_inqueue_size(FAR struct tcp_conn_s *conn)
 {
   FAR struct tcp_wrbuffer_s *wrb;
@@ -235,7 +219,6 @@ uint32_t tcp_wrbuffer_inqueue_size(FAR struct tcp_conn_s *conn)
 
   return total;
 }
-#endif /* CONFIG_NET_SEND_BUFSIZE */
 
 /****************************************************************************
  * Name: tcp_wrbuffer_test
@@ -250,7 +233,7 @@ uint32_t tcp_wrbuffer_inqueue_size(FAR struct tcp_conn_s *conn)
 
 int tcp_wrbuffer_test(void)
 {
-  return NET_BUFPOOL_TEST(g_wrbuffer);
+  return mempool_navail(&g_wrbuffer) > 0 ? OK : -ENOSPC;
 }
 
 #endif /* CONFIG_NET_TCP && CONFIG_NET_TCP_WRITE_BUFFERS */

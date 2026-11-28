@@ -44,6 +44,7 @@
 
 #ifdef CONFIG_ARCH_PERF_EVENTS
 
+#if defined(CONFIG_BUILD_FLAT) || defined(__KERNEL__)
 /****************************************************************************
  * Private Data
  ****************************************************************************/
@@ -81,7 +82,7 @@ void up_perf_init(void *arg)
 {
   g_cpu_freq = (unsigned long)(uintptr_t)arg;
 
-  invdiv_init_param64(g_cpu_freq, &g_invdiv_param);
+  invdiv_init_param(g_cpu_freq, &g_invdiv_param);
 
   tricore_reset_ccnt();
 }
@@ -91,11 +92,6 @@ unsigned long up_perf_getfreq(void)
   return g_cpu_freq;
 }
 
-clock_t up_perf_gettime(void)
-{
-  return (clock_t)(tricore_mfcr(TRICORE_CPU_CCNT) & CCNT_VALUE_MASK);
-}
-
 void up_perf_convert(clock_t elapsed, struct timespec *ts)
 {
   clock_t left;
@@ -103,5 +99,11 @@ void up_perf_convert(clock_t elapsed, struct timespec *ts)
   ts->tv_sec  = invdiv_u64(elapsed, &g_invdiv_param);
   left        = elapsed - ts->tv_sec * g_cpu_freq;
   ts->tv_nsec = invdiv_u64(NSEC_PER_SEC * (uint64_t)left, &g_invdiv_param);
+}
+#endif
+
+clock_t up_perf_gettime(void)
+{
+  return (clock_t)(tricore_mfcr(TRICORE_CPU_CCNT) & CCNT_VALUE_MASK);
 }
 #endif

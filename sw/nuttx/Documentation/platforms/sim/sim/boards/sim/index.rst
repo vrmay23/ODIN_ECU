@@ -1007,6 +1007,28 @@ At this point you should be able to detect a "nimble" BLE device when scanning
 for BLE devices. You can use nRFConnect Android application from Nordic to
 connect and inspect exposed GATT services.
 
+zblue
+-----
+
+The Zephyr Bluetooth host (:doc:`/applications/wireless/zblue/index`) in
+userspace, on a Bluetooth controller of the host attached with
+``CONFIG_SIM_HCISOCKET`` and exposed as ``/dev/ttyHCI0``. The controller is
+taken over with the HCI user channel, so it must be down on the host and the
+simulator needs ``CAP_NET_ADMIN``:
+
+.. code:: console
+
+   $ sudo hciconfig hci0 down
+   $ sudo ./nuttx --bt-dev=hci0
+   nsh> zblue_peripheral &
+   zblue: Bluetooth ready, identity P:00:1A:7D:DA:71:11
+   zblue: advertising as "NuttX zblue"
+
+A central can then scan for "NuttX zblue", connect and read the GAP and GATT
+services, for example ``gatttool -i hci1 -b <address> --primary`` from a
+second adapter. ``CONFIG_DEV_URANDOM`` provides the entropy for the host
+cryptography; it is not suitable for a real device.
+
 nsh
 ---
 
@@ -1222,6 +1244,24 @@ and decode it in the simulator to YUV 4:2:0 frames:
    nsh> mount -t hostfs -o fs=/tmp /host
    nsh> cd /host
    nsh> nxcodec -d /dev/video1 -s 320x240 -f H264 -i t.h264 -f YU12 -o o.yuv
+
+**Memory-to-memory JPEG decoding**
+
+The sim JPEG decoder (``CONFIG_SIM_JPEG_DECODER``) is a V4L2
+memory-to-memory device, ``/dev/video3`` by default, that decodes JPEG
+with the host libjpeg.  It needs ``CONFIG_SIM_JPEG_DECODER`` and the
+same ``nxcodec`` setup as above:
+
+.. code:: console
+
+   nsh> mount -t hostfs -o fs=/tmp /host
+   nsh> cd /host
+   nsh> nxcodec -d /dev/video3 -s 320x240 -f JPEG -i t.jpg -f YU12 -o o.yuv
+
+Besides YUV 4:2:0 (``YU12``) the capture side accepts NV12 (``NV12``),
+RGB24 (``RGB3``), BGR24 (``BGR3``), XRGB32 (``BX24``) and XBGR32
+(``XR24``).  The packed YUV formats decode 4:2:0 and grayscale JPEG;
+the RGB formats accept any input sampling.
 
 nxdoom
 ------

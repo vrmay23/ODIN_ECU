@@ -66,14 +66,6 @@ if(CONFIG_STM32_ADC)
   list(APPEND SRCS stm32_adc.c)
 endif()
 
-if(CONFIG_STM32_FDCAN_CHARDRIVER)
-  list(APPEND SRCS stm32_fdcan.c)
-endif()
-
-if(CONFIG_STM32_FDCAN_SOCKET)
-  list(APPEND SRCS stm32_fdcan_sock.c)
-endif()
-
 if(CONFIG_STM32_BBSRAM)
   list(APPEND SRCS stm32_bbsram.c)
 endif()
@@ -88,10 +80,6 @@ endif()
 
 if(CONFIG_STM32_RTC_LSECLOCK)
   list(APPEND SRCS stm32_lse.c)
-endif()
-
-if(CONFIG_STM32_I2C)
-  list(APPEND SRCS stm32_i2c.c)
 endif()
 
 if(CONFIG_STM32_PWR)
@@ -127,10 +115,6 @@ if(CONFIG_SPI_SLAVE)
   list(APPEND SRCS stm32_spi_slave.c)
 endif()
 
-if(CONFIG_STM32_SDMMC)
-  list(APPEND SRCS stm32_sdmmc.c)
-endif()
-
 if(CONFIG_STM32_TIMX_CAP)
   list(APPEND SRCS stm32_capture.c)
 endif()
@@ -143,35 +127,8 @@ if(CONFIG_STM32_LTDC)
   list(APPEND SRCS stm32_ltdc.c)
 endif()
 
-if(CONFIG_USBDEV)
-  list(APPEND SRCS stm32_otgdev.c)
-endif()
-
-if(CONFIG_USBHOST)
-  list(APPEND SRCS stm32_otghost.c)
-  if(CONFIG_USBHOST_TRACE)
-    list(APPEND SRCS stm32_usbhost.c)
-  else()
-    if(CONFIG_DEBUG_USB)
-      list(APPEND SRCS stm32_usbhost.c)
-    endif()
-  endif()
-endif()
-
 if(CONFIG_STM32_PWM)
   list(APPEND SRCS stm32_pwm.c)
-endif()
-
-if(CONFIG_STM32_ETHMAC)
-  list(APPEND SRCS stm32_ethernet.c)
-endif()
-
-if(CONFIG_MDIO_BUS)
-  if(CONFIG_STM32_ETH_MDIO_GPIO)
-    list(APPEND SRCS stm32_mdio_gpio.c)
-  else()
-    list(APPEND SRCS stm32_mdio.c)
-  endif()
 endif()
 
 if(CONFIG_PM)

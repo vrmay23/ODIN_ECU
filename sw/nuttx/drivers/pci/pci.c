@@ -128,13 +128,17 @@ static int pci_ioctl(FAR struct file *filep, int cmd, unsigned long arg);
  * Private Data
  ****************************************************************************/
 
-static mutex_t g_pci_lock = NXMUTEX_INITIALIZER;
-static struct list_node g_pci_device_list =
-                        LIST_INITIAL_VALUE(g_pci_device_list);
-static struct list_node g_pci_driver_list =
-                        LIST_INITIAL_VALUE(g_pci_driver_list);
-static struct list_node g_pci_ctrl_list =
-                        LIST_INITIAL_VALUE(g_pci_ctrl_list);
+static DEFINE_PER_CPU_BMP(mutex_t, g_pci_lock) = NXMUTEX_INITIALIZER;
+#define g_pci_lock this_cpu_var_bmp(g_pci_lock)
+
+static DEFINE_PER_CPU_BSS_BMP(dq_queue_t, g_pci_device_queue);
+#define g_pci_device_queue this_cpu_var_bmp(g_pci_device_queue)
+
+static DEFINE_PER_CPU_BSS_BMP(dq_queue_t, g_pci_driver_queue);
+#define g_pci_driver_queue this_cpu_var_bmp(g_pci_driver_queue)
+
+static DEFINE_PER_CPU_BSS_BMP(dq_queue_t, g_pci_ctrl_queue);
+#define g_pci_ctrl_queue this_cpu_var_bmp(g_pci_ctrl_queue)
 
 static const struct file_operations g_pci_fops =
 {
@@ -158,7 +162,7 @@ pci_do_find_device_from_bus(FAR struct pci_bus_s *bus, uint8_t busno,
   FAR struct pci_bus_s *bus_tmp;
   FAR struct pci_device_s *dev;
 
-  list_for_every_entry(&bus->devices, dev, struct pci_device_s, node)
+  dq_for_every_entry(&bus->devices, dev, struct pci_device_s, bus_node)
     {
       if (dev->bus->number == busno && devfn == dev->devfn)
         {
@@ -166,8 +170,8 @@ pci_do_find_device_from_bus(FAR struct pci_bus_s *bus, uint8_t busno,
         }
     }
 
-  list_for_every_entry(&bus->children, bus_tmp,
-                       struct pci_bus_s, node)
+  dq_for_every_entry(&bus->children, bus_tmp,
+                     struct pci_bus_s, node)
     {
       dev = pci_find_device_from_bus(bus_tmp, busno, devfn);
       if (dev != NULL)
@@ -252,7 +256,6 @@ static int pci_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
   FAR struct pci_controller_s *ctrl;
   FAR struct pcisel *sel;
   uint32_t devfn;
-  uint8_t i = 0;
   int ret;
 
   sel = (FAR struct pcisel *)arg;
@@ -264,19 +267,17 @@ static int pci_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       return ret;
     }
 
-  list_for_every_entry(&g_pci_ctrl_list, ctrl, struct pci_controller_s, node)
+  dq_for_every_entry(&g_pci_ctrl_queue, ctrl, struct pci_controller_s, node)
     {
-      if (i == sel->pc_domain)
+      if (ctrl->domain == sel->pc_domain)
         {
           break;
         }
-
-      i++;
     }
 
   nxmutex_unlock(&g_pci_lock);
 
-  if (i != sel->pc_domain)
+  if (ctrl == NULL)
     {
       return -ENODEV;
     }
@@ -286,6 +287,7 @@ static int pci_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case PCIOCREAD:
         {
           FAR struct pci_io *io = (FAR struct pci_io *)arg;
+
           ret = pci_bus_read_config(ctrl->bus, devfn, io->pi_reg,
                                     io->pi_width, &io->pi_data);
           break;
@@ -294,6 +296,7 @@ static int pci_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case PCIOCWRITE:
         {
           FAR struct pci_io *io = (FAR struct pci_io *)arg;
+
           ret = pci_bus_write_config(ctrl->bus, devfn, io->pi_reg,
                                      io->pi_width, io->pi_data);
           break;
@@ -304,6 +307,7 @@ static int pci_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
           FAR struct pci_rom *rom = (FAR struct pci_rom *)arg;
           FAR struct pci_device_s *dev =
             pci_find_device_from_bus(ctrl->bus, sel->pc_bus, devfn);
+
           if (dev == NULL)
             {
               return -ENODEV;
@@ -323,6 +327,7 @@ static int pci_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
           FAR struct pci_rom *rom = (FAR struct pci_rom *)arg;
           FAR struct pci_device_s *dev =
             pci_find_device_from_bus(ctrl->bus, sel->pc_bus, devfn);
+
           if (dev == NULL)
             {
               return -ENODEV;
@@ -357,6 +362,7 @@ static int pci_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
           uint32_t data;
 
           FAR struct pci_io *io = (FAR struct pci_io *)arg;
+
           if (io->pi_width != 4 || (io->pi_reg & 0x3) ||
               io->pi_reg <  PCI_BASE_ADDRESS_0 ||
               io->pi_reg >= PCI_BASE_ADDRESS_SPACE)
@@ -377,6 +383,7 @@ static int pci_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
       case PCIOCGETVPD:
         {
           FAR struct pci_vpd_req *pv = (FAR struct pci_vpd_req *)arg;
+
           ret = pci_vpd_read(ctrl->bus, devfn, pv->pv_offset,
                              pv->pv_count, pv->pv_data);
           break;
@@ -445,8 +452,8 @@ static int pci_enable_parent_bridges(FAR struct pci_device_s *dev)
   while (bus != NULL && bus->parent_bus != NULL)
     {
       bridge = NULL;
-      list_for_every_entry(&bus->parent_bus->devices, candidate,
-                           struct pci_device_s, bus_list)
+      dq_for_every_entry(&bus->parent_bus->devices, candidate,
+                         struct pci_device_s, bus_node)
         {
           if (candidate->subordinate == bus)
             {
@@ -594,6 +601,7 @@ static uint8_t pci_find_next_cap(FAR struct pci_bus_s *bus,
                                  unsigned int devfn, uint8_t pos, int cap)
 {
   int ttl = 48;
+
   return pci_find_next_cap_ttl(bus, devfn, pos, cap, &ttl);
 }
 
@@ -610,19 +618,7 @@ static uint8_t pci_find_next_cap(FAR struct pci_bus_s *bus,
 
 static FAR struct pci_bus_s *pci_alloc_bus(void)
 {
-  FAR struct pci_bus_s *bus;
-
-  bus = kmm_zalloc(sizeof(*bus));
-  if (bus == NULL)
-    {
-      return NULL;
-    }
-
-  list_initialize(&bus->node);
-  list_initialize(&bus->children);
-  list_initialize(&bus->devices);
-
-  return bus;
+  return kmm_zalloc(sizeof(struct pci_bus_s));
 }
 
 /****************************************************************************
@@ -638,18 +634,7 @@ static FAR struct pci_bus_s *pci_alloc_bus(void)
 
 static FAR struct pci_device_s *pci_alloc_device(void)
 {
-  FAR struct pci_device_s *dev;
-
-  dev = kmm_zalloc(sizeof(*dev));
-  if (dev == NULL)
-    {
-      return NULL;
-    }
-
-  list_initialize(&dev->node);
-  list_initialize(&dev->bus_list);
-
-  return dev;
+  return kmm_zalloc(sizeof(struct pci_device_s));
 }
 
 /****************************************************************************
@@ -670,14 +655,14 @@ static void pci_register_bus_devices(FAR struct pci_bus_s *bus)
 
   /* Activate all devices on this bus */
 
-  list_for_every_entry(&bus->devices, dev, struct pci_device_s, bus_list)
+  dq_for_every_entry(&bus->devices, dev, struct pci_device_s, bus_node)
     {
       pci_register_device(dev);
     }
 
   /* Walk down the hierarchy */
 
-  list_for_every_entry(&bus->children, child_bus, struct pci_bus_s, node)
+  dq_for_every_entry(&bus->children, child_bus, struct pci_bus_s, node)
     {
       pci_register_bus_devices(child_bus);
     }
@@ -914,7 +899,7 @@ static void pci_setup_device(FAR struct pci_device_s *dev, int max_bar,
   pci_write_config_byte(dev, PCI_COMMAND, cmd);
 #endif
 
-  list_add_tail(&dev->bus->devices, &dev->bus_list);
+  dq_addlast(&dev->bus_node, &dev->bus->devices);
 }
 
 /****************************************************************************
@@ -1166,7 +1151,7 @@ static void pci_scan_bus(FAR struct pci_bus_s *bus)
             child_bus->number = bus->ctrl->busno++;
 #endif
 
-            list_add_tail(&bus->children, &child_bus->node);
+            dq_addlast(&child_bus->node, &bus->children);
             dev->subordinate = child_bus;
 
             /* Scan pci hierarchy behind bridge */
@@ -1179,7 +1164,7 @@ static void pci_scan_bus(FAR struct pci_bus_s *bus)
             break;
 
           default:
-          bad:
+bad:
             pcierr("PCI: %02x:%02" PRIx32 " [%04x/%04x/%06" PRIx32
                    "] has unknown header type %02x, ignoring.\n",
                    bus->number, dev->devfn, dev->vendor, dev->device, class,
@@ -2020,12 +2005,12 @@ void pci_release_irq(FAR struct pci_device_s *dev, FAR int *irq, int num)
   pci_get_msi_base(dev, &msi, &msix);
   if (msi)
     {
-       pci_disable_msi(dev, msi);
+      pci_disable_msi(dev, msi);
     }
 
   if (msix)
     {
-       pci_disable_msix(dev, msix, num);
+      pci_disable_msix(dev, msix, num);
     }
 #endif
 
@@ -2137,6 +2122,7 @@ void pci_enable_irq(FAR struct pci_device_s *dev, int irq)
 void pci_disable_irq(FAR struct pci_device_s *dev)
 {
   uint16_t command;
+
   pci_read_config_word(dev, PCI_COMMAND, &command);
   command |= PCI_COMMAND_INTX_DISABLE;
   pci_write_config_word(dev, PCI_COMMAND, command);
@@ -2172,9 +2158,9 @@ int pci_register_driver(FAR struct pci_driver_s *drv)
 
   /* Add the driver to the pci driver list */
 
-  list_add_tail(&g_pci_driver_list, &drv->node);
+  dq_addlast(&drv->node, &g_pci_driver_queue);
 
-  list_for_every_entry(&g_pci_device_list, dev, struct pci_device_s, node)
+  dq_for_every_entry(&g_pci_device_queue, dev, struct pci_device_s, node)
     {
       if (dev->drv != NULL)
         {
@@ -2225,7 +2211,7 @@ int pci_unregister_driver(FAR struct pci_driver_s *drv)
       return ret;
     }
 
-  list_for_every_entry(&g_pci_device_list, dev, struct pci_device_s, node)
+  dq_for_every_entry(&g_pci_device_queue, dev, struct pci_device_s, node)
     {
       if (dev->drv == drv)
         {
@@ -2234,7 +2220,7 @@ int pci_unregister_driver(FAR struct pci_driver_s *drv)
         }
     }
 
-  list_delete(&drv->node);
+  dq_rem(&drv->node, &g_pci_driver_queue);
 
   nxmutex_unlock(&g_pci_lock);
   return ret;
@@ -2266,9 +2252,9 @@ int pci_register_device(FAR struct pci_device_s *dev)
       return ret;
     }
 
-  list_add_tail(&g_pci_device_list, &dev->node);
+  dq_addlast(&dev->node, &g_pci_device_queue);
 
-  list_for_every_entry(&g_pci_driver_list, drv, struct pci_driver_s, node)
+  dq_for_every_entry(&g_pci_driver_queue, drv, struct pci_driver_s, node)
     {
       for (id = drv->id_table; id->vendor; id++)
         {
@@ -2319,7 +2305,7 @@ int pci_unregister_device(FAR struct pci_device_s *dev)
     }
 
   dev->drv = NULL;
-  list_delete(&dev->node);
+  dq_rem(&dev->node, &g_pci_device_queue);
 
   nxmutex_unlock(&g_pci_lock);
   return ret;
@@ -2360,7 +2346,7 @@ int pci_register_controller(FAR struct pci_controller_s *ctrl)
   pci_register_bus_devices(bus);
 
   nxmutex_lock(&g_pci_lock);
-  list_add_tail(&g_pci_ctrl_list, &ctrl->node);
+  dq_addlast(&ctrl->node, &g_pci_ctrl_queue);
   nxmutex_unlock(&g_pci_lock);
 
   return 0;

@@ -34,6 +34,8 @@
 #include <stdint.h>
 #include <time.h>
 
+#include <stdbool.h>
+
 #include <nuttx/compiler.h>
 #include <nuttx/lib/math32.h>
 
@@ -75,25 +77,6 @@
 
 #  define __HAVE_KERNEL_GLOBALS 1
 #endif
-
-/* The following are the bit fields of the clockid_t
- * bit 0~2: the clock type
- * CLOCK_REALTIME           - 0
- * CLOCK_MONOTONIC          - 1
- * CLOCK_PROCESS_CPUTIME_ID - 2
- * CLOCK_THREAD_CPUTIME_ID  - 3
- * CLOCK_BOOTTIME           - 4
- * CLOCK_FD                 - 5
- *
- * if the clockid value exceeds CLOCK_MASK, it indicates a dynamic clockid.
- * bit 3~32: the fd, pid or tid value
- *
- * The CLOCK_MASK are using to extract the clock_type from the clockid_t
- */
-
-#define CLOCK_FD              5
-#define CLOCK_MASK            7
-#define CLOCK_SHIFT           3
 
 /* Timing constants *********************************************************/
 
@@ -473,6 +456,28 @@ extern "C"
   (((ts1)->tv_sec < (ts2)->tv_sec) ? -1 : \
    ((ts1)->tv_sec > (ts2)->tv_sec) ? 1 : \
    (ts1)->tv_nsec - (ts2)->tv_nsec)
+
+/****************************************************************************
+ * Name: clock_timespec_validate
+ *
+ * Description:
+ *   Validate that a timespec has legal values.
+ *
+ * Input Parameters:
+ *   ts - Pointer to the timespec to validate.
+ *
+ * Returned Value:
+ *   true if the timespec is valid, false otherwise.
+ *
+ ****************************************************************************/
+
+static inline_function
+bool clock_timespec_validate(FAR const struct timespec *ts)
+{
+  DEBUGASSERT(ts);
+  return ts->tv_sec >= 0 && ts->tv_nsec >= 0 &&
+         ts->tv_nsec < NSEC_PER_SEC;
+}
 
 /****************************************************************************
  * Name: clock_abstime2ticks

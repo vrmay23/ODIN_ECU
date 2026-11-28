@@ -262,6 +262,9 @@ static inline void nxtask_save_parent(FAR struct tcb_s *tcb, uint8_t ttype)
       /* Get the TCB of the parent task.  In this case, the calling task. */
 
       FAR struct tcb_s *rtcb = this_task();
+#ifndef CONFIG_SCHED_CHILD_STATUS
+      irqstate_t flags;
+#endif
 
       DEBUGASSERT(rtcb != NULL && rtcb->group != NULL);
 
@@ -301,11 +304,15 @@ static inline void nxtask_save_parent(FAR struct tcb_s *tcb, uint8_t ttype)
             {
               /* Yes.. Initialize the structure */
 
-              child->ch_flags  = ttype;
-              child->ch_pid    = tcb->pid;
-              child->ch_status = 0;
+              child->ch_flags   = ttype;
+              child->ch_stopsig = 0;
+              child->ch_pid     = tcb->pid;
+#ifdef CONFIG_SCHED_PROCESS_GROUPS
+              child->ch_pgid    = 0;
+#endif
+              child->ch_status  = 0;
 #ifdef CONFIG_SCHED_USER_IDENTITY
-              child->ch_uid    = 0;
+              child->ch_uid     = 0;
 #endif
 
               /* Add the entry into the group's list of children */
@@ -320,7 +327,9 @@ static inline void nxtask_save_parent(FAR struct tcb_s *tcb, uint8_t ttype)
        */
 
       DEBUGASSERT(rtcb->group->tg_nchildren < UINT16_MAX);
+      flags = spin_lock_irqsave(&rtcb->group->tg_lock);
       rtcb->group->tg_nchildren++;
+      spin_unlock_irqrestore(&rtcb->group->tg_lock, flags);
 
 #endif /* CONFIG_SCHED_CHILD_STATUS */
     }
@@ -398,7 +407,6 @@ static int nxthread_setup_scheduler(FAR struct tcb_s *tcb, int priority,
                                     start_t start, CODE void *entry,
                                     uint8_t ttype)
 {
-  irqstate_t flags;
   int ret;
 
   /* Assign a unique task ID to the task. */
@@ -426,12 +434,11 @@ static int nxthread_setup_scheduler(FAR struct tcb_s *tcb, int priority,
 
       /* Set the appropriate scheduling policy in the TCB */
 
-      tcb->flags         &= ~TCB_FLAG_POLICY_MASK;
 #if CONFIG_RR_INTERVAL > 0
-      tcb->flags         |= TCB_FLAG_SCHED_RR;
+      nxsched_set_policy(tcb, TCB_FLAG_SCHED_RR);
       tcb->timeslice      = MSEC2TICK(CONFIG_RR_INTERVAL);
 #else
-      tcb->flags         |= TCB_FLAG_SCHED_FIFO;
+      nxsched_set_policy(tcb, TCB_FLAG_SCHED_FIFO);
 #endif
 
       /* Save the task ID of the parent task in the TCB and allocate
@@ -476,12 +483,7 @@ static int nxthread_setup_scheduler(FAR struct tcb_s *tcb, int priority,
 
       up_initial_state(tcb);
 
-      /* Add the task to the inactive task list */
-
-      flags = enter_critical_section();
-      dq_addfirst((FAR dq_entry_t *)tcb, list_inactivetasks());
       tcb->task_state = TSTATE_TASK_INACTIVE;
-      leave_critical_section(flags);
     }
 
   return ret;

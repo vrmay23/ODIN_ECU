@@ -38,6 +38,7 @@
 
 #include <nuttx/queue.h>
 #include <nuttx/mutex.h>
+#include <nuttx/mm/map.h>
 #ifdef CONFIG_MM_IOB
 #  include <nuttx/mm/iob.h>
 #endif
@@ -50,6 +51,10 @@
 
 #define SOCKCAP_NONBLOCKING (1 << 0)  /* Bit 0: Socket supports non-blocking
                                        *        operation. */
+#define SOCKCAP_CONNSTATE   (1 << 1)  /* Bit 1: The address family sets the
+                                       *        connection state of the
+                                       *        socket in accept() and
+                                       *        connect(). */
 
 /* Definitions of 8-bit socket flags */
 
@@ -95,6 +100,16 @@
 #define _PS_ALLOCD(psock)   ((psock)->s_conn != NULL)
 #define _PS_INITD(psock)    (_SS_INITD((psock)->s_flags))
 #define _PS_VALID(psock)    (_PS_ALLOCD(psock) && _PS_INITD(psock))
+
+/* Network device locking macros */
+
+#define netdev_lock(dev)    nxrmutex_lock(&(dev)->d_lock)
+#define netdev_unlock(dev)  nxrmutex_unlock(&(dev)->d_lock)
+#define netdev_trylock(dev) nxrmutex_trylock(&(dev)->d_lock)
+#define netdev_breaklock(dev, pcount) \
+                            nxrmutex_breaklock(&(dev)->d_lock, pcount)
+#define netdev_restorelock(dev, count) \
+                            nxrmutex_restorelock(&(dev)->d_lock, count)
 
 /****************************************************************************
  * Public Types
@@ -183,6 +198,8 @@ struct sock_intf_s
                     FAR struct file *infile, FAR off_t *offset,
                     size_t count);
 #endif
+  CODE int        (*si_mmap)(FAR struct socket *psock,
+                    FAR struct mm_map_entry_s *map);
 };
 
 /* Each socket refers to a connection structure of type FAR void *.  Each
@@ -241,6 +258,10 @@ struct socket_conn_s
 #define s_tclass s_tos       /* IPv6 traffic class definition */
 #if defined(CONFIG_NET_IPv4) || defined(CONFIG_NET_IPv6)
   uint8_t       s_ttl;       /* Default time-to-live */
+#endif
+
+#ifdef CONFIG_NET_TIMESTAMP
+  struct iob_queue_s s_errahead; /* TX timestamp error queue */
 #endif
 
   /* Connection-specific content may follow */
@@ -328,9 +349,6 @@ ssize_t net_ioctl_arglen(uint8_t domain, int cmd);
  *   net_unlock()      - Unlocks the network.
  *   net_sem_wait()    - Like pthread_cond_wait() except releases the
  *                       network momentarily to wait on another semaphore.
- *   net_ioballoc()    - Like iob_alloc() except releases the network
- *                       momentarily to wait for an IOB to become
- *                       available.
  *
  ****************************************************************************/
 
@@ -350,25 +368,6 @@ ssize_t net_ioctl_arglen(uint8_t domain, int cmd);
  ****************************************************************************/
 
 int net_lock(void);
-
-/****************************************************************************
- * Name: net_trylock
- *
- * Description:
- *   Try to take the network lock only when it is currently not locked.
- *   Otherwise, it locks the semaphore.  In either
- *   case, the call returns without blocking.
- *
- * Input Parameters:
- *   None
- *
- * Returned Value:
- *   Zero (OK) is returned on success; a negated errno value is returned on
- *   failure (probably -EAGAIN).
- *
- ****************************************************************************/
-
-int net_trylock(void);
 
 /****************************************************************************
  * Name: net_unlock
@@ -494,15 +493,16 @@ int net_sem_timedwait2(FAR sem_t *sem, bool interruptible,
                        unsigned int timeout, FAR rmutex_t *mutex1,
                        FAR rmutex_t *mutex2);
 
+struct net_driver_s; /* Forward reference */
 #ifdef CONFIG_MM_IOB
 
 /****************************************************************************
- * Name: net_iobtimedalloc
+ * Name: conn_dev_iobtimedalloc
  *
  * Description:
  *   Allocate an IOB.  If no IOBs are available, then atomically wait for
  *   for the IOB while temporarily releasing the lock on the network.
- *   This function is wrapped version of net_ioballoc(), this wait will
+ *   This function is wrapped version of conn_dev_ioballoc(), this wait will
  *   be terminated when the specified timeout expires.
  *
  *   Caution should be utilized.  Because the network lock is relinquished
@@ -513,6 +513,8 @@ int net_sem_timedwait2(FAR sem_t *sem, bool interruptible,
  * Input Parameters:
  *   throttled  - An indication of the IOB allocation is "throttled"
  *   timeout    - The relative time to wait until a timeout is declared.
+ *   sconn      - The socket connection structure.
+ *   dev        - The network device structure.
  *
  * Returned Value:
  *   A pointer to the newly allocated IOB is returned on success.  NULL is
@@ -520,22 +522,27 @@ int net_sem_timedwait2(FAR sem_t *sem, bool interruptible,
  *
  ****************************************************************************/
 
-FAR struct iob_s *net_iobtimedalloc(bool throttled, unsigned int timeout);
+FAR struct iob_s *
+conn_dev_iobtimedalloc(bool throttled, unsigned int timeout,
+                       FAR struct socket_conn_s *sconn,
+                       FAR struct net_driver_s *dev);
 
 /****************************************************************************
- * Name: net_ioballoc
+ * Name: conn_dev_ioballoc
  *
  * Description:
  *   Allocate an IOB.  If no IOBs are available, then atomically wait for
  *   for the IOB while temporarily releasing the lock on the network.
  *
  *   Caution should be utilized.  Because the network lock is relinquished
- *   during the wait, there could changes in the network state that occur
+ *   during the wait, there could be changes in the network state that occur
  *   before the lock is recovered.  Your design should account for this
  *   possibility.
  *
  * Input Parameters:
  *   throttled  - An indication of the IOB allocation is "throttled"
+ *   sconn      - The socket connection structure.
+ *   dev        - The network device structure.
  *
  * Returned Value:
  *   A pointer to the newly allocated IOB is returned on success.  NULL is
@@ -543,7 +550,9 @@ FAR struct iob_s *net_iobtimedalloc(bool throttled, unsigned int timeout);
  *
  ****************************************************************************/
 
-FAR struct iob_s *net_ioballoc(bool throttled);
+FAR struct iob_s *conn_dev_ioballoc(bool throttled,
+                                    FAR struct socket_conn_s *sconn,
+                                    FAR struct net_driver_s *dev);
 #endif
 
 /****************************************************************************
@@ -1366,6 +1375,20 @@ int psock_dup2(FAR struct socket *psock1, FAR struct socket *psock2);
 int psock_fstat(FAR struct socket *psock, FAR struct stat *buf);
 
 /****************************************************************************
+ * Name: psock_mmap
+ *
+ * Description:
+ *   Perform mmap operations on socket.
+ *
+ * Returned Value:
+ *   On success, returns the number of new socket.  On any error,
+ *   a negated errno value is returned.
+ *
+ ****************************************************************************/
+
+int psock_mmap(FAR struct socket *psock, FAR struct mm_map_entry_s *map);
+
+/****************************************************************************
  * Name: psock_sendfile
  *
  * Description:
@@ -1478,7 +1501,6 @@ int psock_socketpair(int domain, int type, int protocol,
  *
  ****************************************************************************/
 
-struct net_driver_s; /* Forward reference */
 int netdev_register(FAR struct net_driver_s *dev, enum net_lltype_e lltype);
 
 /****************************************************************************
@@ -1500,26 +1522,6 @@ int netdev_register(FAR struct net_driver_s *dev, enum net_lltype_e lltype);
  ****************************************************************************/
 
 int netdev_unregister(FAR struct net_driver_s *dev);
-
-/****************************************************************************
- * Name: netdev_lock
- *
- * Description:
- *   Lock the network device.
- *
- ****************************************************************************/
-
-void netdev_lock(FAR struct net_driver_s *dev);
-
-/****************************************************************************
- * Name: netdev_unlock
- *
- * Description:
- *   Unlock the network device.
- *
- ****************************************************************************/
-
-void netdev_unlock(FAR struct net_driver_s *dev);
 
 /****************************************************************************
  * Name: netdev_findbyname

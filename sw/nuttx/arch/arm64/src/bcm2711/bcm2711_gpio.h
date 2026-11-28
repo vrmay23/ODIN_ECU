@@ -1,7 +1,7 @@
 /****************************************************************************
  * arch/arm64/src/bcm2711/bcm2711_gpio.h
  *
- * Author: Matteo Golin <matteo.golin@gmail.com>
+ * SPDX-License-Identifier: Apache-2.0
  *
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -28,6 +28,8 @@
 #define __ARCH_ARM64_SRC_BCM2711_BCM2711_GPIO_H
 
 #include <nuttx/config.h>
+
+#include <nuttx/irq.h>
 
 #include <assert.h>
 #include <nuttx/debug.h>

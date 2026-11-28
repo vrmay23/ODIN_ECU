@@ -318,6 +318,35 @@ static inline void rcc_enableahb5(void)
   regval |= RCC_AHB5ENR_HPDMA1EN;
 #endif
 
+#ifdef CONFIG_STM32_DMA2D
+  regval |= RCC_AHB5ENR_DMA2DEN;
+#endif
+
+#ifdef CONFIG_STM32_SDMMC1
+  regval |= RCC_AHB5ENR_SDMMC1EN;
+#endif
+
+#ifdef CONFIG_STM32_SDMMC2
+  regval |= RCC_AHB5ENR_SDMMC2EN;
+#endif
+
+#ifdef CONFIG_STM32_ETHMAC
+  /* ETH1 bus, MAC, TX and RX clocks */
+
+  regval |= RCC_AHB5ENR_ETH1EN | RCC_AHB5ENR_ETH1MACEN |
+            RCC_AHB5ENR_ETH1TXEN | RCC_AHB5ENR_ETH1RXEN;
+#endif
+
+#if defined(CONFIG_STM32_OTGHS) && defined(CONFIG_STM32N6_OTGHS_USB2)
+  /* USB2 OTG HS core and its embedded high speed PHY */
+
+  regval |= RCC_AHB5ENR_OTG2EN | RCC_AHB5ENR_OTGPHY2EN;
+#elif defined(CONFIG_STM32_OTGHS)
+  /* USB1 OTG HS core and its embedded high speed PHY */
+
+  regval |= RCC_AHB5ENR_OTG1EN | RCC_AHB5ENR_OTGPHY1EN;
+#endif
+
   if (regval != 0)
     {
       putreg32(regval, STM32_RCC_AHB5ENSR);
@@ -396,6 +425,14 @@ static inline void rcc_enableapb1(void)
   regval |= RCC_APB1LENR_UART8EN;
 #endif
 
+#ifdef CONFIG_STM32_SPI2
+  regval |= RCC_APB1LENR_SPI2EN;
+#endif
+
+#ifdef CONFIG_STM32_SPI3
+  regval |= RCC_APB1LENR_SPI3EN;
+#endif
+
   if (regval != 0)
     {
       putreg32(regval, STM32_RCC_APB1LENSR);
@@ -430,6 +467,18 @@ static inline void rcc_enableapb2(void)
   regval |= RCC_APB2ENR_USART10EN;
 #endif
 
+#ifdef CONFIG_STM32_SPI1
+  regval |= RCC_APB2ENR_SPI1EN;
+#endif
+
+#ifdef CONFIG_STM32_SPI4
+  regval |= RCC_APB2ENR_SPI4EN;
+#endif
+
+#ifdef CONFIG_STM32_SPI5
+  regval |= RCC_APB2ENR_SPI5EN;
+#endif
+
   if (regval != 0)
     {
       putreg32(regval, STM32_RCC_APB2ENSR);
@@ -452,9 +501,40 @@ static inline void rcc_enableapb4(void)
   regval |= RCC_APB4LENR_LPUART1EN;
 #endif
 
+#ifdef CONFIG_STM32_SPI6
+  regval |= RCC_APB4LENR_SPI6EN;
+#endif
+
   if (regval != 0)
     {
       putreg32(regval, STM32_RCC_APB4LENSR);
+    }
+}
+
+/****************************************************************************
+ * Name: rcc_enableapb5
+ *
+ * Description:
+ *   Enable selected APB5 peripherals.
+ *
+ ****************************************************************************/
+
+static inline void rcc_enableapb5(void)
+{
+  uint32_t regval = 0;
+
+#ifdef CONFIG_STM32_LTDC
+  regval |= RCC_APB5ENR_LTDCEN;
+#endif
+
+#ifdef CONFIG_STM32_DCMIPP
+  regval |= RCC_APB5ENR_DCMIPPEN | RCC_APB5ENR_CSIEN;
+#endif
+
+  if (regval != 0)
+    {
+      putreg32(regval, STM32_RCC_APB5ENSR);
+      putreg32(regval, STM32_RCC_APB5LPENSR);
     }
 }
 
@@ -880,6 +960,7 @@ void stm32_rcc_enableperipherals(void)
   rcc_enableapb1();
   rcc_enableapb2();
   rcc_enableapb4();
+  rcc_enableapb5();
   rcc_enableccip();
 }
 

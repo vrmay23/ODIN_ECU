@@ -405,6 +405,7 @@ mempool_multiple_init(FAR const char *name,
   FAR struct mempool_s *pools;
   size_t maxpoolszie;
   size_t minpoolsize;
+  size_t mempoolsize;
   int ret;
   int i;
 
@@ -428,14 +429,15 @@ mempool_multiple_init(FAR const char *name,
         }
     }
 
-  mpool = alloc(arg, sizeof(uintptr_t),
-                sizeof(struct mempool_multiple_s) +
-                npools * sizeof(struct mempool_s));
-
+  mempoolsize = sizeof(struct mempool_multiple_s) +
+                npools * sizeof(struct mempool_s);
+  mpool = alloc(arg, sizeof(uintptr_t), mempoolsize);
   if (mpool == NULL)
     {
       return NULL;
     }
+
+  memset(mpool, 0, mempoolsize);
 
   pools = (FAR struct mempool_s *)
           ((uintptr_t)mpool + sizeof(struct mempool_multiple_s));
@@ -451,15 +453,13 @@ mempool_multiple_init(FAR const char *name,
   mpool->pools = pools;
   mpool->npools = npools;
   mpool->minpoolsize = minpoolsize;
-  mpool->delta = 0;
 
   for (i = 0; i < npools; i++)
     {
       pools[i].blocksize = poolsize[i];
       pools[i].expandsize = expandsize - mpool->minpoolsize;
-      pools[i].initialsize = 0;
-      pools[i].interruptsize = 0;
       pools[i].priv = mpool;
+      pools[i].name = name;
       pools[i].alloc = mempool_multiple_alloc_callback;
       pools[i].free = mempool_multiple_free_callback;
       pools[i].check = mempool_multiple_check;
@@ -468,7 +468,7 @@ mempool_multiple_init(FAR const char *name,
 #else
       pools[i].wait = false;
 #endif
-      ret = mempool_init(pools + i, name);
+      ret = mempool_init(pools + i);
       if (ret < 0)
         {
           goto err_with_pools;
@@ -489,7 +489,6 @@ mempool_multiple_init(FAR const char *name,
         }
     }
 
-  mpool->dict_used = 0;
   mpool->dict_col_num_log2 = fls(dict_expendsize /
                                  sizeof(struct mpool_dict_s));
 
@@ -514,7 +513,7 @@ err_with_pools:
       mempool_deinit(pools + i);
     }
 
-  mempool_multiple_free_chunk(mpool, pools);
+  free(arg, mpool);
   return NULL;
 }
 
@@ -551,7 +550,7 @@ FAR void *mempool_multiple_alloc(FAR struct mempool_multiple_s *mpool,
   end = mpool->pools + mpool->npools;
   do
     {
-      FAR void *blk = mempool_allocate(pool);
+      FAR void *blk = mempool_allocate(pool, UINT_MAX);
 
       if (blk)
         {
@@ -642,7 +641,7 @@ int mempool_multiple_free(FAR struct mempool_multiple_s *mpool,
   blk = (FAR char *)blk - (((FAR char *)kasan_clear_tag(blk) -
                             ((FAR char *)kasan_clear_tag(dict->addr) +
                              mpool->minpoolsize)) %
-                           MEMPOOL_REALBLOCKSIZE(dict->pool));
+                           MEMPOOL_REALBLOCKSIZE(dict->pool->blocksize));
   mempool_release(dict->pool, blk);
   return 0;
 }
@@ -722,7 +721,7 @@ FAR void *mempool_multiple_memalign(FAR struct mempool_multiple_s *mpool,
   end = mpool->pools + mpool->npools;
   do
     {
-      FAR char *blk = mempool_allocate(pool);
+      FAR char *blk = mempool_allocate(pool, UINT_MAX);
 
       if (blk != NULL)
         {
@@ -902,4 +901,25 @@ void mempool_multiple_deinit(FAR struct mempool_multiple_s *mpool)
   mpool->dict = NULL;
   nxrmutex_destroy(&mpool->lock);
   mpool->free(mpool->arg, mpool);
+}
+
+/****************************************************************************
+ * Name: mempool_multiple_member
+ *
+ * Description:
+ *   Check if an address lies in the mempool.
+ *
+ * Input Parameters:
+ *   mpool - The handle of the multiple memory pool to be used.
+ *   blk   - The pointer of memory block.
+ *
+ * Returned Value:
+ *   true if the address is a member of the mempool.  false if not.
+ *
+ ****************************************************************************/
+
+bool mempool_multiple_member(FAR struct mempool_multiple_s *mpool,
+                             FAR void *blk)
+{
+  return mempool_multiple_get_dict(mpool, blk) != NULL;
 }

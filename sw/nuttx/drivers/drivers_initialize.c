@@ -35,6 +35,7 @@
 #include <nuttx/fs/smart.h>
 #include <nuttx/fs/loopmtd.h>
 #include <nuttx/input/uinput.h>
+#include <nuttx/ivshmem.h>
 #include <nuttx/mtd/mtd.h>
 #include <nuttx/net/loopback.h>
 #include <nuttx/net/rpmsgdrv.h>
@@ -56,12 +57,14 @@
 #include <nuttx/syslog/syslog_console.h>
 #include <nuttx/thermal.h>
 #include <nuttx/timers/ptp_clock_dummy.h>
+#include <nuttx/timers/ptp_pps.h>
 #include <nuttx/timers/capture.h>
 #include <nuttx/trace.h>
 #include <nuttx/usrsock/usrsock_rpmsg.h>
 #include <nuttx/vhost/vhost.h>
 #include <nuttx/virtio/virtio.h>
 #include <nuttx/drivers/optee.h>
+#include <nuttx/video/video_fake.h>
 #include <nuttx/usb/usbhost.h>
 
 /****************************************************************************
@@ -223,6 +226,10 @@ void drivers_initialize(void)
   up_cryptoinitialize();
 #endif
 
+#ifdef CONFIG_CRYPTO_BACKENDS
+  crypto_backends_init();
+#endif
+
 #ifdef CONFIG_CRYPTO_CRYPTODEV
   devcrypto_register();
 #endif
@@ -309,6 +316,10 @@ void drivers_initialize(void)
   usbhost_drivers_initialize();
 #endif
 
+#ifdef CONFIG_IVSHMEM
+  ivshmem_register_drivers();
+#endif
+
 #if defined(CONFIG_PCI) && !defined(CONFIG_PCI_LATE_DRIVERS_REGISTER)
   pci_register_drivers();
 #endif
@@ -329,12 +340,22 @@ void drivers_initialize(void)
   thermal_init();
 #endif
 
+#ifdef CONFIG_VIDEO_FAKE
+  video_fake_initialize();
+#endif
+
 #ifdef CONFIG_PTP_CLOCK_DUMMY
   ptp_clock_dummy_initialize(0);
 #endif
 
 #ifdef CONFIG_FAKE_CAPTURE
   fake_capture_initialize(2);
+#endif
+
+#ifdef CONFIG_PTP_PPS_FAKE
+  ptp_pps_register(fake_capture_create(1, 10),
+                   CONFIG_FAKE_CAPTURE_COUNTER_FREQ,
+                   CONFIG_PTP_PPS_FAKE_DEVNO);
 #endif
 
 #ifdef CONFIG_DMABUF_HEAPS

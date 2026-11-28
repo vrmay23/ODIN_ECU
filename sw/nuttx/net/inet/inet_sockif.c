@@ -63,6 +63,24 @@ union sockaddr_u
 };
 
 /****************************************************************************
+ * Pre-processor Definitions
+ ****************************************************************************/
+
+/* SO_RCVBUF and SO_SNDBUF: a TCP connection always has a receive limit,
+ * and a send limit with write buffers (net/tcp/tcp.h).  UDP has them only
+ * when CONFIG_NET_RECV_BUFSIZE or CONFIG_NET_SEND_BUFSIZE is > 0.
+ */
+
+#if CONFIG_NET_RECV_BUFSIZE > 0 || defined(NET_TCP_HAVE_STACK)
+#  define INET_HAVE_RCVBUF 1
+#endif
+
+#if CONFIG_NET_SEND_BUFSIZE > 0 || \
+    (defined(NET_TCP_HAVE_STACK) && defined(CONFIG_NET_TCP_WRITE_BUFFERS))
+#  define INET_HAVE_SNDBUF 1
+#endif
+
+/****************************************************************************
  * Private Function Prototypes
  ****************************************************************************/
 
@@ -343,8 +361,12 @@ static sockcaps_t inet_sockcaps(FAR struct socket *psock)
   switch (psock->s_type)
     {
 #ifdef NET_TCP_HAVE_STACK
+      /* TCP sets the connection state with the device locked, where the
+       * connection events of the peer change it.
+       */
+
       case SOCK_STREAM:
-        return SOCKCAP_NONBLOCKING;
+        return SOCKCAP_NONBLOCKING | SOCKCAP_CONNSTATE;
 #endif
 
 #ifdef NET_UDP_HAVE_STACK
@@ -645,7 +667,7 @@ static int inet_get_socketlevel_option(FAR struct socket *psock, int option,
 {
   switch (option)
     {
-#if CONFIG_NET_RECV_BUFSIZE > 0
+#ifdef INET_HAVE_RCVBUF
       case SO_RCVBUF:     /* Reports receive buffer size */
         {
           if (*value_len != sizeof(int))
@@ -662,7 +684,7 @@ static int inet_get_socketlevel_option(FAR struct socket *psock, int option,
             }
           else
 #endif
-#ifdef NET_UDP_HAVE_STACK
+#if defined(NET_UDP_HAVE_STACK) && CONFIG_NET_RECV_BUFSIZE > 0
           if (psock->s_type == SOCK_DGRAM)
             {
               FAR struct udp_conn_s *udp = psock->s_conn;
@@ -678,7 +700,7 @@ static int inet_get_socketlevel_option(FAR struct socket *psock, int option,
         break;
 #endif
 
-#if CONFIG_NET_SEND_BUFSIZE > 0
+#ifdef INET_HAVE_SNDBUF
       case SO_SNDBUF:     /* Reports send buffer size */
         {
           if (*value_len != sizeof(int))
@@ -686,7 +708,7 @@ static int inet_get_socketlevel_option(FAR struct socket *psock, int option,
               return -EINVAL;
             }
 
-#ifdef NET_TCP_HAVE_STACK
+#if defined(NET_TCP_HAVE_STACK) && defined(CONFIG_NET_TCP_WRITE_BUFFERS)
           if (psock->s_type == SOCK_STREAM)
             {
               FAR struct tcp_conn_s *tcp = psock->s_conn;
@@ -695,7 +717,7 @@ static int inet_get_socketlevel_option(FAR struct socket *psock, int option,
             }
           else
 #endif
-#ifdef NET_UDP_HAVE_STACK
+#if defined(NET_UDP_HAVE_STACK) && CONFIG_NET_SEND_BUFSIZE > 0
           if (psock->s_type == SOCK_DGRAM)
             {
               FAR struct udp_conn_s *udp = psock->s_conn;
@@ -896,7 +918,7 @@ static int inet_set_socketlevel_option(FAR struct socket *psock, int option,
         break;
 #endif
 
-#if CONFIG_NET_RECV_BUFSIZE > 0
+#ifdef INET_HAVE_RCVBUF
       case SO_RCVBUF:     /* Sets receive buffer size */
         {
           int buffersize;
@@ -918,7 +940,7 @@ static int inet_set_socketlevel_option(FAR struct socket *psock, int option,
               return -EINVAL;
             }
 
-#if CONFIG_NET_MAX_RECV_BUFSIZE > 0
+#if defined(CONFIG_NET_MAX_RECV_BUFSIZE) && CONFIG_NET_MAX_RECV_BUFSIZE > 0
           buffersize = MIN(buffersize, CONFIG_NET_MAX_RECV_BUFSIZE);
 #endif
 
@@ -935,7 +957,7 @@ static int inet_set_socketlevel_option(FAR struct socket *psock, int option,
             }
           else
 #endif
-#ifdef NET_UDP_HAVE_STACK
+#if defined(NET_UDP_HAVE_STACK) && CONFIG_NET_RECV_BUFSIZE > 0
           if (psock->s_type == SOCK_DGRAM)
             {
               FAR struct udp_conn_s *udp = psock->s_conn;
@@ -956,7 +978,7 @@ static int inet_set_socketlevel_option(FAR struct socket *psock, int option,
         break;
 #endif
 
-#if CONFIG_NET_SEND_BUFSIZE > 0
+#ifdef INET_HAVE_SNDBUF
       case SO_SNDBUF:     /* Sets send buffer size */
         {
           int buffersize;
@@ -979,13 +1001,13 @@ static int inet_set_socketlevel_option(FAR struct socket *psock, int option,
               return -EINVAL;
             }
 
-#if CONFIG_NET_MAX_SEND_BUFSIZE > 0
+#if defined(CONFIG_NET_MAX_SEND_BUFSIZE) && CONFIG_NET_MAX_SEND_BUFSIZE > 0
           buffersize = MIN(buffersize, CONFIG_NET_MAX_SEND_BUFSIZE);
 #endif
 
           conn_lock(psock->s_conn);
 
-#ifdef NET_TCP_HAVE_STACK
+#if defined(NET_TCP_HAVE_STACK) && defined(CONFIG_NET_TCP_WRITE_BUFFERS)
           if (psock->s_type == SOCK_STREAM)
             {
               FAR struct tcp_conn_s *tcp = psock->s_conn;
@@ -996,7 +1018,7 @@ static int inet_set_socketlevel_option(FAR struct socket *psock, int option,
             }
           else
 #endif
-#ifdef NET_UDP_HAVE_STACK
+#if defined(NET_UDP_HAVE_STACK) && CONFIG_NET_SEND_BUFSIZE > 0
           if (psock->s_type == SOCK_DGRAM)
             {
               FAR struct udp_conn_s *udp = psock->s_conn;
@@ -1268,7 +1290,6 @@ static int inet_connect(FAR struct socket *psock,
         break;
 
       default:
-        DEBUGPANIC();
         return -EAFNOSUPPORT;
     }
 
@@ -1281,11 +1302,19 @@ static int inet_connect(FAR struct socket *psock,
         {
           FAR struct tcp_conn_s *conn = psock->s_conn;
 
-          /* Verify that the socket is not already connected */
+          /* Verify that the socket is not already connected and does not
+           * listen.  A handshake that is still in progress gives EALREADY.
+           */
 
-          if (_SS_ISCONNECTED(conn->sconn.s_flags))
+          if (_SS_ISCONNECTED(conn->sconn.s_flags) ||
+              _SS_ISLISTENING(conn->sconn.s_flags))
             {
               return -EISCONN;
+            }
+
+          if ((conn->tcpstateflags & TCP_STATE_MASK) == TCP_SYN_SENT)
+            {
+              return -EALREADY;
             }
 
 #if defined(CONFIG_NET_IPv4) && defined(CONFIG_NET_IPv6)
@@ -1478,12 +1507,33 @@ static int inet_accept(FAR struct socket *psock, FAR struct sockaddr *addr,
       return ret;
     }
 
+  /* No connection event changes the flags of the new socket before its
+   * monitor starts.
+   */
+
+  if ((flags & SOCK_NONBLOCK) != 0)
+    {
+      FAR struct tcp_conn_s *newconn = newsock->s_conn;
+
+      newconn->sconn.s_flags |= _SF_NONBLOCK;
+    }
+
   /* Begin monitoring for TCP connection events on the newly connected
-   * socket
+   * socket.  This also marks the socket connected.
    */
 
   ret = tcp_start_monitor(newsock);
-  if (ret < 0)
+  if (ret == -ECONNRESET)
+    {
+      /* The peer reset the connection before accept() returned.  As for a
+       * reset after accept(), the new socket gives the data that came
+       * before the RST, then ECONNRESET once (a receive, a send or
+       * SO_ERROR), then end-of-file.
+       */
+
+      ret = OK;
+    }
+  else if (ret < 0)
     {
       /* tcp_start_monitor() can only fail on certain race conditions where
        * the connection was lost just before this function was called.  Undo

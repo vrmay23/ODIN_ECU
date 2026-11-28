@@ -30,12 +30,17 @@
 #include <assert.h>
 #include <nuttx/debug.h>
 #include <errno.h>
+#include <inttypes.h>
+#include <stdbool.h>
 #include <stdio.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/fs/fs.h>
 #include <nuttx/kmalloc.h>
-#include <nuttx/pci/pci.h>
+
+#ifdef CONFIG_PCI
+#  include <nuttx/pci/pci.h>
+#endif
 
 #ifdef CONFIG_CAN_CTUCANFD_CHARDEV
 #  include <nuttx/can.h>
@@ -77,14 +82,6 @@
 
 /* SocketCAN specific */
 
-#ifdef CONFIG_CAN_CTUCANFD_SOCKET
-#  define CTUCANFD_TX_QUOTA   1
-#  define CTUCANFD_RX_QUOTA   1
-#  if CONFIG_IOB_NBUFFERS < (CTUCANFD_RX_QUOTA + CTUCANFD_TX_QUOTA)
-#    error CONFIG_IOB_NBUFFERS must be > (CTUCANFD_RX_QUOTA + CTUCANFD_TX_QUOTA)
-#  endif
-#endif /* CONFIG_CAN_CTUCANFD_SOCKET */
-
 #ifndef CONFIG_NET_CAN_ERRORS
 #  define CTUCANFD_SOCK_RXINT (CTUCANFD_INT_RBNEI)
 #else
@@ -109,9 +106,17 @@ struct ctucanfd_can_s
   struct netdev_lowerhalf_s dev;
 #endif
 
+#ifdef CONFIG_PCI
   FAR struct pci_device_s *pcidev;
+#endif
   uint64_t                 base;
   uint8_t                  txbufcnt;
+
+#ifdef CONFIG_CAN_CTUCANFD_SOCKET
+  /* Packet of each TXT buffer, freed when the buffer is done */
+
+  FAR netpkt_t            *txpkt[CTUCANFD_TXBUF_CNT];
+#endif
 };
 
 /* CTUCANFD private data */
@@ -125,7 +130,9 @@ struct ctucanfd_driver_s
 
   /* PCI data */
 
+#ifdef CONFIG_PCI
   FAR struct pci_device_s   *pcidev;
+#endif
   int                        irq;
   uintptr_t                  base;
 };
@@ -179,6 +186,7 @@ static int  ctucanfd_sock_ifdown(FAR struct netdev_lowerhalf_s *dev);
 static int  ctucanfd_sock_transmit(FAR struct netdev_lowerhalf_s *dev,
                                    FAR netpkt_t *pkt);
 static FAR netpkt_t *ctucanfd_sock_recv(FAR struct netdev_lowerhalf_s *dev);
+static void ctucanfd_sock_reclaim(FAR struct netdev_lowerhalf_s *dev);
 
 #  ifdef CONFIG_NETDEV_IOCTL
 static int  ctucanfd_sock_ioctl(FAR struct netdev_lowerhalf_s *dev, int cmd,
@@ -198,9 +206,11 @@ static int ctucanfd_interrupt(int irq, FAR void *context, FAR void *arg);
 
 /* PCI */
 
+#ifdef CONFIG_PCI
 static void ctucanfd_init(FAR struct ctucanfd_driver_s *priv);
 static uint8_t ctucanfd_ctucanfd_probe(FAR struct ctucanfd_driver_s *priv);
 static int ctucanfd_probe(FAR struct pci_device_s *dev);
+#endif
 
 /*****************************************************************************
  * Private Data
@@ -235,6 +245,7 @@ static const struct netdev_ops_s g_ctucanfd_net_ops =
 };
 #endif
 
+#ifdef CONFIG_PCI
 static const struct pci_device_id_s g_ctucanfd_id_table[] =
 {
   {
@@ -249,8 +260,9 @@ static struct pci_driver_s g_ctucanfd_drv =
   .id_table = g_ctucanfd_id_table,
   .probe    = ctucanfd_probe,
 };
+#endif
 
-#ifdef CONFIG_CAN_CTUCANFD_CHARDEV
+#if defined(CONFIG_PCI) && defined(CONFIG_CAN_CTUCANFD_CHARDEV)
 static uint8_t g_ctucanfd_count = 0;
 #endif
 
@@ -1063,6 +1075,8 @@ static int ctucanfd_sock_ifup(FAR struct netdev_lowerhalf_s *dev)
 static int ctucanfd_sock_ifdown(FAR struct netdev_lowerhalf_s *dev)
 {
   FAR struct ctucanfd_can_s *priv = (FAR struct ctucanfd_can_s *)dev;
+  uint32_t                   regval;
+  int                        i;
 
   ctucanfd_txint(priv, false);
   ctucanfd_rxint(priv, false);
@@ -1070,6 +1084,27 @@ static int ctucanfd_sock_ifdown(FAR struct netdev_lowerhalf_s *dev)
   /* Shutdown */
 
   ctucanfd_shutdown(priv);
+
+  /* Abort the frames not sent yet, mark the TXT buffers as empty and free
+   * their packets.
+   */
+
+  for (i = 0; i < priv->txbufcnt; i++)
+    {
+      if (priv->txpkt[i] != NULL)
+        {
+          regval = CTUCANFD_TXCMD_TXCA +
+                   (1 << (CTUCANFD_TXCMD_TXB_SHIFT + i));
+          ctucanfd_putreg(priv, CTUCANFD_TXINFOCMD, regval);
+
+          regval = CTUCANFD_TXCMD_TXCE +
+                   (1 << (CTUCANFD_TXCMD_TXB_SHIFT + i));
+          ctucanfd_putreg(priv, CTUCANFD_TXINFOCMD, regval);
+
+          netpkt_free(dev, priv->txpkt[i], NETPKT_TX);
+          priv->txpkt[i] = NULL;
+        }
+    }
 
   netdev_lower_carrier_off(dev);
 
@@ -1120,6 +1155,13 @@ static int ctucanfd_sock_transmit(FAR struct netdev_lowerhalf_s *dev,
 #ifdef CONFIG_NET_CAN_CANFD
   int                         wirelen;
 #endif
+
+  /* Release the TXT buffers the hardware has finished with, so that a
+   * buffer freed since the last TX-done interrupt can be used right away
+   * instead of making the upper half wait for the next one.
+   */
+
+  ctucanfd_sock_reclaim(dev);
 
   /* Get TX empty buffer */
 
@@ -1258,16 +1300,56 @@ static int ctucanfd_sock_transmit(FAR struct netdev_lowerhalf_s *dev,
     }
 #endif
 
-  /* Set TX ready */
+  /* Keep the packet until the TXT buffer is done and set TX ready */
+
+  priv->txpkt[txidx] = pkt;
 
   regval = CTUCANFD_TXCMD_TXCR + (1 << (CTUCANFD_TXCMD_TXB_SHIFT + txidx));
   ctucanfd_putreg(priv, CTUCANFD_TXINFOCMD, regval);
 
-  /* All is done - free packet */
-
-  netpkt_free(dev, pkt, NETPKT_TX);
-
   return OK;
+}
+
+/*****************************************************************************
+ * Name: ctucanfd_sock_reclaim
+ *
+ * Description:
+ *   Mark the TXT buffers that are done as empty and free their packets.
+ *
+ *****************************************************************************/
+
+static void ctucanfd_sock_reclaim(FAR struct netdev_lowerhalf_s *dev)
+{
+  FAR struct ctucanfd_can_s *priv = (FAR struct ctucanfd_can_s *)dev;
+  uint32_t                   txstat;
+  uint32_t                   regval;
+  uint8_t                    state;
+  int                        i;
+
+  txstat = ctucanfd_getreg(priv, CTUCANFD_TXSTAT);
+
+  for (i = 0; i < priv->txbufcnt; i++)
+    {
+      state = CTUCANFD_TXSTAT_GET(txstat, i);
+
+      if (priv->txpkt[i] == NULL ||
+          (state != CTUCANFD_TXSTAT_TOK && state != CTUCANFD_TXSTAT_ERR &&
+           state != CTUCANFD_TXSTAT_ABT))
+        {
+          continue;
+        }
+
+      if (state != CTUCANFD_TXSTAT_TOK)
+        {
+          NETDEV_TXERRORS(&dev->netdev);
+        }
+
+      regval = CTUCANFD_TXCMD_TXCE + (1 << (CTUCANFD_TXCMD_TXB_SHIFT + i));
+      ctucanfd_putreg(priv, CTUCANFD_TXINFOCMD, regval);
+
+      netpkt_free(dev, priv->txpkt[i], NETPKT_TX);
+      priv->txpkt[i] = NULL;
+    }
 }
 
 /*****************************************************************************
@@ -1545,11 +1627,8 @@ static FAR netpkt_t *ctucanfd_sock_error(FAR struct netdev_lowerhalf_s *dev)
 
 static void ctucanfd_sock_interrupt(FAR struct ctucanfd_driver_s *priv)
 {
-  uint32_t stat   = 0;
-  uint32_t regval = 0;
-  uint32_t setval = 0;
-  int      i      = 0;
-  int      txidx  = 0;
+  uint32_t stat = 0;
+  int      i    = 0;
 
   for (i = 0; i < priv->count; i++)
     {
@@ -1570,38 +1649,31 @@ static void ctucanfd_sock_interrupt(FAR struct ctucanfd_driver_s *priv)
           netdev_lower_rxready(&priv->devs[i].dev);
         }
 
-      /* Transmit interrupt */
+      /* Frame transmitted: release the TXT buffers the hardware is done
+       * with, then let the upper half offer the next packet.
+       */
 
       if (stat & CTUCANFD_INT_TXI)
         {
-          regval = ctucanfd_getreg(&priv->devs[i], CTUCANFD_TXSTAT);
-
-          for (txidx = 0; txidx < priv->devs[i].txbufcnt; txidx++)
-            {
-              if (CTUCANFD_TXSTAT_GET(regval, txidx) ==
-                  CTUCANFD_TXSTAT_TOK)
-                {
-                  netdev_lower_txdone(&priv->devs[i].dev);
-
-                  /* Mark buffer as empty */
-
-                  setval = (CTUCANFD_TXCMD_TXCE +
-                            (1 << (CTUCANFD_TXCMD_TXB_SHIFT + txidx)));
-                  ctucanfd_putreg(&priv->devs[i],
-                                  CTUCANFD_TXINFOCMD, setval);
-                }
-            }
+          ctucanfd_sock_reclaim(&priv->devs[i].dev);
+          netdev_lower_txdone(&priv->devs[i].dev);
         }
 
       /* Clear interrupts */
 
       ctucanfd_putreg(&priv->devs[i], CTUCANFD_INTSTAT, stat);
 
-      /* Re-enable TX interrupts.
-       * NOTE: RX interrupts are re-enabled in ctucanfd_sock_recv.
+      /* Re-enable TX interrupts.  Re-enable RX interrupts too unless
+       * RBNEI is pending; then ctucanfd_sock_recv() re-enables them once
+       * the RX buffer is drained.
        */
 
       ctucanfd_txint(&priv->devs[i], true);
+
+      if ((stat & CTUCANFD_INT_RBNEI) == 0)
+        {
+          ctucanfd_rxint(&priv->devs[i], true);
+        }
     }
 }
 #endif    /* CONFIG_CAN_CTUCANFD_SOCKET */
@@ -1664,6 +1736,7 @@ static int ctucanfd_interrupt(int irq, FAR void *context, FAR void *arg)
   return OK;
 }
 
+#ifdef CONFIG_PCI
 /*****************************************************************************
  * Name: ctucanfd_init
  *
@@ -1674,10 +1747,16 @@ static int ctucanfd_interrupt(int irq, FAR void *context, FAR void *arg)
 
 static void ctucanfd_init(FAR struct ctucanfd_driver_s *priv)
 {
+  cpu_set_t cpuset;
+
   /* REVISIT: Only legacy IRQ supported in QEMU driver */
 
   priv->irq = pci_get_irq(priv->pcidev);
   irq_attach(priv->irq, ctucanfd_interrupt, priv);
+
+  CPU_ZERO(&cpuset);
+  CPU_SET(up_cpu_index(), &cpuset);
+  up_affinity_irq(priv->irq, cpuset);
 
   /* REVISIT: Enable card interrupts (not implemented in QEMU) */
 
@@ -1836,8 +1915,6 @@ static int ctucanfd_probe(FAR struct pci_device_s *dev)
 
       /* Register the network device */
 
-      netdev->quota[NETPKT_TX] = CTUCANFD_TX_QUOTA;
-      netdev->quota[NETPKT_RX] = CTUCANFD_RX_QUOTA;
       netdev->ops = &g_ctucanfd_net_ops;
 
       /* Register the network interface. */
@@ -1880,6 +1957,7 @@ errout:
 
   return ret;
 }
+#endif /* CONFIG_PCI */
 
 /*****************************************************************************
  * Public Functions
@@ -1893,7 +1971,112 @@ errout:
  *
  *****************************************************************************/
 
+#ifdef CONFIG_PCI
 int pci_ctucanfd_init(void)
 {
   return pci_register_driver(&g_ctucanfd_drv);
+}
+#endif
+
+/*****************************************************************************
+ * Name: ctucanfd_register
+ *
+ * Description:
+ *   Register a CTU CAN FD device via SysBus MMIO (without PCI).
+ *   Used on platforms where the CAN controller is memory-mapped directly,
+ *   such as the QEMU ARM virt platform with ctucan-sysbus.
+ *
+ * Input Parameters:
+ *   base - MMIO base address of the CTU CAN FD controller
+ *   irq  - IRQ number
+ *   id   - CAN channel number assigned by the caller
+ *
+ * Returned Value:
+ *   Zero on success; a negated errno on failure
+ *
+ *****************************************************************************/
+
+int ctucanfd_register(uintptr_t base, int irq, uint32_t id)
+{
+  FAR struct ctucanfd_driver_s *priv;
+  FAR struct ctucanfd_can_s    *dev;
+#ifdef CONFIG_CAN_CTUCANFD_CHARDEV
+  char                          devpath[16];
+#endif
+  int                           ret;
+
+  priv = kmm_zalloc(sizeof(struct ctucanfd_driver_s));
+  if (!priv)
+    {
+      return -ENOMEM;
+    }
+
+  dev = kmm_zalloc(sizeof(struct ctucanfd_can_s));
+  if (!dev)
+    {
+      ret = -ENOMEM;
+      goto err_free_priv;
+    }
+
+  /* Set up single channel */
+
+  priv->devs       = dev;
+  priv->count      = 1;
+  priv->canfd_base = base;
+  priv->irq        = irq;
+
+  dev->base        = base;
+  dev->txbufcnt    = CTUCANFD_TXBUF_CNT;
+
+  /* Attach interrupt handler.  The GIC line is left masked here; we only
+   * call up_enable_irq() after every registration step succeeds.  This
+   * keeps the error path race-free: a stray pending IRQ (warm reset, etc.)
+   * cannot dispatch into ctucanfd_interrupt() while we are tearing down
+   * priv/dev on failure, and on SMP no in-flight handler can run on a
+   * peer core against memory we are about to free.
+   */
+
+  irq_attach(irq, ctucanfd_interrupt, priv);
+
+  /* Register the CAN interface */
+
+#ifdef CONFIG_CAN_CTUCANFD_CHARDEV
+  snprintf(devpath, sizeof(devpath), "/dev/can%" PRIu32, id);
+
+  dev->dev.cd_ops  = &g_ctucanfd_can_ops;
+  dev->dev.cd_priv = dev;
+
+  ret = can_register(devpath, &dev->dev);
+  if (ret < 0)
+    {
+      canerr("ERROR: can_register(%s) failed: %d\n", devpath, ret);
+      goto err_detach_irq;
+    }
+#endif
+
+#ifdef CONFIG_CAN_CTUCANFD_SOCKET
+  dev->dev.ops = &g_ctucanfd_net_ops;
+
+  snprintf(dev->dev.netdev.d_ifname, IFNAMSIZ, "can%" PRIu32, id);
+
+  ret = netdev_lower_register(&dev->dev, NET_LL_CAN);
+  if (ret < 0)
+    {
+      canerr("ERROR: netdev_lower_register failed: %d\n", ret);
+      goto err_detach_irq;
+    }
+#endif
+
+  /* All registrations succeeded; enable the GIC line. */
+
+  up_enable_irq(irq);
+
+  return OK;
+
+err_detach_irq:
+  irq_detach(irq);
+  kmm_free(dev);
+err_free_priv:
+  kmm_free(priv);
+  return ret;
 }

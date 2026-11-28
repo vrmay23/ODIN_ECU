@@ -1,6 +1,8 @@
 # ##############################################################################
 # arch/arm/src/arm_a_r/CMakeLists.txt
 #
+# SPDX-License-Identifier: Apache-2.0
+#
 # Licensed to the Apache Software Foundation (ASF) under one or more contributor
 # license agreements.  See the NOTICE file distributed with this work for
 # additional information regarding copyright ownership.  The ASF licenses this
@@ -21,5 +23,31 @@
 if(CONFIG_ENABLE_ALL_SIGNALS)
   set(CSRCS arm_schedulesigaction.c arm_sigdeliver.c)
 endif()
+
+if(CONFIG_ARCH_HAVE_DEBUG)
+  list(APPEND CSRCS arm_hwdebug.c)
+endif()
+
+if(CONFIG_LIB_SYSCALL)
+  list(APPEND CSRCS arm_dispatch_syscall.S)
+endif()
+
+if(CONFIG_PAGING)
+  list(APPEND CSRCS arm_checkmapping.c)
+endif()
+
+list(
+  APPEND
+  CSRCS
+  arm_userfault.c
+  arm_tcbinfo.c
+  arm_doirq.c
+  arm_dataabort.c
+  arm_syscall.c
+  arm_cpuidlestack.c
+  arm_initialstate.c
+  arm_undefinedinsn.c
+  arm_allocpage.c
+  arm_prefetchabort.c)
 
 target_sources(arch PRIVATE ${CSRCS})

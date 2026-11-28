@@ -788,6 +788,9 @@ static ssize_t net_ioctl_ifreq_arglen(uint8_t domain, int cmd)
       case SIOCGCANSTATE:
       case SIOCSCANSTATE:
       case SIOCGCANERRORS:
+      case SIOCGCANTRSVSTATE:
+      case SIOCSCANTRSVSTATE:
+      case SIOCCANOFLUSH:
       case SIOCSIFNAME:
       case SIOCGIFNAME:
       case SIOCGIFINDEX:
@@ -1374,6 +1377,9 @@ static int netdev_ifr_ioctl(FAR struct socket *psock, int cmd,
       case SIOCGCANSTATE:      /* Get state from a CAN/LIN controller */
       case SIOCSCANSTATE:      /* Set the LIN/CAN controller state */
       case SIOCGCANERRORS:     /* Get CAN error counters and state */
+      case SIOCGCANTRSVSTATE:  /* Get state from CAN transceiver */
+      case SIOCSCANTRSVSTATE:  /* Set the CAN transceiver state */
+      case SIOCCANOFLUSH:      /* Flush data written but not transmitted */
         if (dev->d_ioctl)
           {
             /* Every CAN ioctl argument struct is a member of the
@@ -2184,6 +2190,14 @@ int netdev_ifdown(FAR struct net_driver_s *dev)
               /* Notify clients that the network has been taken down */
 
               devif_dev_event(dev, NETDEV_DOWN);
+
+              /* Administrative down: flush the entire ARP table for this
+               * device, including permanent (static) entries.  This differs
+               * from the carrier-loss path (netdev_carrier_off), which keeps
+               * static entries.
+               */
+
+              arp_cleanup(dev, false);
 
 #ifdef CONFIG_NETDOWN_NOTIFIER
               /* Provide signal notifications to threads that want to be

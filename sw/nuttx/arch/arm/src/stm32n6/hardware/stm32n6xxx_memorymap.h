@@ -42,6 +42,13 @@
 #define STM32_SRAM1_BASE      0x34000000    /* SRAM1 base */
 #define STM32_SRAM2_BASE      0x34100000    /* SRAM2 base */
 
+/* AXISRAM1-6 and the CACHEAXI RAM (Secure aliases), reachable by bus
+ * masters such as the SDMMC IDMA
+ */
+
+#define STM32_AXISRAM_BASE    STM32_SRAM1_BASE
+#define STM32_AXISRAM_SIZE    0x00400000
+
 /* External Memory **********************************************************/
 
 #define STM32_XSPI1_BANK      0x90000000    /* XSPI1 memory-mapped region */
@@ -115,6 +122,12 @@
 #define STM32_TIM9_BASE       0x52004c00
 #define STM32_SPI5_BASE       0x52005000
 
+/* APB5 peripherals *********************************************************/
+
+#define STM32_LTDC_BASE       0x58001000
+#define STM32_DCMIPP_BASE     0x58002000    /* DCMIPP pixel pipelines */
+#define STM32_CSI_BASE        0x58006000    /* CSI-2 host and D-PHY */
+
 /* Debug ********************************************************************/
 
 #define STM32_DBGMCU_BASE     0x54001000
@@ -135,6 +148,7 @@
 #define STM32_TAMP_BASE       0x56004400
 #define STM32_IWDG_BASE       0x56004800
 #define STM32_BSEC_BASE       0x56009000
+#define STM32_SYSMEM_UID      0x56009014    /* 96-bit unique ID (BSEC OTP 5-7) */
 #define STM32_DTS_BASE        0x5600a000
 
 /* AHB4 peripherals *********************************************************/
@@ -182,8 +196,12 @@
 
 #define STM32_DMA1_BASE       STM32_GPDMA1_BASE
 #define STM32_DMA2_BASE       STM32_HPDMA1_BASE
+#define STM32_DMA2D_BASE      0x58021000    /* DMA2D (AHB5, Secure) */
+#define STM32_SDMMC2_BASE     0x58026800    /* SDMMC2 (AHB5, Secure) */
+#define STM32_SDMMC1_BASE     0x58027000    /* SDMMC1 (AHB5, Secure) */
 #define STM32_XSPI2_BASE      0x5802A000    /* XSPI2 controller (AHB5, Secure) */
 #define STM32_XSPIM_BASE      0x5802B400    /* XSPIM IO Manager (AHB5, Secure) */
+#define STM32_EMAC_BASE       0x58036000    /* ETH1 MAC (AHB5, Secure) */
 #define STM32_USB1_HS_PHYC_BASE 0x5803FC00  /* USB1 HS PHY controller (Secure) */
 #define STM32_USB1_OTG_HS_BASE  0x58040000  /* USB1 OTG HS (Secure) */
 #define STM32_USB2_OTG_HS_BASE  0x58080000  /* USB2 OTG HS (Secure) */

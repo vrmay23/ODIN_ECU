@@ -1,3 +1,24 @@
+############################################################################
+# drivers/pci/Kconfig
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.  The
+# ASF licenses this file to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance with the
+# License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+############################################################################
 #
 # For a description of the syntax of this configuration file,
 # see the file kconfig-language.txt in the NuttX tools repository.
@@ -49,29 +70,9 @@ config PCI_QEMU_EDU
 config PCI_IVSHMEM
 	bool "PCI ivshmem driver"
 	default n
+	select IVSHMEM
 	---help---
 		Enable Inter-VM share memory device driver.
-
-config PCI_UIO_IVSHMEM
-	bool "Enable uio ivshmem driver support"
-	default n
-	depends on PCI_IVSHMEM
-	---help---
-		When this option is enabled, char ivshmem driver will register
-		char device with name: "/dev/uioX" to the VFS, then
-		application can open this device and use `mmap()` to get the
-		share memory provided by ivshmem device.
-
-config PCI_UIO_IVSHMEM_IDTABLE
-	string "The id table of uio ivshmem device"
-	depends on PCI_UIO_IVSHMEM
-	---help---
-		"id0;id1;id2", e.g.: "0;1;2"
-
-config PCI_UIO_IVSHMEM_NPOLLWAITERS
-	int "PCI uio ivshmem poll waiter number"
-	default 2
-	depends on PCI_UIO_IVSHMEM
 
 config PCI_EP_TEST
 	bool "PCI endpoint test"

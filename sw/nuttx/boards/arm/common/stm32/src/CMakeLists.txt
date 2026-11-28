@@ -30,8 +30,16 @@ if(CONFIG_SENSORS_BMP280)
   list(APPEND SRCS stm32_bmp280.c)
 endif()
 
+if(CONFIG_BOARD_STM32_IKS01A2)
+  list(APPEND SRCS stm32_iks01a2.c)
+endif()
+
 if(CONFIG_LEDS_APA102)
   list(APPEND SRCS stm32_apa102.c)
+endif()
+
+if(CONFIG_LEDS_LED1642GW AND CONFIG_RGBLED)
+  list(APPEND SRCS stm32_led1642gw.c)
 endif()
 
 if(CONFIG_WS2812)
@@ -68,6 +76,10 @@ endif()
 
 if(CONFIG_SENSORS_LM75)
   list(APPEND SRCS stm32_lm75.c)
+endif()
+
+if(CONFIG_INPUT_GT9XX)
+  list(APPEND SRCS stm32_gt9xx.c)
 endif()
 
 if(CONFIG_WL_NRF24L01)
@@ -196,7 +208,7 @@ if(CONFIG_AUDIO_CS4344)
   list(APPEND SRCS stm32_cs4344.c)
 endif()
 
-if(NOT CONFIG_STM32_HAVE_FDCAN_H7)
+if(NOT CONFIG_STM32_HAVE_IP_FDCAN_MCAN_V2)
   if(CONFIG_STM32_CAN_CHARDRIVER OR CONFIG_STM32_FDCAN_CHARDRIVER)
     list(APPEND SRCS stm32_can_setup.c)
   endif()

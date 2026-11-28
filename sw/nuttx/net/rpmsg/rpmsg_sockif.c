@@ -35,20 +35,25 @@
 #include <sys/param.h>
 #include <sys/socket.h>
 
+#include <nuttx/atomic.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/circbuf.h>
 #include <nuttx/crc32.h>
 #include <nuttx/rpmsg/rpmsg.h>
 #include <nuttx/mutex.h>
+#include <nuttx/percpu.h>
 #include <nuttx/poll.h>
+#include <nuttx/queue.h>
 #include <nuttx/sched.h>
 #include <nuttx/semaphore.h>
+#include <nuttx/spinlock.h>
 #include <nuttx/fs/ioctl.h>
 
 #include <netinet/in.h>
 #include <netpacket/rpmsg.h>
 
 #include "socket/socket.h"
+#include "utils/utils.h"
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -97,7 +102,7 @@ struct rpmsg_socket_conn_s
 
   struct socket_conn_s           sconn;
 
-  bool                           unbind;
+  atomic_t                       unbind;
   struct rpmsg_endpoint          ept;
 
   struct sockaddr_rpmsg          rpaddr;
@@ -106,13 +111,13 @@ struct rpmsg_socket_conn_s
   uint32_t                       how;
 
   FAR struct pollfd_s            *fds[CONFIG_NET_RPMSG_NPOLLWAITERS];
-  mutex_t                        polllock;
+  spinlock_t                     polllock;
 
   sem_t                          sendsem;
-  mutex_t                        sendlock;
+  spinlock_t                     sendlock;
 
   sem_t                          recvsem;
-  mutex_t                        recvlock;
+  spinlock_t                     recvlock;
 
   FAR void                       *recvdata;
   uint32_t                       recvlen;
@@ -129,6 +134,10 @@ struct rpmsg_socket_conn_s
 
   FAR struct rpmsg_socket_conn_s *pendlist;
   FAR struct rpmsg_socket_conn_s *pendnext;
+
+  /* Entry in g_rpmsg_socket_server while the socket is listening */
+
+  struct dq_entry_s              snode;
 
   /* server listen-scoket listening: backlog > 0;
    * others: backlog = 0;
@@ -201,6 +210,8 @@ static int        rpmsg_socket_close(FAR struct socket *psock);
 static int        rpmsg_socket_ioctl(FAR struct socket *psock,
                                      int cmd, unsigned long arg);
 static int        rpmsg_socket_shutdown(FAR struct socket *psock, int how);
+static int        rpmsg_socket_mmap(FAR struct socket *psock,
+                                    FAR struct mm_map_entry_s *mmap);
 #ifdef CONFIG_NET_SOCKOPTS
 static int        rpmsg_socket_getsockopt(FAR struct socket *psock,
                                           int level, int option,
@@ -238,13 +249,29 @@ const struct sock_intf_s g_rpmsg_sockif =
   , rpmsg_socket_getsockopt /* si_getsockopt */
   , rpmsg_socket_setsockopt /* si_setsockopt */
 #endif
+#ifdef CONFIG_NET_SENDFILE
+  , NULL                    /* si_sendfile */
+#endif
+  , rpmsg_socket_mmap       /* si_mmap */
 };
 
 /****************************************************************************
  * Private Data
  ****************************************************************************/
 
-static uint32_t g_rpmsg_id;
+static DEFINE_PER_CPU_BSS_BMP(atomic_t, g_rpmsg_id);
+#define g_rpmsg_id this_cpu_var_bmp(g_rpmsg_id)
+
+/* Listening sockets.  rpmsg_socket_ns_bind() holds the lock while it uses
+ * the server it found, so that close() cannot free that server meanwhile.
+ */
+
+static DEFINE_PER_CPU_BMP(mutex_t, g_rpmsg_socket_lock) =
+  NXMUTEX_INITIALIZER;
+#define g_rpmsg_socket_lock this_cpu_var_bmp(g_rpmsg_socket_lock)
+
+static DEFINE_PER_CPU_BSS_BMP(dq_queue_t, g_rpmsg_socket_server);
+#define g_rpmsg_socket_server this_cpu_var_bmp(g_rpmsg_socket_server)
 
 /****************************************************************************
  * Private Functions
@@ -265,9 +292,11 @@ static inline void
 rpmsg_socket_poll_notify(FAR struct rpmsg_socket_conn_s *conn,
                          pollevent_t eventset)
 {
-  nxmutex_lock(&conn->polllock);
+  irqstate_t flags;
+
+  flags = spin_lock_irqsave_nopreempt(&conn->polllock);
   poll_notify(conn->fds, CONFIG_NET_RPMSG_NPOLLWAITERS, eventset);
-  nxmutex_unlock(&conn->polllock);
+  spin_unlock_irqrestore_nopreempt(&conn->polllock, flags);
 }
 
 static FAR struct rpmsg_socket_conn_s *rpmsg_socket_alloc(void)
@@ -288,15 +317,16 @@ static FAR struct rpmsg_socket_conn_s *rpmsg_socket_alloc(void)
       return NULL;
     }
 
-  nxmutex_init(&conn->polllock);
-  nxmutex_init(&conn->sendlock);
-  nxmutex_init(&conn->recvlock);
+  conn_init(&conn->sconn);
+  spin_lock_init(&conn->polllock);
+  spin_lock_init(&conn->sendlock);
+  spin_lock_init(&conn->recvlock);
   nxsem_init(&conn->sendsem, 0, 0);
   nxsem_init(&conn->recvsem, 0, 0);
 
   conn->recvsize = CONFIG_NET_RPMSG_RXBUF_SIZE;
   conn->crefs = 1;
-  conn->priority = RPMSG_PRIO_DEFAULT;
+  conn->priority = CONFIG_NET_RPMSG_EPT_PRIORITY;
   return conn;
 }
 
@@ -304,40 +334,71 @@ static void rpmsg_socket_free(FAR struct rpmsg_socket_conn_s *conn)
 {
   circbuf_uninit(&conn->recvbuf);
 
-  nxmutex_destroy(&conn->polllock);
-  nxmutex_destroy(&conn->recvlock);
-  nxmutex_destroy(&conn->sendlock);
   nxsem_destroy(&conn->sendsem);
   nxsem_destroy(&conn->recvsem);
+  conn_uninit(&conn->sconn);
 
   kmm_free(conn);
 }
 
 static int rpmsg_socket_wakeup(FAR struct rpmsg_socket_conn_s *conn)
 {
-  struct rpmsg_socket_data_s msg;
+  FAR struct rpmsg_socket_data_s *msg;
+  uint32_t len = sizeof(*msg);
+  irqstate_t flags;
   uint32_t space;
-  int ret = 0;
+  int ret;
 
-  if (!conn->ept.rdev || conn->unbind)
+  if (!conn->ept.rdev || atomic_read(&conn->unbind))
     {
-      return ret;
+      return 0;
     }
 
-  nxmutex_lock(&conn->recvlock);
+  flags = spin_lock_irqsave(&conn->recvlock);
   space = conn->recvpos - conn->lastpos;
+  spin_unlock_irqrestore(&conn->recvlock, flags);
 
-  if (space > circbuf_size(&conn->recvbuf) / 2)
+  if (space <= circbuf_size(&conn->recvbuf) / 2)
     {
-      conn->lastpos = conn->recvpos;
-      msg.cmd = RPMSG_SOCKET_CMD_DATA;
-      msg.pos = conn->recvpos;
-      msg.len = 0;
-      ret = 1;
+      return 0;
     }
 
-  nxmutex_unlock(&conn->recvlock);
-  return ret ? rpmsg_send(&conn->ept, &msg, sizeof(msg)) : 0;
+  /* Reserve the tx buffer without holding recvlock, since it may block
+   * waiting for a free vring buffer.
+   */
+
+  msg = rpmsg_get_tx_payload_buffer(&conn->ept, &len, true);
+  if (msg == NULL)
+    {
+      return -ENOMEM;
+    }
+
+  DEBUGASSERT(len >= sizeof(*msg));
+  flags = spin_lock_irqsave(&conn->recvlock);
+
+  /* The peer may have destroyed its endpoint meanwhile.  rpmsg_send()
+   * would then wait the whole RPMSG_TICK_COUNT for dest_addr to become
+   * valid again, so check and send under recvlock, which
+   * rpmsg_socket_ns_unbind() takes too.
+   */
+
+  if (!is_rpmsg_ept_ready(&conn->ept) || atomic_read(&conn->unbind))
+    {
+      spin_unlock_irqrestore(&conn->recvlock, flags);
+      rpmsg_release_tx_buffer(&conn->ept, msg);
+      return -ECONNRESET;
+    }
+
+  conn->lastpos = conn->recvpos;
+  msg->cmd = RPMSG_SOCKET_CMD_DATA;
+  msg->pos = conn->recvpos;
+  msg->len = 0;
+  ret = rpmsg_send_offchannel_nocopy(&conn->ept, conn->ept.addr,
+                                     conn->ept.dest_addr, msg,
+                                     sizeof(*msg));
+
+  spin_unlock_irqrestore(&conn->recvlock, flags);
+  return ret;
 }
 
 static inline uint32_t
@@ -353,21 +414,29 @@ static int rpmsg_socket_ept_cb(FAR struct rpmsg_endpoint *ept,
   FAR struct rpmsg_socket_conn_s *conn = ept->priv;
   FAR struct rpmsg_socket_sync_s *head = data;
   FAR struct rpmsg_socket_conn_s *server;
+  irqstate_t flags;
 
   if (head->cmd == RPMSG_SOCKET_CMD_SYNC)
     {
-      nxmutex_lock(&conn->sendlock);
+      flags = spin_lock_irqsave_nopreempt(&conn->sendlock);
       conn->sendsize = head->size;
       conn->cred.pid = head->pid;
       conn->cred.uid = head->uid;
       conn->cred.gid = head->gid;
 
+      conn->sconn.s_flags &= ~_SF_CONNECTING;
       conn->sconn.s_flags |= _SF_CONNECTED;
       _SO_CONN_SETERRNO(conn, OK);
 
+      /* SYNC means the peer (re)established the connection.  Clear any
+       * stale unbind flag left by a previous NS_DESTROY so that connect()
+       * does not wrongly fail.
+       */
+
+      atomic_set_release(&conn->unbind, 0);
       rpmsg_socket_post(&conn->sendsem);
       rpmsg_socket_poll_notify(conn, POLLOUT);
-      nxmutex_unlock(&conn->sendlock);
+      spin_unlock_irqrestore_nopreempt(&conn->sendlock, flags);
 
       /* Accept new connection and complete the final handshake.
        *
@@ -378,20 +447,20 @@ static int rpmsg_socket_ept_cb(FAR struct rpmsg_endpoint *ept,
        * conn->server is NULL.
        */
 
-      nxmutex_lock(&conn->recvlock);
+      flags = spin_lock_irqsave_nopreempt(&conn->recvlock);
       server = conn->server;
-      nxmutex_unlock(&conn->recvlock);
+      spin_unlock_irqrestore_nopreempt(&conn->recvlock, flags);
 
       if (server != NULL)
         {
           FAR struct rpmsg_socket_conn_s *tmp;
 
-          nxmutex_lock(&server->recvlock);
+          flags = spin_lock_irqsave_nopreempt(&server->recvlock);
           if (!rpmsg_socket_pend_remove(server, conn))
             {
               /* Already detached by the listener. */
 
-              nxmutex_unlock(&server->recvlock);
+              spin_unlock_irqrestore_nopreempt(&server->recvlock, flags);
               return 0;
             }
 
@@ -399,7 +468,7 @@ static int rpmsg_socket_ept_cb(FAR struct rpmsg_endpoint *ept,
           tmp->next = conn;
           rpmsg_socket_post(&server->recvsem);
           rpmsg_socket_poll_notify(server, POLLIN);
-          nxmutex_unlock(&server->recvlock);
+          spin_unlock_irqrestore_nopreempt(&server->recvlock, flags);
 
           /* The listener no longer owns this connection, so drop the back
            * pointer:  the listening socket may be closed and freed at any
@@ -407,9 +476,9 @@ static int rpmsg_socket_ept_cb(FAR struct rpmsg_endpoint *ept,
            * its recvlock afterwards.
            */
 
-          nxmutex_lock(&conn->recvlock);
+          flags = spin_lock_irqsave_nopreempt(&conn->recvlock);
           conn->server = NULL;
-          nxmutex_unlock(&conn->recvlock);
+          spin_unlock_irqrestore_nopreempt(&conn->recvlock, flags);
         }
     }
   else if (head->cmd == RPMSG_SOCKET_CMD_DATA)
@@ -417,7 +486,7 @@ static int rpmsg_socket_ept_cb(FAR struct rpmsg_endpoint *ept,
       FAR struct rpmsg_socket_data_s *msg = data;
       FAR uint8_t *buf = msg->data;
 
-      nxmutex_lock(&conn->sendlock);
+      flags = spin_lock_irqsave_nopreempt(&conn->sendlock);
       conn->ackpos = msg->pos;
       if (rpmsg_socket_get_space(conn) > 0)
         {
@@ -425,13 +494,13 @@ static int rpmsg_socket_ept_cb(FAR struct rpmsg_endpoint *ept,
           rpmsg_socket_poll_notify(conn, POLLOUT);
         }
 
-      nxmutex_unlock(&conn->sendlock);
+      spin_unlock_irqrestore_nopreempt(&conn->sendlock, flags);
       if (len > sizeof(*msg))
         {
           len -= sizeof(*msg);
           DEBUGASSERT(len == msg->len || len == msg->len + sizeof(uint32_t));
 
-          nxmutex_lock(&conn->recvlock);
+          flags = spin_lock_irqsave_nopreempt(&conn->recvlock);
           if (conn->recvdata)
             {
               conn->recvlen = MIN(conn->recvlen, msg->len);
@@ -471,7 +540,7 @@ static int rpmsg_socket_ept_cb(FAR struct rpmsg_endpoint *ept,
               rpmsg_socket_poll_notify(conn, POLLIN);
             }
 
-          nxmutex_unlock(&conn->recvlock);
+          spin_unlock_irqrestore_nopreempt(&conn->recvlock, flags);
         }
     }
   else if (head->cmd == RPMSG_SOCKET_CMD_SHUTDOWN)
@@ -480,20 +549,20 @@ static int rpmsg_socket_ept_cb(FAR struct rpmsg_endpoint *ept,
 
       if (msg->how & SHUT_WR)
         {
-          nxmutex_lock(&conn->recvlock);
+          flags = spin_lock_irqsave_nopreempt(&conn->recvlock);
           conn->how |= SHUT_RD;
           rpmsg_socket_post(&conn->recvsem);
           rpmsg_socket_poll_notify(conn, POLLIN | POLLHUP);
-          nxmutex_unlock(&conn->recvlock);
+          spin_unlock_irqrestore_nopreempt(&conn->recvlock, flags);
         }
 
       if (msg->how & SHUT_RD)
         {
-          nxmutex_lock(&conn->sendlock);
+          flags = spin_lock_irqsave_nopreempt(&conn->sendlock);
           conn->how |= SHUT_WR;
           rpmsg_socket_post(&conn->sendsem);
           rpmsg_socket_poll_notify(conn, POLLOUT | POLLHUP);
-          nxmutex_unlock(&conn->sendlock);
+          spin_unlock_irqrestore_nopreempt(&conn->sendlock, flags);
         }
     }
 
@@ -503,13 +572,15 @@ static int rpmsg_socket_ept_cb(FAR struct rpmsg_endpoint *ept,
 static inline void rpmsg_socket_destroy_ept(
                     FAR struct rpmsg_socket_conn_s *conn)
 {
+  irqstate_t flags;
+
   if (!conn)
     {
       return;
     }
 
-  nxmutex_lock(&conn->recvlock);
-  nxmutex_lock(&conn->sendlock);
+  flags = spin_lock_irqsave_nopreempt(&conn->recvlock);
+  spin_lock(&conn->sendlock);
 
   if (conn->ept.rdev)
     {
@@ -518,8 +589,8 @@ static inline void rpmsg_socket_destroy_ept(
       rpmsg_socket_poll_notify(conn, POLLIN | POLLOUT);
     }
 
-  nxmutex_unlock(&conn->sendlock);
-  nxmutex_unlock(&conn->recvlock);
+  spin_unlock(&conn->sendlock);
+  spin_unlock_irqrestore_nopreempt(&conn->recvlock, flags);
   rpmsg_destroy_ept(&conn->ept);
 }
 
@@ -577,31 +648,72 @@ static bool rpmsg_socket_pend_remove(FAR struct rpmsg_socket_conn_s *server,
 static void rpmsg_socket_ns_bound(struct rpmsg_endpoint *ept)
 {
   FAR struct rpmsg_socket_conn_s *conn = ept->priv;
-  struct rpmsg_socket_sync_s msg;
+  FAR struct rpmsg_socket_sync_s *msg;
+  uint32_t len = sizeof(*msg);
+  irqstate_t flags;
 
-  msg.cmd  = RPMSG_SOCKET_CMD_SYNC;
-  msg.size = circbuf_size(&conn->recvbuf);
-  msg.pid  = nxsched_getpid();
-  msg.uid  = getuid();
-  msg.gid  = getgid();
+  if (!ept->rdev)
+    {
+      return;
+    }
 
-  rpmsg_send(&conn->ept, &msg, sizeof(msg));
+  /* Reserve the tx buffer without holding recvlock, since it may block
+   * waiting for a free vring buffer.
+   */
+
+  msg = rpmsg_get_tx_payload_buffer(ept, &len, true);
+  if (msg == NULL)
+    {
+      return;
+    }
+
+  DEBUGASSERT(len >= sizeof(*msg));
+
+  msg->cmd = RPMSG_SOCKET_CMD_SYNC;
+  msg->pid = nxsched_getpid();
+  msg->uid = getuid();
+  msg->gid = getgid();
+
+  flags = spin_lock_irqsave(&conn->recvlock);
+
+  /* This runs in the rx callback context, where a blocking rpmsg_send()
+   * on an endpoint unregistered meanwhile would wait the whole
+   * RPMSG_TICK_COUNT and stall every inbound message.
+   *
+   * conn->unbind is not checked:  a stale flag left by an earlier
+   * NS_DESTROY is cleared only when a SYNC is received, so bailing out on
+   * it would leave a reconnecting peer without our recvbuf size.
+   */
+
+  if (!is_rpmsg_ept_ready(ept))
+    {
+      spin_unlock_irqrestore(&conn->recvlock, flags);
+      rpmsg_release_tx_buffer(ept, msg);
+      return;
+    }
+
+  msg->size = circbuf_size(&conn->recvbuf);
+  rpmsg_send_offchannel_nocopy(ept, ept->addr, ept->dest_addr,
+                               msg, sizeof(*msg));
+
+  spin_unlock_irqrestore(&conn->recvlock, flags);
 }
 
 static void rpmsg_socket_ns_unbind(FAR struct rpmsg_endpoint *ept)
 {
   FAR struct rpmsg_socket_conn_s *conn = ept->priv;
   FAR struct rpmsg_socket_conn_s *server;
+  irqstate_t flags;
 
-  nxmutex_lock(&conn->recvlock);
+  flags = spin_lock_irqsave_nopreempt(&conn->recvlock);
   server = conn->server;
   conn->server = NULL;
-  conn->unbind = true;
+  atomic_set_release(&conn->unbind, 1);
   rpmsg_socket_post(&conn->sendsem);
   rpmsg_socket_post(&conn->recvsem);
   rpmsg_socket_poll_notify(conn, POLLIN | POLLOUT | POLLHUP | POLLERR);
 
-  nxmutex_unlock(&conn->recvlock);
+  spin_unlock_irqrestore_nopreempt(&conn->recvlock, flags);
 
   /* If the remote unbound before sending its SYNC, this connection is
    * still owned by the listener and will never be accepted.  Release its
@@ -610,11 +722,11 @@ static void rpmsg_socket_ns_unbind(FAR struct rpmsg_endpoint *ept)
 
   if (server != NULL)
     {
-      nxmutex_lock(&server->recvlock);
+      flags = spin_lock_irqsave_nopreempt(&server->recvlock);
       if (rpmsg_socket_pend_remove(server, conn))
         {
           server->pending--;
-          nxmutex_unlock(&server->recvlock);
+          spin_unlock_irqrestore_nopreempt(&server->recvlock, flags);
 
           /* conn->ept is still registered:  openamp drops its reference
            * after this callback returns, and release_cb then frees the
@@ -627,13 +739,20 @@ static void rpmsg_socket_ns_unbind(FAR struct rpmsg_endpoint *ept)
           return;
         }
 
-      nxmutex_unlock(&server->recvlock);
+      spin_unlock_irqrestore_nopreempt(&server->recvlock, flags);
     }
 }
 
 static void rpmsg_socket_ept_release(FAR struct rpmsg_endpoint *ept)
 {
   FAR struct rpmsg_socket_conn_s *conn = ept->priv;
+
+  /* Detach the ept from its rpmsg device: the conn may outlive the device
+   * when a file descriptor is still open, and a stale rdev would keep all
+   * the "if (conn->ept.rdev)" guards passing on freed memory.
+   */
+
+  ept->rdev = NULL;
 
   /* Release conn only when close is called */
 
@@ -692,32 +811,76 @@ static bool rpmsg_socket_ns_match(FAR struct rpmsg_device *rdev,
                                   FAR void *priv, FAR const char *name,
                                   uint32_t dest)
 {
-  FAR struct rpmsg_socket_conn_s *server = priv;
-  char namebuf[RPMSG_NAME_SIZE];
+  /* Only a stream client names its endpoint with a ":<id>" suffix.  The
+   * two ends of a datagram socket use the same name, and the first
+   * announcement has to wait in the rpmsg bind list until the other end
+   * creates its endpoint, so leave those alone.
+   */
 
-  rpmsg_socket_format_name(server, namebuf);
-  if (strncmp(name, namebuf, strlen(namebuf)))
-    {
-      return false;
-    }
-
-  if (server->rpaddr.rp_cpu[0] &&
-      strcmp(server->rpaddr.rp_cpu, rpmsg_get_cpuname(rdev)))
-    {
-      /* Bind specific CPU, then only listen that CPU */
-
-      return false;
-    }
-
-  return true;
+  return strncmp(name, RPMSG_SOCKET_NAME_PREFIX,
+                 RPMSG_SOCKET_NAME_PREFIX_LEN) == 0 &&
+         strchr(name + RPMSG_SOCKET_NAME_PREFIX_LEN, ':') != NULL;
 }
 
-static void rpmsg_socket_ns_bind(FAR struct rpmsg_device *rdev,
-                                 FAR void *priv, FAR const char *name,
-                                 uint32_t dest)
+/****************************************************************************
+ * Name: rpmsg_socket_find_server
+ *
+ * Assumptions:
+ *   g_rpmsg_socket_lock is held by the caller.
+ *
+ ****************************************************************************/
+
+static FAR struct rpmsg_socket_conn_s *
+rpmsg_socket_find_server(FAR struct rpmsg_device *rdev,
+                         FAR const char *name)
 {
-  FAR struct rpmsg_socket_conn_s *server = priv;
+  FAR struct rpmsg_socket_conn_s *server;
+  char namebuf[RPMSG_NAME_SIZE];
+
+  dq_for_every_entry(&g_rpmsg_socket_server, server,
+                     struct rpmsg_socket_conn_s, snode)
+    {
+      rpmsg_socket_format_name(server, namebuf);
+      if (strncmp(name, namebuf, strlen(namebuf)))
+        {
+          continue;
+        }
+
+      if (server->rpaddr.rp_cpu[0] &&
+          strcmp(server->rpaddr.rp_cpu, rpmsg_get_cpuname(rdev)))
+        {
+          /* Bind specific CPU, then only listen that CPU */
+
+          continue;
+        }
+
+      return server;
+    }
+
+  return NULL;
+}
+
+static void rpmsg_socket_ns_destroy(FAR struct rpmsg_device *rdev,
+                                    FAR const char *name,
+                                    uint32_t dest)
+{
+  struct rpmsg_ns_msg ns_msg;
+
+  strlcpy(ns_msg.name, name, RPMSG_NAME_SIZE);
+  ns_msg.addr  = RPMSG_ADDR_ANY;
+  ns_msg.flags = RPMSG_NS_DESTROY;
+
+  rpmsg_send_offchannel_raw(&rdev->ns_ept, rdev->ns_ept.addr,
+                            RPMSG_NS_EPT_ADDR, &ns_msg, sizeof(ns_msg),
+                            true);
+}
+
+static void rpmsg_socket_ns_accept(FAR struct rpmsg_socket_conn_s *server,
+                                   FAR struct rpmsg_device *rdev,
+                                   FAR const char *name, uint32_t dest)
+{
   FAR struct rpmsg_socket_conn_s *new;
+  irqstate_t flags;
   int ret;
 
   new = rpmsg_socket_alloc();
@@ -738,13 +901,19 @@ static void rpmsg_socket_ns_bind(FAR struct rpmsg_device *rdev,
   new->ept.priv = new;
   new->ept.release_cb = rpmsg_socket_ept_release;
 
+  new->rpaddr.rp_family = AF_RPMSG;
+  strlcpy(new->rpaddr.rp_cpu, rpmsg_get_cpuname(rdev),
+          sizeof(new->rpaddr.rp_cpu));
+  strlcpy(new->rpaddr.rp_name, name + RPMSG_SOCKET_NAME_PREFIX_LEN,
+          sizeof(new->rpaddr.rp_name));
+
   /* Take the backlog slot and join the listener's pending list before the
    * endpoint exists.  rpmsg_create_ept() sends the NS ack, after which the
    * remote may answer with its SYNC at once;  the handler must already be
    * able to find this connection on the list.
    */
 
-  nxmutex_lock(&server->recvlock);
+  flags = spin_lock_irqsave(&server->recvlock);
   if (server->pending >= server->backlog)
     {
       /* Reject the connection.  The endpoint has to be created even so:
@@ -754,8 +923,9 @@ static void rpmsg_socket_ns_bind(FAR struct rpmsg_device *rdev,
        * first, this connection never joins the listener's pending list.
        */
 
-      nerr("Reject the connection, Max listen %d\n", server->backlog);
-      nxmutex_unlock(&server->recvlock);
+      nerr("Reject the connection from %s (ept:%s), max listen %d\n",
+           rpmsg_get_cpuname(rdev), name, server->backlog);
+      spin_unlock_irqrestore(&server->recvlock, flags);
 
       new->server = NULL;
       if (rpmsg_create_ept(&new->ept, rdev, name, RPMSG_ADDR_ANY, dest,
@@ -775,7 +945,7 @@ static void rpmsg_socket_ns_bind(FAR struct rpmsg_device *rdev,
 
   server->pending++;
   rpmsg_socket_pend_add(server, new);
-  nxmutex_unlock(&server->recvlock);
+  spin_unlock_irqrestore(&server->recvlock, flags);
 
   /* The accepted connection inherits the listener's priority, so that
    * getsockopt(SO_PRIORITY) on it reports the priority actually in use.
@@ -795,12 +965,6 @@ static void rpmsg_socket_ns_bind(FAR struct rpmsg_device *rdev,
       goto errout_with_pending;
     }
 
-  new->rpaddr.rp_family = AF_RPMSG;
-  strlcpy(new->rpaddr.rp_cpu, rpmsg_get_cpuname(rdev),
-          sizeof(new->rpaddr.rp_cpu));
-  strlcpy(new->rpaddr.rp_name, name + RPMSG_SOCKET_NAME_PREFIX_LEN,
-          sizeof(new->rpaddr.rp_name));
-
   rpmsg_socket_ns_bound(&new->ept);
   return;
 
@@ -810,14 +974,38 @@ errout_with_pending:
    * Give the backlog slot back and drop the connection.
    */
 
-  nxmutex_lock(&server->recvlock);
+  flags = spin_lock_irqsave(&server->recvlock);
   if (rpmsg_socket_pend_remove(server, new))
     {
       server->pending--;
     }
 
-  nxmutex_unlock(&server->recvlock);
+  spin_unlock_irqrestore(&server->recvlock, flags);
   rpmsg_socket_free(new);
+}
+
+static void rpmsg_socket_ns_bind(FAR struct rpmsg_device *rdev,
+                                 FAR void *priv, FAR const char *name,
+                                 uint32_t dest)
+{
+  FAR struct rpmsg_socket_conn_s *server;
+
+  nxmutex_lock(&g_rpmsg_socket_lock);
+  server = rpmsg_socket_find_server(rdev, name);
+  if (server != NULL)
+    {
+      rpmsg_socket_ns_accept(server, rdev, name, dest);
+    }
+  else
+    {
+      /* Nobody listens on this name:  refuse the connection, so that the
+       * client fails with ECONNREFUSED instead of waiting for a listener.
+       */
+
+      rpmsg_socket_ns_destroy(rdev, name, dest);
+    }
+
+  nxmutex_unlock(&g_rpmsg_socket_lock);
 }
 
 static int rpmsg_socket_getaddr(FAR struct rpmsg_socket_conn_s *conn,
@@ -852,7 +1040,7 @@ static int rpmsg_socket_setaddr(FAR struct rpmsg_socket_conn_s *conn,
   if (suffix)
     {
       snprintf(conn->nameid, sizeof(conn->nameid), ":%" PRIx32,
-               g_rpmsg_id++);
+               atomic_add(&g_rpmsg_id, 1));
     }
   else
     {
@@ -932,17 +1120,21 @@ static int rpmsg_socket_listen(FAR struct socket *psock, int backlog)
       return -EINVAL;
     }
 
+  nxmutex_lock(&g_rpmsg_socket_lock);
+  if (server->backlog == 0)
+    {
+      dq_addlast(&server->snode, &g_rpmsg_socket_server);
+    }
+
   server->backlog = backlog;
-  return rpmsg_register_callback(server,
-                                 NULL,
-                                 NULL,
-                                 rpmsg_socket_ns_match,
-                                 rpmsg_socket_ns_bind);
+  nxmutex_unlock(&g_rpmsg_socket_lock);
+  return 0;
 }
 
 static int rpmsg_socket_connect_internal(FAR struct socket *psock)
 {
   FAR struct rpmsg_socket_conn_s *conn = psock->s_conn;
+  irqstate_t flags;
   int ret;
 
   ret = circbuf_resize(&conn->recvbuf, conn->recvsize);
@@ -961,25 +1153,30 @@ static int rpmsg_socket_connect_internal(FAR struct socket *psock)
       return ret;
     }
 
-  nxmutex_lock(&conn->sendlock);
+  flags = spin_lock_irqsave(&conn->sendlock);
   if (conn->sendsize == 0)
     {
-      nxmutex_unlock(&conn->sendlock);
+      spin_unlock_irqrestore(&conn->sendlock, flags);
       if (_SS_ISNONBLOCK(conn->sconn.s_flags))
         {
           return -EINPROGRESS;
         }
 
+      if (!conn->ept.rdev)
+        {
+          return -ECONNREFUSED;
+        }
+
       ret = net_sem_timedwait(&conn->sendsem,
                               _SO_TIMEOUT(conn->sconn.s_sndtimeo));
-      if (!conn->ept.rdev || conn->unbind)
+      if (!conn->ept.rdev || atomic_read(&conn->unbind))
         {
           ret = -ECONNRESET;
         }
     }
   else
     {
-      nxmutex_unlock(&conn->sendlock);
+      spin_unlock_irqrestore(&conn->sendlock, flags);
     }
 
   return ret;
@@ -1024,8 +1221,9 @@ static int rpmsg_socket_accept(FAR struct socket *psock,
   while (1)
     {
       FAR struct rpmsg_socket_conn_s *conn = NULL;
+      irqstate_t iflags;
 
-      nxmutex_lock(&server->recvlock);
+      iflags = spin_lock_irqsave(&server->recvlock);
 
       if (server->next)
         {
@@ -1035,7 +1233,7 @@ static int rpmsg_socket_accept(FAR struct socket *psock,
           server->pending--;
         }
 
-      nxmutex_unlock(&server->recvlock);
+      spin_unlock_irqrestore(&server->recvlock, iflags);
 
       if (conn && conn->sendsize > 0)
         {
@@ -1073,11 +1271,12 @@ static int rpmsg_socket_poll(FAR struct socket *psock,
 {
   FAR struct rpmsg_socket_conn_s *conn = psock->s_conn;
   pollevent_t eventset = 0;
+  irqstate_t flags;
   int i;
 
   if (setup)
     {
-      nxmutex_lock(&conn->polllock);
+      flags = spin_lock_irqsave(&conn->polllock);
       for (i = 0; i < CONFIG_NET_RPMSG_NPOLLWAITERS; i++)
         {
           /* Find an available slot */
@@ -1092,7 +1291,7 @@ static int rpmsg_socket_poll(FAR struct socket *psock,
             }
         }
 
-      nxmutex_unlock(&conn->polllock);
+      spin_unlock_irqrestore(&conn->polllock, flags);
       if (i >= CONFIG_NET_RPMSG_NPOLLWAITERS)
         {
           fds->priv = NULL;
@@ -1103,53 +1302,53 @@ static int rpmsg_socket_poll(FAR struct socket *psock,
 
       if (_SS_ISLISTENING(conn->sconn.s_flags))
         {
-          nxmutex_lock(&conn->recvlock);
+          flags = spin_lock_irqsave(&conn->recvlock);
           if (conn->next)
             {
               eventset |= POLLIN;
             }
 
-          nxmutex_unlock(&conn->recvlock);
+          spin_unlock_irqrestore(&conn->recvlock, flags);
         }
       else if (_SS_ISCONNECTED(conn->sconn.s_flags))
         {
-          if (!conn->ept.rdev || conn->unbind)
+          if (!conn->ept.rdev || atomic_read(&conn->unbind))
             {
               eventset |= POLLHUP;
             }
 
-          nxmutex_lock(&conn->sendlock);
+          flags = spin_lock_irqsave(&conn->sendlock);
           if (rpmsg_socket_get_space(conn) > 0)
             {
               eventset |= POLLOUT;
             }
 
-          nxmutex_unlock(&conn->sendlock);
+          spin_unlock_irqrestore(&conn->sendlock, flags);
 
-          nxmutex_lock(&conn->recvlock);
+          flags = spin_lock_irqsave(&conn->recvlock);
           if (!circbuf_is_empty(&conn->recvbuf))
             {
               eventset |= POLLIN;
             }
 
-          nxmutex_unlock(&conn->recvlock);
+          spin_unlock_irqrestore(&conn->recvlock, flags);
         }
       else /* !_SS_ISCONNECTED(conn->sconn.s_flags) */
         {
-          if ((!conn->ept.rdev || conn->unbind) &&
-              !_SS_INITD(conn->sconn.s_flags))
+          if (atomic_read(&conn->unbind) ||
+              (!conn->ept.rdev && !_SS_INITD(conn->sconn.s_flags)))
             {
-              eventset |= POLLHUP;
+              eventset |= POLLHUP | POLLERR;
             }
         }
 
-      nxmutex_lock(&conn->polllock);
+      flags = spin_lock_irqsave_nopreempt(&conn->polllock);
       poll_notify(&fds, 1, eventset);
-      nxmutex_unlock(&conn->polllock);
+      spin_unlock_irqrestore_nopreempt(&conn->polllock, flags);
     }
   else
     {
-      nxmutex_lock(&conn->polllock);
+      flags = spin_lock_irqsave(&conn->polllock);
       if (fds->priv != NULL)
         {
           for (i = 0; i < CONFIG_NET_RPMSG_NPOLLWAITERS; i++)
@@ -1163,7 +1362,7 @@ static int rpmsg_socket_poll(FAR struct socket *psock,
             }
         }
 
-      nxmutex_unlock(&conn->polllock);
+      spin_unlock_irqrestore(&conn->polllock, flags);
     }
 
   return OK;
@@ -1213,10 +1412,11 @@ static ssize_t rpmsg_socket_send_continuous(FAR struct socket *psock,
       uint32_t block_written = 0;
       uint32_t ipcsize;
       uint32_t block;
+      irqstate_t flags;
 
-      nxmutex_lock(&conn->sendlock);
+      flags = spin_lock_irqsave(&conn->sendlock);
       block = MIN(len - written, rpmsg_socket_get_space(conn));
-      nxmutex_unlock(&conn->sendlock);
+      spin_unlock_irqrestore(&conn->sendlock, flags);
 
       if (block == 0)
         {
@@ -1228,7 +1428,7 @@ static ssize_t rpmsg_socket_send_continuous(FAR struct socket *psock,
 
           ret = net_sem_timedwait(&conn->sendsem,
                                   _SO_TIMEOUT(conn->sconn.s_sndtimeo));
-          if (!conn->ept.rdev || conn->unbind)
+          if (!conn->ept.rdev || atomic_read(&conn->unbind))
             {
               ret = -ECONNRESET;
             }
@@ -1248,13 +1448,17 @@ static ssize_t rpmsg_socket_send_continuous(FAR struct socket *psock,
           break;
         }
 
-      nxmutex_lock(&conn->sendlock);
+      flags = spin_lock_irqsave(&conn->sendlock);
       block = MIN(len - written, rpmsg_socket_get_space(conn));
       block = MIN(block, ipcsize - sizeof(*msg));
 
       msg->cmd = RPMSG_SOCKET_CMD_DATA;
       msg->pos = conn->recvpos;
       msg->len = block;
+      conn->lastpos  = conn->recvpos;
+      conn->sendpos += msg->len;
+      spin_unlock_irqrestore(&conn->sendlock, flags);
+
       while (block_written < block)
         {
           uint32_t chunk = MIN(block - block_written, buf->iov_len - offset);
@@ -1271,15 +1475,15 @@ static ssize_t rpmsg_socket_send_continuous(FAR struct socket *psock,
           block_written += chunk;
         }
 
-      conn->lastpos  = conn->recvpos;
-      conn->sendpos += msg->len;
-
       ret = rpmsg_sendto_nocopy(&conn->ept, msg, block + sizeof(*msg),
                                 conn->ept.dest_addr);
-      nxmutex_unlock(&conn->sendlock);
       if (ret < 0)
         {
           rpmsg_release_tx_buffer(&conn->ept, msg);
+
+          flags = spin_lock_irqsave(&conn->sendlock);
+          conn->sendpos -= msg->len;
+          spin_unlock_irqrestore(&conn->sendlock, flags);
           break;
         }
 
@@ -1302,6 +1506,7 @@ static ssize_t rpmsg_socket_send_single(FAR struct socket *psock,
   uint32_t written = 0;
   uint32_t ipcsize;
   uint32_t space;
+  irqstate_t flags;
 
   ret = rpmsg_socket_get_iovlen(buf, iovcnt);
   if (ret < 0)
@@ -1320,9 +1525,9 @@ static ssize_t rpmsg_socket_send_single(FAR struct socket *psock,
 
   while (1)
     {
-      nxmutex_lock(&conn->sendlock);
+      flags = spin_lock_irqsave(&conn->sendlock);
       space = rpmsg_socket_get_space(conn);
-      nxmutex_unlock(&conn->sendlock);
+      spin_unlock_irqrestore(&conn->sendlock, flags);
 
       if (space < total)
         {
@@ -1333,7 +1538,7 @@ static ssize_t rpmsg_socket_send_single(FAR struct socket *psock,
 
           ret = net_sem_timedwait(&conn->sendsem,
                                   _SO_TIMEOUT(conn->sconn.s_sndtimeo));
-          if (!conn->ept.rdev || conn->unbind)
+          if (!conn->ept.rdev || atomic_read(&conn->unbind))
             {
               ret = -ECONNRESET;
             }
@@ -1358,10 +1563,10 @@ static ssize_t rpmsg_socket_send_single(FAR struct socket *psock,
           return -EMSGSIZE;
         }
 
-      nxmutex_lock(&conn->sendlock);
+      flags = spin_lock_irqsave(&conn->sendlock);
       if (total > rpmsg_socket_get_space(conn))
         {
-          nxmutex_unlock(&conn->sendlock);
+          spin_unlock_irqrestore(&conn->sendlock, flags);
           rpmsg_release_tx_buffer(&conn->ept, msg);
           if (nonblock)
             {
@@ -1374,11 +1579,15 @@ static ssize_t rpmsg_socket_send_single(FAR struct socket *psock,
       break;
     }
 
-  /* SOCK_DGRAM need write len to buffer */
-
   msg->cmd = RPMSG_SOCKET_CMD_DATA;
   msg->pos = conn->recvpos;
   msg->len = len;
+  conn->lastpos  = conn->recvpos;
+  conn->sendpos += total;
+  spin_unlock_irqrestore(&conn->sendlock, flags);
+
+  /* SOCK_DGRAM need write len to buffer */
+
   memcpy(msg->data, &len, sizeof(uint32_t));
   msgpos = msg->data + sizeof(uint32_t);
   while (written < len)
@@ -1397,15 +1606,15 @@ static ssize_t rpmsg_socket_send_single(FAR struct socket *psock,
         }
     }
 
-  conn->lastpos  = conn->recvpos;
-  conn->sendpos += total;
-
   ret = rpmsg_sendto_nocopy(&conn->ept, msg, total + sizeof(*msg),
                             conn->ept.dest_addr);
-  nxmutex_unlock(&conn->sendlock);
   if (ret < 0)
     {
       rpmsg_release_tx_buffer(&conn->ept, msg);
+
+      flags = spin_lock_irqsave(&conn->sendlock);
+      conn->sendpos -= total;
+      spin_unlock_irqrestore(&conn->sendlock, flags);
     }
 
   return ret > 0 ? len : ret;
@@ -1436,7 +1645,7 @@ static ssize_t rpmsg_socket_sendmsg(FAR struct socket *psock,
         }
     }
 
-  if (!conn->ept.rdev || conn->unbind)
+  if (!conn->ept.rdev || atomic_read(&conn->unbind))
     {
       /* return ECONNRESET if lower IPC closed */
 
@@ -1469,6 +1678,7 @@ static ssize_t rpmsg_socket_recvmsg(FAR struct socket *psock,
   FAR socklen_t *fromlen = &msg->msg_namelen;
   FAR void *buf = msg->msg_iov->iov_base;
   size_t len = msg->msg_iov->iov_len;
+  irqstate_t iflags;
   ssize_t ret;
 
   if (msg->msg_iovlen != 1)
@@ -1497,7 +1707,7 @@ static ssize_t rpmsg_socket_recvmsg(FAR struct socket *psock,
       return 0;
     }
 
-  nxmutex_lock(&conn->recvlock);
+  iflags = spin_lock_irqsave(&conn->recvlock);
   if (psock->s_type != SOCK_STREAM)
     {
       uint32_t datalen;
@@ -1525,7 +1735,7 @@ static ssize_t rpmsg_socket_recvmsg(FAR struct socket *psock,
       goto out;
     }
 
-  if (!conn->ept.rdev || conn->unbind)
+  if (!conn->ept.rdev || atomic_read(&conn->unbind))
     {
       /* return EOF if lower IPC closed */
 
@@ -1543,16 +1753,16 @@ static ssize_t rpmsg_socket_recvmsg(FAR struct socket *psock,
   conn->recvlen  = len;
 
   nxsem_reset(&conn->recvsem, 0);
-  nxmutex_unlock(&conn->recvlock);
+  spin_unlock_irqrestore(&conn->recvlock, iflags);
 
   ret = net_sem_timedwait(&conn->recvsem,
                           _SO_TIMEOUT(conn->sconn.s_rcvtimeo));
-  if (!conn->ept.rdev || conn->unbind)
+  if (!conn->ept.rdev || atomic_read(&conn->unbind))
     {
       ret = 0;
     }
 
-  nxmutex_lock(&conn->recvlock);
+  iflags = spin_lock_irqsave(&conn->recvlock);
   if (!conn->recvdata)
     {
       ret = conn->recvlen;
@@ -1563,7 +1773,7 @@ static ssize_t rpmsg_socket_recvmsg(FAR struct socket *psock,
     }
 
 out:
-  nxmutex_unlock(&conn->recvlock);
+  spin_unlock_irqrestore(&conn->recvlock, iflags);
   if (ret > 0)
     {
       rpmsg_socket_wakeup(conn);
@@ -1584,30 +1794,30 @@ static int rpmsg_socket_close(FAR struct socket *psock)
 
   if (conn->backlog > 0)
     {
+      FAR struct rpmsg_socket_conn_s *child;
       FAR struct rpmsg_socket_conn_s *pend;
+      irqstate_t flags;
 
-      rpmsg_unregister_callback(conn,
-                                NULL,
-                                NULL,
-                                rpmsg_socket_ns_match,
-                                rpmsg_socket_ns_bind);
+      nxmutex_lock(&g_rpmsg_socket_lock);
+      dq_rem(&conn->snode, &g_rpmsg_socket_server);
+      nxmutex_unlock(&g_rpmsg_socket_lock);
 
       /* Detach any connection still waiting for its SYNC: they hold a
        * pointer to this listening socket which is about to be freed.
        */
 
-      nxmutex_lock(&conn->recvlock);
+      flags = spin_lock_irqsave(&conn->recvlock);
       while ((pend = conn->pendlist) != NULL)
         {
           conn->pendlist = pend->pendnext;
           pend->pendnext = NULL;
           conn->pending--;
 
-          nxmutex_lock(&pend->recvlock);
+          spin_lock(&pend->recvlock);
           pend->server = NULL;
-          nxmutex_unlock(&pend->recvlock);
+          spin_unlock(&pend->recvlock);
 
-          nxmutex_unlock(&conn->recvlock);
+          spin_unlock_irqrestore(&conn->recvlock, flags);
 
           /* A pending connection still holds the reference taken by
            * rpmsg_socket_alloc(), so clear it before destroying the
@@ -1616,10 +1826,26 @@ static int rpmsg_socket_close(FAR struct socket *psock)
 
           pend->crefs = 0;
           rpmsg_socket_destroy_ept(pend);
-          nxmutex_lock(&conn->recvlock);
+          flags = spin_lock_irqsave(&conn->recvlock);
         }
 
-      nxmutex_unlock(&conn->recvlock);
+      /* Drop the connections that completed the handshake but were never
+       * accepted.  Nothing else refers to them.
+       */
+
+      child = conn->next;
+      conn->next = NULL;
+      spin_unlock_irqrestore(&conn->recvlock, flags);
+
+      while (child != NULL)
+        {
+          FAR struct rpmsg_socket_conn_s *next = child->next;
+
+          child->next  = NULL;
+          child->crefs = 0;
+          rpmsg_socket_destroy_ept(child);
+          child = next;
+        }
     }
   else
     {
@@ -1692,26 +1918,92 @@ static int rpmsg_socket_ioctl(FAR struct socket *psock,
 static int rpmsg_socket_shutdown(FAR struct socket *psock, int how)
 {
   FAR struct rpmsg_socket_conn_s *conn = psock->s_conn;
-  struct rpmsg_socket_shutdown_s msg;
+  FAR struct rpmsg_socket_shutdown_s *msg;
+  uint32_t len = sizeof(*msg);
+  irqstate_t flags;
   int ret;
 
-  if (!conn->ept.rdev || conn->unbind)
+  if (!conn->ept.rdev || atomic_read(&conn->unbind))
     {
       return -ENOTCONN;
     }
 
   conn->how |= how;
 
-  msg.cmd = RPMSG_SOCKET_CMD_SHUTDOWN;
-  msg.how = how;
+  /* Reserve the tx buffer without holding recvlock, since it may block
+   * waiting for a free vring buffer.
+   */
 
-  ret = rpmsg_send(&conn->ept, &msg, sizeof(msg));
-  if (ret < 0)
+  msg = rpmsg_get_tx_payload_buffer(&conn->ept, &len, true);
+  if (msg == NULL)
     {
-      return ret;
+      return -ENOMEM;
     }
 
+  DEBUGASSERT(len >= sizeof(*msg));
+  flags = spin_lock_irqsave(&conn->recvlock);
+
+  /* See rpmsg_socket_wakeup() */
+
+  if (!is_rpmsg_ept_ready(&conn->ept) || atomic_read(&conn->unbind))
+    {
+      spin_unlock_irqrestore(&conn->recvlock, flags);
+      rpmsg_release_tx_buffer(&conn->ept, msg);
+      return -ENOTCONN;
+    }
+
+  msg->cmd = RPMSG_SOCKET_CMD_SHUTDOWN;
+  msg->how = how;
+  ret = rpmsg_send_offchannel_nocopy(&conn->ept, conn->ept.addr,
+                                     conn->ept.dest_addr, msg,
+                                     sizeof(*msg));
+
+  spin_unlock_irqrestore(&conn->recvlock, flags);
+  return ret < 0 ? ret : OK;
+}
+
+static int rpmsg_socket_munmap(FAR struct task_group_s *group,
+                               FAR struct mm_map_entry_s *mmap,
+                               FAR void *start, size_t length)
+{
+  FAR struct rpmsg_device *rdev = mmap->priv.p;
+  FAR void *addr = mmap->vaddr;
+
+  mm_map_remove(get_current_mm(), mmap);
+  rpmsg_free_buf(rdev, addr);
+
   return OK;
+}
+
+static int rpmsg_socket_mmap(FAR struct socket *psock,
+                             FAR struct mm_map_entry_s *mmap)
+{
+  FAR struct rpmsg_socket_conn_s *conn = psock->s_conn;
+  int ret = OK;
+
+  if (rpmsg_support_alloc_buf(conn->ept.rdev))
+    {
+      FAR void *addr;
+
+      addr = rpmsg_alloc_buf(conn->ept.rdev, mmap->length, 8);
+      if (addr == NULL)
+        {
+          ret = -ENOMEM;
+        }
+      else
+        {
+          mmap->vaddr = addr;
+          mmap->priv.p = conn->ept.rdev;
+          mmap->munmap = rpmsg_socket_munmap;
+          mm_map_add(get_current_mm(), mmap);
+        }
+    }
+  else
+    {
+      ret = -ENOSYS;
+    }
+
+  return ret;
 }
 
 #ifdef CONFIG_NET_SOCKOPTS
@@ -1837,11 +2129,7 @@ static int rpmsg_socket_setsockopt(FAR struct socket *psock, int level,
                 *(FAR const int *)value :
                 (int)*(FAR const unsigned char *)value;
 
-              /* RPMSG_PRIO_RT is reserved for internal real-time traffic
-               * and must not be requested by applications.
-               */
-
-              if (priority < RPMSG_PRIO_MIN || priority >= RPMSG_PRIO_RT)
+              if (priority < RPMSG_PRIO_MIN || priority > RPMSG_PRIO_MAX)
                 {
                   return -EINVAL;
                 }
@@ -1856,3 +2144,23 @@ static int rpmsg_socket_setsockopt(FAR struct socket *psock, int level,
 }
 
 #endif
+
+/****************************************************************************
+ * Public Functions
+ ****************************************************************************/
+
+/****************************************************************************
+ * Name: rpmsg_socket_initialize
+ *
+ * Description:
+ *   Catch the name service announcements of all rpmsg socket clients, so
+ *   that a connection to a name nobody listens on is refused at once.
+ *
+ ****************************************************************************/
+
+void rpmsg_socket_initialize(void)
+{
+  rpmsg_register_callback(NULL, NULL, NULL,
+                          rpmsg_socket_ns_match,
+                          rpmsg_socket_ns_bind);
+}

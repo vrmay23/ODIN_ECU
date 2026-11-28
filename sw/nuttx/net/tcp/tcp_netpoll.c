@@ -84,9 +84,22 @@ static uint32_t tcp_poll_eventhandler(FAR struct net_driver_s *dev,
 
       /* Check for data or connection availability events. */
 
-      if ((flags & (TCP_NEWDATA | TCP_BACKLOG | TCP_RXCLOSE)) != 0)
+      if ((flags & (TCP_NEWDATA | TCP_BACKLOG)) != 0)
         {
           eventset |= POLLIN;
+        }
+
+      /* The peer closed or shut down its writing half: read() does not
+       * block.  POLLHUP when this socket also shut down its writing half.
+       */
+
+      if ((flags & TCP_RXCLOSE) != 0)
+        {
+          eventset |= POLLIN | POLLRDHUP;
+          if ((info->conn->shutdown & SHUT_WR) != 0)
+            {
+              eventset |= POLLHUP;
+            }
         }
 
       /* Non-blocking connection */
@@ -123,13 +136,27 @@ static uint32_t tcp_poll_eventhandler(FAR struct net_driver_s *dev,
               reason = ENETUNREACH;
             }
 
-          /* TCP_ABORT: The remote host has aborted the connection */
+          /* TCP_ABORT: a reset of the peer */
+
+          else if ((info->conn->flags & TCP_RESET) != 0)
+            {
+              reason = ECONNRESET;
+            }
+
+          /* TCP_ABORT: The remote host refused the connection */
+
+          else if (_SS_ISCONNECTING(info->conn->sconn.s_flags))
+            {
+              reason = ECONNREFUSED;
+            }
+
+          /* TCP_ABORT: a reset after the FIN of the peer.  tcp_input()
+           * set the error.
+           */
 
           else
             {
-              /* Indicate that remote host refused the connection */
-
-              reason = ECONNREFUSED;
+              reason = info->conn->sconn.s_error;
             }
 
           _SO_CONN_SETERRNO(info->conn, reason);
@@ -138,10 +165,13 @@ static uint32_t tcp_poll_eventhandler(FAR struct net_driver_s *dev,
           /* Mark that the connection has been lost */
 
           tcp_lost_connection(info->conn, info->cb, flags);
-          eventset |= (POLLERR | POLLHUP);
+          eventset |= POLLIN | POLLRDHUP | POLLERR | POLLHUP;
         }
 
-      /* A poll is a sign that we are free to send data. */
+      /* A poll is a sign that we are free to send data.  An epoll set
+       * (POLLALWAYS) stays set up: a poll of the device alone (TCP_POLL)
+       * does not change the socket, and reports no POLLOUT to it.
+       */
 
       /* Wake up poll() speculatively on TCP_ACKDATA.
        * Note: our event handler is usually executed before
@@ -150,11 +180,14 @@ static uint32_t tcp_poll_eventhandler(FAR struct net_driver_s *dev,
        * this callback to be inserted after psock_send_eventhandler.
        */
 
-      else if (psock_tcp_cansend(info->conn) >= 0
+      else if (((info->fds->events & POLLALWAYS) == 0 ||
+                (flags & (TCP_ACKDATA | TCP_CONNECTED | TCP_NEWDATA |
+                          TCP_BACKLOG | TCP_RXCLOSE)) != 0) &&
+               (psock_tcp_cansend(info->conn) >= 0
 #if defined(CONFIG_NET_TCP_WRITE_BUFFERS)
-               || (flags & TCP_ACKDATA) != 0
+                || (flags & TCP_ACKDATA) != 0
 #endif
-              )
+              ))
         {
           eventset |= POLLOUT;
         }
@@ -163,10 +196,13 @@ static uint32_t tcp_poll_eventhandler(FAR struct net_driver_s *dev,
 
       poll_notify(&info->fds, 1, eventset);
 
-      if (info->fds->revents != 0)
-        {
-          /* Stop further callbacks */
+      /* poll() is woken up once: stop further callbacks.  An epoll set
+       * (POLLALWAYS) keeps the poll set up across its waits (EPOLLET):
+       * it needs the next events too.
+       */
 
+      if (info->fds->revents != 0 && (info->fds->events & POLLALWAYS) == 0)
+        {
           info->cb->flags = 0;
           info->cb->priv  = NULL;
           info->cb->event = NULL;
@@ -218,11 +254,14 @@ int tcp_pollsetup(FAR struct socket *psock, FAR struct pollfd_s *fds)
 
   conn_dev_lock(&conn->sconn, conn->dev);
 
-  /* Non-blocking connection ? */
+  /* Non-blocking connection, or a blocking connect() that a signal
+   * ended while the handshake goes on?
+   */
 
   nonblock_conn = ((conn->tcpstateflags == TCP_ALLOCATED ||
                     conn->tcpstateflags == TCP_SYN_SENT) &&
-                   _SS_ISNONBLOCK(conn->sconn.s_flags));
+                   (_SS_ISNONBLOCK(conn->sconn.s_flags) ||
+                    _SS_ISCONNECTING(conn->sconn.s_flags)));
 
   /* Find a container to hold the poll information */
 
@@ -280,7 +319,9 @@ int tcp_pollsetup(FAR struct socket *psock, FAR struct pollfd_s *fds)
    * callback processing.
    */
 
-  cb->flags = TCP_DISCONN_EVENTS;
+  /* TCP_RXCLOSE also for a caller that asks only for POLLRDHUP */
+
+  cb->flags = TCP_DISCONN_EVENTS | TCP_RXCLOSE;
   cb->priv  = info;
   cb->event = tcp_poll_eventhandler;
 
@@ -301,7 +342,7 @@ int tcp_pollsetup(FAR struct socket *psock, FAR struct pollfd_s *fds)
 
   if ((fds->events & POLLIN) != 0)
     {
-      cb->flags |= TCP_NEWDATA | TCP_BACKLOG | TCP_RXCLOSE;
+      cb->flags |= TCP_NEWDATA | TCP_BACKLOG;
     }
 
   /* Save the reference in the poll info structure as fds private as well
@@ -312,12 +353,26 @@ int tcp_pollsetup(FAR struct socket *psock, FAR struct pollfd_s *fds)
 
   /* Check for read data or backlogged connection availability now */
 
-  if (conn->readahead != NULL || tcp_backlogpending(conn) ||
-      (conn->shutdown & SHUT_RD) != 0)
+  if (conn->readahead != NULL || tcp_backlogpending(conn))
     {
       /* Normal data may be read without blocking. */
 
       eventset |= POLLRDNORM;
+    }
+
+  /* As on Linux: no more data comes in (the peer closed or shut down its
+   * writing half, or shutdown(SHUT_RD)): POLLIN and POLLRDHUP.  Both
+   * directions shut down: POLLHUP.
+   */
+
+  if ((conn->shutdown & SHUT_RD) != 0)
+    {
+      eventset |= POLLIN | POLLRDHUP;
+    }
+
+  if ((conn->shutdown & SHUT_RDWR) == SHUT_RDWR)
+    {
+      eventset |= POLLHUP;
     }
 
   /* Check for a loss of connection events.  We need to be careful here.
@@ -368,16 +423,42 @@ int tcp_pollsetup(FAR struct socket *psock, FAR struct pollfd_s *fds)
        * exceptional event.
        */
 
-      if (_SS_ISCLOSED(conn->sconn.s_flags))
+      /* After a reset of the peer: POLLHUP and end-of-file to read, and
+       * POLLERR while its ECONNRESET is not yet reported (SO_ERROR has it).
+       */
+
+      if ((conn->flags & TCP_RESET) != 0)
         {
-          _SO_CONN_SETERRNO(conn, ECONNREFUSED);
+          eventset |= POLLHUP | POLLRDNORM;
+          if (tcp_reset_pending(conn))
+            {
+              eventset |= POLLERR;
+            }
         }
       else
         {
-          _SO_CONN_SETERRNO(conn, ENOTCONN);
+          /* A timeout, or a refused connection.  For a reset after the
+           * FIN of the peer, tcp_input() set the error.
+           */
+
+          if (!_SS_ISCLOSED(conn->sconn.s_flags))
+            {
+              _SO_CONN_SETERRNO(conn, ENOTCONN);
+            }
+          else if (_SS_ISCONNECTING(conn->sconn.s_flags))
+            {
+              _SO_CONN_SETERRNO(conn, ECONNREFUSED);
+            }
+
+          eventset |= POLLERR | POLLHUP;
         }
 
-      eventset |= POLLERR | POLLHUP;
+      /* A connection that ended (a reset, a timeout) gets no more data */
+
+      if (conn->tcpstateflags != TCP_ALLOCATED)
+        {
+          eventset |= POLLIN | POLLRDHUP;
+        }
     }
   else if (_SS_ISCONNECTED(conn->sconn.s_flags) &&
            psock_tcp_cansend(conn) >= 0)

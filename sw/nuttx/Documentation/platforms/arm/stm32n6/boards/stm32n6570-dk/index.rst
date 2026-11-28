@@ -147,6 +147,100 @@ USART1 ttyS0  PE5 TX, PE6 RX                           ST-LINK VCP, console
 USART2 ttyS1  PD5 TX, PF6 RX, PG5 CTS, PG14 RTS        STMod+ connector
 ====== ====== ======================================== ====================
 
+SPI
+===
+
+SPI5 is wired to the Arduino connector: PE15 SCK (D13), PH8 MISO (D12),
+PG2 MOSI (D11) and PA3 as chip select (D10).  It is registered as
+``/dev/spi5`` and can be exercised with the ``spi`` tool; shorting D11
+to D12 loops the transmitted bytes back.
+
+Ethernet
+========
+
+The RJ45 port is driven by a Realtek RTL8211F gigabit PHY at MDIO address 1,
+connected to ETH1 over RGMII: PD1 MDC, PD12 MDIO, PF0 GTX_CLK, PF2 CLK125,
+PF7 RX_CLK, PF10 RX_CTL, PF14/PF15/PF8/PF9 RXD0-3, PF11 TX_CTL and
+PF12/PF13/PG3/PG4 TXD0-3.  The PHY is managed by PHYLIB with its RTL8211F
+driver, which adds the RGMII clock delays (``PHY_INTERFACE_RGMII_ID``), and
+its 125 MHz CLK125 output clocks the MAC.  The MAC address is derived from the unique
+device ID.  The interface is ``eth0``; check it with ``ifconfig`` and
+``ping``, and read the PHY registers with ``mdio``.
+
+LCD
+===
+
+The 5" 800x480 Rocktech RK050HR18 panel is driven by the LTDC (RGB888
+output, pins in ``board.h``) and registered as ``/dev/fb0``.  The 25 MHz
+pixel clock is IC16 (PLL1 / 96).  PQ3 enables the panel, PQ6 the backlight
+and PE1 is the shared panel/touch reset.  Layer 1 is RGB565 and its
+framebuffer is placed in AXISRAM1/2 at 0x34080000 (768000 bytes), below
+the image, so the heap is not affected.  Run ``fb`` to draw the test
+pattern.
+
+The GT911 touch controller on I2C2 (interrupt on PQ4) is reset at bring-up
+with PQ4 held low, which selects address 0x5d, and registered as
+``/dev/input0``; ``tc`` prints the touch coordinates.
+
+Camera module
+=============
+
+The MB1854 module (Sony IMX335) is on the CSI-2 host (two lanes) and I2C1
+(0x1a).  PD2 enables the module and PC8 releases the sensor reset.  The
+DCMIPP converts the raw frames to RGB565 and scales them, with automatic
+exposure (``CONFIG_STM32_DCMIPP_AE``) and white balance
+(``CONFIG_STM32_DCMIPP_AWB``), switched off with ``V4L2_CID_EXPOSURE_AUTO``
+and ``V4L2_CID_AUTO_WHITE_BALANCE``.  The board registers ``/dev/video``.
+
+The module's ISM330DLC IMU (I2C1, 0x6a) uses the LSM6DS3TR-C driver
+(``CONFIG_SENSORS_LSM6DS3TRC``), polled, as ``/dev/uorb/sensor_accel0`` and
+``/dev/uorb/sensor_gyro0``.
+
+Time-of-flight sensor
+=====================
+
+The VL53L5CX on the camera module (MB1854) is on I2C1 at 0x29, with INT on
+PQ0 and LPn on PQ5.  The board powers the module through PD2 with the
+IMX335 held in reset (PC8) and registers the sensor as the V4L2 depth
+camera ``/dev/video1`` (Z16, 8x8 or 4x4).  INT uses EXTI0, so the TAMP
+button has no interrupt when the sensor is enabled.
+
+microSD
+=======
+
+The microSD slot is on SDMMC2 (4-bit, IDMA): PC2 CK, PC3 CMD, PC4-PC5 D0-D1,
+PC0 D2, PE4 D3 (AF11), card detect PN12 (low with a card) and card power
+enable PQ7 (high).  The kernel clock is IC4 = 200 MHz, giving 400 kHz for
+identification and 25 MHz for transfers.  The card is ``/dev/mmcsd0``;
+insertion and removal are reported through the card detect interrupt.
+With a FAT formatted card::
+
+  nsh> mount -t vfat /dev/mmcsd0 /mnt
+  nsh> echo hello > /mnt/test.txt
+  nsh> cat /mnt/test.txt
+  nsh> dd if=/dev/zero of=/mnt/big.bin bs=4096 count=256
+  nsh> umount /mnt
+
+USB host
+========
+
+The host runs at full speed on the embedded PHY (24 MHz reference, HSE / 2)
+of the port selected with ``CONFIG_STM32N6_OTGHS_USB1``/``USB2``:
+
+* USB2 (default in ``jumbo``): the Type-A connector, VBUS switched by PB9.
+* USB1: the Type-C connector (CN18).  VBUS comes from the TCPP03: PA4
+  enables it and the host driver closes its provider switch over I2C2
+  (0x34).  The CC lines are not driven.  Not tested on hardware.
+
+VBUS of a flash drive can exceed what the ST-LINK USB port supplies: power
+the board from CN18 when using the Type-A port.  A FAT formatted flash
+drive is ``/dev/sda``::
+
+  nsh> mount -t vfat /dev/sda /mnt
+  nsh> ls /mnt
+  nsh> echo hello > /mnt/test.txt
+  nsh> umount /mnt
+
 Clocking
 ========
 
@@ -169,3 +263,38 @@ nsh
 
 NuttShell with the user LEDs, the USER1 button, GPDMA1 and the RTC
 enabled.
+
+netnsh
+------
+
+The ``nsh`` configuration with Ethernet: IPv4, TCP, UDP, ICMP, a DHCP
+client started by NSH, ``ping``, ``telnetd`` and ``mdio``.  The link is
+auto-negotiated up to 1000 Mbps when ``eth0`` comes up.
+
+fb
+--
+
+``nsh`` plus the LCD framebuffer ``/dev/fb0`` and the ``fb`` example, which
+draws nested coloured rectangles on the panel.
+
+lvgl
+----
+
+``fb`` plus the touch controller, LVGL and its widgets demo.  Start it
+with ``lvgldemo &``.  The image is close to the 511 KiB limit of the boot
+ROM, so LVGL logging and extra fonts are left out.
+
+lvglcam
+-------
+
+The :doc:`lvglcam </applications/examples/lvglcam/index>` dashboard with
+the camera view, the IMU, the time-of-flight sensor, the network state and
+snapshots to the microSD card, see `Camera module`_.  Mount the card and
+start it with ``mount -t vfat /dev/mmcsd0 /mnt`` and ``lvglcam &``.
+
+jumbo
+-----
+
+``netnsh`` plus the microSD slot, the USB host on the USB2 Type-A
+connector, USB mass storage, FAT and the L1 caches.  Features that do not
+conflict with each other are added here instead of to new configurations.

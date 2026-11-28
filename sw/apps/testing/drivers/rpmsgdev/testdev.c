@@ -1,6 +1,8 @@
 /****************************************************************************
  * apps/testing/drivers/rpmsgdev/testdev.c
  *
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
  * this work for additional information regarding copyright ownership.  The
@@ -263,7 +265,7 @@ static void _register_driver(int mode, char *cpu, char *remotepath,
             exit(1);
           }
 
-        ret = rpmsgdev_register(cpu, remotepath, localpath, 0);
+        ret = rpmsgdev_register(cpu, remotepath, localpath);
         break;
 #endif
       case 2:

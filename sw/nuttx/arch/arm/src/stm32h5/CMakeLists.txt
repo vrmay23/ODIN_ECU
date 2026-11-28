@@ -40,24 +40,12 @@ if(CONFIG_ADC)
   list(APPEND SRCS stm32_adc.c)
 endif()
 
-if(CONFIG_STM32_DAC)
-  list(APPEND SRCS stm32_dac.c)
-endif()
-
-if(CONFIG_STM32_FDCAN_CHARDRIVER)
-  list(APPEND SRCS stm32_fdcan.c)
-endif()
-
 if(CONFIG_STM32_ICACHE)
   list(APPEND SRCS stm32_icache.c)
 endif()
 
 if(CONFIG_STM32H5_EFUSE)
   list(APPEND SRCS stm32_efuse.c)
-endif()
-
-if(CONFIG_STM32_SPI)
-  list(APPEND SRCS stm32_spi.c)
 endif()
 
 if(CONFIG_STM32_QSPI1)
@@ -74,14 +62,6 @@ endif()
 
 if(CONFIG_STM32_USBFS_HOST)
   list(APPEND SRCS stm32_usbdrdhost.c)
-endif()
-
-if(CONFIG_STM32_ETHMAC)
-  list(APPEND SRCS stm32_ethernet.c)
-endif()
-
-if(CONFIG_MDIO_BUS)
-  list(APPEND SRCS stm32_mdio.c)
 endif()
 
 if(CONFIG_STM32_DTS)
